@@ -28,7 +28,7 @@ import { getSettings } from "@/components/dialogs/settings-dialog";
 import {
   generateOaIndexDoc, generateOaMemoDoc, generateOaSynopsisDoc, generateOaBodyOnly,
   generateOaLastPageDoc, generateOaMaDoc, generateOaMaAffidavitForDoc, generateOaVakalatnamaDoc,
-  generateOaVakalatnamaForDoc, generateOaAuthorityLetterDoc, oaAnnexLabel, oaSigning,
+  generateOaVakalatnamaForDoc, generateOaAuthorityLetterDoc, oaAnnexLabel, oaMaAnnexureOrder, oaSigning,
 } from "@/lib/oa/oa-actions";
 
 interface Item {
@@ -86,10 +86,30 @@ export async function generateOaPdf(
       // replaces the generated ones.
       const signed = await fileBytes(ma.signedAffidavit?.file, ma.signedAffidavit?.filePath);
       const signedPdf = signed ? await pdfFromBytes(signed) : null;
-      if (signedPdf) { items.push({ key, title: `${title} — Affidavit (signed)`, pdf: signedPdf, paginated: true }); return; }
-      for (const idx of swearers) {
-        const suffix = idx != null && swearers.length > 1 ? ` — Applicant No. ${idx + 1}` : "";
-        await add((await generateOaMaAffidavitForDoc(project, ma, idx)).docx, key, `${title} — Affidavit${suffix}`);
+      if (signedPdf) {
+        items.push({ key, title: `${title} — Affidavit (signed)`, pdf: signedPdf, paginated: true });
+      } else {
+        for (const idx of swearers) {
+          const suffix = idx != null && swearers.length > 1 ? ` — Applicant No. ${idx + 1}` : "";
+          await add((await generateOaMaAffidavitForDoc(project, ma, idx)).docx, key, `${title} — Affidavit${suffix}`);
+        }
+      }
+      // Application-specific annexures (Annexure-A, Annexure-B, … — fresh per application).
+      for (const e of oaMaAnnexureOrder(ma)) {
+        const bytes = await fileBytes(e.annex.file, e.annex.filePath);
+        let src = bytes ? await pdfFromBytes(bytes) : null;
+        if (!src || src.getPageCount() === 0) {
+          src = await PDFDocument.create();
+          src.addPage();
+        }
+        items.push({
+          key: `${key}:annex:${e.annex.id}`,
+          title: `${e.label}: ${e.annex.title || "[description]"}`,
+          pdf: src,
+          paginated: true,
+          label: e.label,
+          trueCopy: true,
+        });
       }
     };
     for (const [i, pt] of pts.entries()) {
@@ -402,8 +422,8 @@ export async function generateOaPdf(
         }
       } else if (b.title.includes("Original Application")) {
         shortBookmarks.push({ title: "OA", pageIndex: b.pageIndex });
-      } else if (b.title.startsWith("Annexure A-") || b.title.startsWith("Annexure ")) {
-        const m = b.title.match(/^Annexure [A-Za-z0-9-]+:\s*(.+)$/);
+      } else if (b.title.startsWith("Annexure A-") || b.title.startsWith("Annexure-") || b.title.startsWith("Annexure ")) {
+        const m = b.title.match(/^Annexure[-\s]+[A-Za-z0-9-]+:\s*(.+)$/);
         const desc = m ? shortAnnexureTitle(m[1]) : "Annexure";
         shortBookmarks.push({ title: desc, pageIndex: b.pageIndex });
       } else if (b.title.includes("Application")) {

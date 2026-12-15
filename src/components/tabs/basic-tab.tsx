@@ -721,25 +721,31 @@ export function BasicTab() {
                       <FormField
                         control={form.control}
                         name="deponent.role"
-                        render={({ field }) => (
-                          <FormItem className="inline-block">
-                            <Select onValueChange={field.onChange} defaultValue={field.value}>
-                              <FormControl><SelectTrigger className="h-7 px-2 w-[240px]"><SelectValue /></SelectTrigger></FormControl>
-                              <SelectContent>
-                                <SelectItem value="Petitioner">Petitioner</SelectItem>
-                                <SelectItem value="Petitioner No. 1">Petitioner No. 1</SelectItem>
-                                <SelectItem value="Pairokar of the Petitioner">Pairokar of the Petitioner</SelectItem>
-                                <SelectItem value="Pairokar of the Petitioner No. 1">Pairokar of the Petitioner No. 1</SelectItem>
-                                <SelectItem value="Authorised Representative of the Petitioner">Authorised Representative of the Petitioner</SelectItem>
-                                <SelectItem value="Authorised Representative of Petitioner No. 1">Authorised Representative of Petitioner No. 1</SelectItem>
-                                <SelectItem value="Legal Guardian of the Petitioner">Legal Guardian of the Petitioner</SelectItem>
-                                <SelectItem value="Legal Guardian of Petitioner No. 1">Legal Guardian of Petitioner No. 1</SelectItem>
-                                <SelectItem value="Power of Attorney Holder of the Petitioner">Power of Attorney Holder of the Petitioner</SelectItem>
-                                <SelectItem value="Power of Attorney Holder of Petitioner No. 1">Power of Attorney Holder of Petitioner No. 1</SelectItem>
-                              </SelectContent>
-                            </Select>
-                          </FormItem>
-                        )}
+                        render={({ field }) => {
+                          const roleNoun = isAppealProject ? "Appellant" : "Petitioner";
+                          const normalizedVal = isAppealProject
+                            ? (field.value || "").replace(/\bPetitioner\b/g, "Appellant")
+                            : (field.value || "");
+                          return (
+                            <FormItem className="inline-block">
+                              <Select onValueChange={field.onChange} value={normalizedVal}>
+                                <FormControl><SelectTrigger className="h-7 px-2 w-[240px]"><SelectValue /></SelectTrigger></FormControl>
+                                <SelectContent>
+                                  <SelectItem value={roleNoun}>{roleNoun}</SelectItem>
+                                  <SelectItem value={`${roleNoun} No. 1`}>{roleNoun} No. 1</SelectItem>
+                                  <SelectItem value={`Pairokar of the ${roleNoun}`}>Pairokar of the {roleNoun}</SelectItem>
+                                  <SelectItem value={`Pairokar of the ${roleNoun} No. 1`}>Pairokar of the {roleNoun} No. 1</SelectItem>
+                                  <SelectItem value={`Authorised Representative of the ${roleNoun}`}>Authorised Representative of the {roleNoun}</SelectItem>
+                                  <SelectItem value={`Authorised Representative of ${roleNoun} No. 1`}>Authorised Representative of {roleNoun} No. 1</SelectItem>
+                                  <SelectItem value={`Legal Guardian of the ${roleNoun}`}>Legal Guardian of the {roleNoun}</SelectItem>
+                                  <SelectItem value={`Legal Guardian of ${roleNoun} No. 1`}>Legal Guardian of {roleNoun} No. 1</SelectItem>
+                                  <SelectItem value={`Power of Attorney Holder of the ${roleNoun}`}>Power of Attorney Holder of the {roleNoun}</SelectItem>
+                                  <SelectItem value={`Power of Attorney Holder of ${roleNoun} No. 1`}>Power of Attorney Holder of {roleNoun} No. 1</SelectItem>
+                                </SelectContent>
+                              </Select>
+                            </FormItem>
+                          );
+                        }}
                       />.
                     </div>
                   </CardContent>

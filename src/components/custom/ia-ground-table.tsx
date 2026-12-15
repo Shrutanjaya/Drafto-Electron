@@ -88,12 +88,34 @@ const ClientSideDnd = ({ children }: { children: React.ReactNode }) => {
   return isClient ? <>{children}</> : null;
 };
 
-export function IaGroundTable({ name, disabled = false }: IaGroundTableProps) {
+export function IaGroundTable(props: IaGroundTableProps) {
+  return <IaGroundTableInner key={props.name} {...props} />;
+}
+
+function IaGroundTableInner({ name, disabled = false }: IaGroundTableProps) {
   const form = useFormContext<DraftoProject>()
   const { fields, append, remove, move } = useFieldArray({
     control: form.control,
     name: name,
   })
+
+  const snapshotGrounds = () =>
+    ((form.getValues(name) as any[] | undefined) ?? []).map((r) => ({ ...r }));
+
+  const removeAt = (index: number) => {
+    const before = snapshotGrounds();
+    remove(index);
+    if (index >= 0 && index < before.length) {
+      form.setValue(name as any, [...before.slice(0, index), ...before.slice(index + 1)] as any, { shouldDirty: true });
+    }
+  };
+
+  const appendGround = () => {
+    const item = { id: `ia_ground_${Date.now()}`, particulars: "", annexures: [] };
+    const before = snapshotGrounds();
+    append(item as any);
+    form.setValue(name as any, [...before, item] as any, { shouldDirty: true });
+  };
 
   const allGrounds = useWatch({ control: form.control, name: name });
   
@@ -141,7 +163,12 @@ export function IaGroundTable({ name, disabled = false }: IaGroundTableProps) {
     if (active.id !== over?.id) {
       const oldIndex = fields.findIndex(field => field.id === active.id);
       const newIndex = fields.findIndex(field => field.id === over!.id);
+      if (oldIndex < 0 || newIndex < 0) return;
+      const before = snapshotGrounds();
       move(oldIndex, newIndex);
+      if (before.length > 0) {
+        form.setValue(name as any, arrayMove(before, oldIndex, newIndex) as any, { shouldDirty: true });
+      }
     }
   }
 
@@ -217,7 +244,7 @@ export function IaGroundTable({ name, disabled = false }: IaGroundTableProps) {
                               variant="ghost"
                               size="icon"
                               className="text-destructive hover:text-destructive h-7 w-7"
-                              onClick={() => remove(index)}
+                              onClick={() => removeAt(index)}
                             >
                               <Trash2 className="h-3.5 w-3.5" />
                             </Button>
@@ -245,7 +272,7 @@ export function IaGroundTable({ name, disabled = false }: IaGroundTableProps) {
         variant="outline"
         size="icon"
         className="h-7 w-7"
-        onClick={() => append({ particulars: "" })}
+        onClick={appendGround}
       >
         <PlusCircle className="h-4 w-4" />
       </Button>

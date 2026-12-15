@@ -20,6 +20,7 @@ import {
   DragEndEvent,
 } from '@dnd-kit/core';
 import {
+  arrayMove,
   SortableContext,
   sortableKeyboardCoordinates,
   verticalListSortingStrategy,
@@ -215,12 +216,34 @@ const ClientSideDnd = ({ children }: { children: React.ReactNode }) => {
   return isClient ? <>{children}</> : null;
 };
 
-export function VaadiTable({ name, disabled = false, showPosition = true, showThrough = false, throughPlaceholder, compactAdd = false, showDeponentDetails = false, showPilDetails = false }: VaadiTableProps) {
+export function VaadiTable(props: VaadiTableProps) {
+  return <VaadiTableInner key={props.name} {...props} />;
+}
+
+function VaadiTableInner({ name, disabled = false, showPosition = true, showThrough = false, throughPlaceholder, compactAdd = false, showDeponentDetails = false, showPilDetails = false }: VaadiTableProps) {
   const form = useFormContext<DraftoProject>()
   const { fields, append, remove, move } = useFieldArray({
     control: form.control,
     name: name as "petitioners",
   })
+
+  const snapshotParties = () =>
+    ((form.getValues(name as any) as any[] | undefined) ?? []).map((r) => ({ ...r }));
+
+  const removeAt = (index: number) => {
+    const before = snapshotParties();
+    remove(index);
+    if (index >= 0 && index < before.length) {
+      form.setValue(name as any, [...before.slice(0, index), ...before.slice(index + 1)] as any, { shouldDirty: true });
+    }
+  };
+
+  const appendParty = () => {
+    const item = { id: `vaadi_${Date.now()}`, name: "", address: "", positionInEarlierCourt: "", through: "" };
+    const before = snapshotParties();
+    append(item as any);
+    form.setValue(name as any, [...before, item] as any, { shouldDirty: true });
+  };
 
   const sensors = useSensors(
     useSensor(PointerSensor),
@@ -235,7 +258,12 @@ export function VaadiTable({ name, disabled = false, showPosition = true, showTh
     if (active.id !== over?.id) {
       const oldIndex = fields.findIndex(field => field.id === active.id);
       const newIndex = fields.findIndex(field => field.id === over!.id);
+      if (oldIndex < 0 || newIndex < 0) return;
+      const before = snapshotParties();
       move(oldIndex, newIndex);
+      if (before.length > 0) {
+        form.setValue(name as any, arrayMove(before, oldIndex, newIndex) as any, { shouldDirty: true });
+      }
     }
   }
 
@@ -256,7 +284,7 @@ export function VaadiTable({ name, disabled = false, showPosition = true, showTh
                     id={item.id}
                     index={index}
                     name={name}
-                    onRemove={() => remove(index)}
+                    onRemove={() => removeAt(index)}
                     showPosition={showPosition}
                     showThrough={showThrough}
                     showPilDetails={showPilDetails}
@@ -279,7 +307,7 @@ export function VaadiTable({ name, disabled = false, showPosition = true, showTh
         variant="outline"
         size="sm"
         className="h-7 text-xs"
-        onClick={() => append({ id: `vaadi_${Date.now()}`, name: "", address: "", positionInEarlierCourt: "", through: "" })}
+        onClick={appendParty}
         title="Add party"
         aria-label="Add party"
       >

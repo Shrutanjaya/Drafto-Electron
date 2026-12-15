@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState, useRef } from "react";
 import { useFormContext } from "react-hook-form";
-import { ArrowUp, ArrowDown, OctagonAlert, AlertTriangle } from "lucide-react";
+import { ArrowUp, ArrowDown, OctagonAlert, AlertTriangle, CheckCircle2, Upload } from "lucide-react";
 import { pickFile } from "@/lib/utils/pick-file";
 import { Button } from "@/components/ui/button";
 import type { DraftoProject } from "@/lib/schema";
@@ -141,13 +141,18 @@ export function WpPdfGenerationDialog({
     );
   }
 
-  const syncAnnexureFile = (annexId: string, f?: File, filePath?: string) => {
+  const syncAnnexureFile = (annexId: string, f?: File, filePath?: string, isTyped = false) => {
     const syncRows = (base: string, rows: any[]) => {
       (rows || []).forEach((row: any, ri: number) => {
         (row.annexures || []).forEach((a: any, ai: number) => {
           if (a.id === annexId) {
-            form.setValue(`${base}.${ri}.annexures.${ai}.file` as any, f, { shouldDirty: true });
-            form.setValue(`${base}.${ri}.annexures.${ai}.filePath` as any, filePath, { shouldDirty: true });
+            if (isTyped) {
+              form.setValue(`${base}.${ri}.annexures.${ai}.typedOrTranslatedFile` as any, f, { shouldDirty: true });
+              form.setValue(`${base}.${ri}.annexures.${ai}.typedOrTranslatedFilePath` as any, filePath, { shouldDirty: true });
+            } else {
+              form.setValue(`${base}.${ri}.annexures.${ai}.file` as any, f, { shouldDirty: true });
+              form.setValue(`${base}.${ri}.annexures.${ai}.filePath` as any, filePath, { shouldDirty: true });
+            }
           }
         });
       });
@@ -171,29 +176,39 @@ export function WpPdfGenerationDialog({
     syncRows("wp.factsRows", form.getValues("wp.factsRows" as any) || []);
   };
 
-  const handlePick = async (path: string, annexId?: string, constituentIdx?: number) => {
+  const handlePick = async (path: string, annexId?: string, constituentIdx?: number, isTyped = false) => {
     const f = await pickFile();
     if (f) {
-      form.setValue(`${path}.file` as any, f, { shouldDirty: true });
-      form.setValue(`${path}.filePath` as any, (f as any).path, { shouldDirty: true });
+      if (isTyped) {
+        form.setValue(`${path}.typedOrTranslatedFile` as any, f, { shouldDirty: true });
+        form.setValue(`${path}.typedOrTranslatedFilePath` as any, (f as any).path, { shouldDirty: true });
+      } else {
+        form.setValue(`${path}.file` as any, f, { shouldDirty: true });
+        form.setValue(`${path}.filePath` as any, (f as any).path, { shouldDirty: true });
+      }
       if (annexId != null) {
         if (constituentIdx != null) {
           syncCollyFile(annexId, constituentIdx, f, (f as any).path);
         } else {
-          syncAnnexureFile(annexId, f, (f as any).path);
+          syncAnnexureFile(annexId, f, (f as any).path, isTyped);
         }
       }
     }
   };
 
-  const handleClear = (path: string, annexId?: string, constituentIdx?: number) => {
-    form.setValue(`${path}.file` as any, undefined, { shouldDirty: true });
-    form.setValue(`${path}.filePath` as any, undefined, { shouldDirty: true });
+  const handleClear = (path: string, annexId?: string, constituentIdx?: number, isTyped = false) => {
+    if (isTyped) {
+      form.setValue(`${path}.typedOrTranslatedFile` as any, undefined, { shouldDirty: true });
+      form.setValue(`${path}.typedOrTranslatedFilePath` as any, undefined, { shouldDirty: true });
+    } else {
+      form.setValue(`${path}.file` as any, undefined, { shouldDirty: true });
+      form.setValue(`${path}.filePath` as any, undefined, { shouldDirty: true });
+    }
     if (annexId != null) {
       if (constituentIdx != null) {
         syncCollyFile(annexId, constituentIdx, undefined, undefined);
       } else {
-        syncAnnexureFile(annexId, undefined, undefined);
+        syncAnnexureFile(annexId, undefined, undefined, isTyped);
       }
     }
   };
@@ -350,17 +365,79 @@ export function WpPdfGenerationDialog({
       const val = annex;
       const has = hasUsableFile(val);
       const fileName = val?.file?.name || fileNameOf(val?.filePath);
+      const needsSecondCopy =
+        annex.copyType === "true and typed copy" || annex.copyType === "true and translated copy";
 
-      annexureItems.push({
-        id: `annex:${annex.id}`,
-        label: title,
-        sNo: sNoCounter++,
-        particulars: title,
-        notes: getItemNotes(undefined, `annex:${annex.id}`),
-        status: has ? "user_uploaded" : "mandatory_missing",
-        fileName,
-        onUpload: aPath ? () => handlePick(aPath, annex.id) : undefined,
-      });
+      if (needsSecondCopy) {
+        const copyLabel = annex.copyType === "true and typed copy" ? "Typed" : "Translated";
+        const typedVal = { file: val?.typedOrTranslatedFile, filePath: val?.typedOrTranslatedFilePath };
+        const hasTyped = hasUsableFile(typedVal as any);
+        const typedFileName = val?.typedOrTranslatedFile?.name || fileNameOf(val?.typedOrTranslatedFilePath);
+        const translatedFirst = !!getSettings().slpTranslatedCopyFirst;
+
+        const copyPill = (
+          label: string,
+          uploaded: boolean,
+          fName: string | undefined,
+          optionalWhenMissing: boolean,
+          onClick?: () => void,
+        ) => (
+          <button
+            key={label}
+            type="button"
+            onClick={onClick}
+            title={
+              uploaded
+                ? `${label} copy: ${fName || "Attached"}. Click to replace.`
+                : `Upload ${label} copy PDF`
+            }
+            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium transition-colors border leading-tight select-none cursor-pointer ${
+              uploaded
+                ? "border-green-500/40 bg-green-500/10 text-green-700 dark:text-green-400 hover:bg-green-500/20"
+                : optionalWhenMissing
+                  ? "border-amber-500/50 bg-amber-500/10 text-amber-700 dark:text-amber-400 hover:bg-amber-500/20"
+                  : "border-destructive/50 bg-destructive/10 text-destructive hover:bg-destructive/20"
+            }`}
+          >
+            {uploaded ? <CheckCircle2 className="h-2.5 w-2.5 shrink-0" /> : <Upload className="h-2.5 w-2.5 shrink-0" />}
+            <span>{label}</span>
+          </button>
+        );
+
+        const truePill = copyPill("True", has, fileName, false, aPath ? () => handlePick(aPath, annex.id, undefined, false) : undefined);
+        const secondPill = copyPill(copyLabel, hasTyped, typedFileName, true, aPath ? () => handlePick(aPath, annex.id, undefined, true) : undefined);
+
+        const combinedNotes = [
+          ...getItemNotes(undefined, `annex:${annex.id}`),
+          ...getItemNotes(undefined, `annex:${annex.id}:typed`),
+        ];
+
+        annexureItems.push({
+          id: `annex:${annex.id}`,
+          label: title,
+          sNo: sNoCounter++,
+          particulars: title,
+          notes: combinedNotes,
+          status: !has ? "mandatory_missing" : !hasTyped ? "optional_missing" : "user_uploaded",
+          fileName: [fileName, typedFileName].filter(Boolean).join(" | ") || undefined,
+          customActions: (
+            <div className="inline-flex items-center gap-1">
+              {translatedFirst ? [secondPill, truePill] : [truePill, secondPill]}
+            </div>
+          ),
+        });
+      } else {
+        annexureItems.push({
+          id: `annex:${annex.id}`,
+          label: title,
+          sNo: sNoCounter++,
+          particulars: title,
+          notes: getItemNotes(undefined, `annex:${annex.id}`),
+          status: has ? "user_uploaded" : "mandatory_missing",
+          fileName,
+          onUpload: aPath ? () => handlePick(aPath, annex.id) : undefined,
+        });
+      }
     }
   });
 

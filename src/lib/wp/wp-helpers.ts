@@ -190,6 +190,7 @@ export function createWpFiledBy(
   opts?: {
     includeSignature?: boolean;
     showDrawnOn?: boolean;
+    showPetitionerBlock?: boolean;
     advocate?: DraftoProject["wp"]["advocate"];
     // Other document types (the CAT OA) supply their own layout / column split /
     // signature so their Filed-by block is configured independently of the WP one.
@@ -244,9 +245,18 @@ export function createWpFiledBy(
   }
   leftCell.push(L(`Filed on: ${filingDate}`), L(`Place: ${place}`));
 
-  const rightCell: Paragraph[] = [L("Filed by:")];
+  const nameGapTwips = signature
+    ? Math.max(240, Math.ceil(signature.heightPx * 15 - SIGNATURE_OVERLAP_PT * 20) + 80)
+    : 240;
+  // Put the vertical gap as `after` on "Filed by:" (not `before` on the name paragraph),
+  // because OOXML `relativeFrom="paragraph"` anchors at the top of the paragraph box
+  // *including* `spacing.before` — putting the gap in `before` pushed the signature up
+  // onto "Filed by:" instead of keeping it between "Filed by:" and the advocate's name.
+  const rightCell: Paragraph[] = [
+    new Paragraph({ spacing: { line: 240, before: 0, after: adv.name ? nameGapTwips : 0 }, alignment: AlignmentType.LEFT, children: [smartTextRun("Filed by:")] }),
+  ];
   if (adv.name) {
-    rightCell.push(new Paragraph({ spacing: { line: 240, before: 240, after: 0 }, alignment: AlignmentType.LEFT, children: [...signatureRuns, smartTextRun({ text: adv.name, bold: true })] }));
+    rightCell.push(new Paragraph({ spacing: { line: 240, before: 0, after: 0 }, alignment: AlignmentType.LEFT, children: [...signatureRuns, smartTextRun({ text: adv.name, bold: true })] }));
   } else if (signatureRuns.length) {
     // No name entered — anchor the signature to the "Filed by:" line instead.
     rightCell[0] = new Paragraph({ spacing: single, alignment: AlignmentType.LEFT, children: [...signatureRuns, smartTextRun("Filed by:")] });
@@ -275,8 +285,16 @@ export function createWpFiledBy(
     rightCell.push(new Paragraph({ spacing: single, alignment: AlignmentType.LEFT, children: runs }));
   }
 
+  const petCount = (project.petitioners || []).filter((p) => p?.name?.trim()).length;
+  const petSignLabel = petCount > 1 ? "PETITIONERS" : "PETITIONER";
+
   return [
-    new Paragraph({ spacing: { before: 240 }, children: [] }),
+    ...(opts?.showPetitionerBlock
+      ? [
+          new Paragraph({ spacing: { before: 360, after: 120, line: 240 }, alignment: AlignmentType.RIGHT, children: [smartTextRun({ text: petSignLabel, bold: true })] }),
+          new Paragraph({ spacing: { before: 0, after: 120, line: 240 }, alignment: AlignmentType.RIGHT, children: [smartTextRun({ text: "THROUGH", bold: true })] }),
+        ]
+      : [new Paragraph({ spacing: { before: 240 }, children: [] })]),
     new Table({
       width: { size: 100, type: WidthType.PERCENTAGE },
       columnWidths: [Math.round(leftPct * 100), Math.round((100 - leftPct) * 100)],

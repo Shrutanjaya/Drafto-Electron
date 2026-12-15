@@ -66,6 +66,7 @@ export interface PaperbookItem {
   lockedTooltip?: string;
   onUpload?: () => void;
   onRemove?: () => void;
+  customActions?: React.ReactNode;
   extra?: React.ReactNode;
 }
 
@@ -629,7 +630,7 @@ export function PaperbookGeneratorView({
                         </div>
                       </div>
                       <div className="shrink-0 pt-0.5">
-                        <ActionPill item={item} />
+                        {item.customActions ?? <ActionPill item={item} />}
                       </div>
                     </div>
                   ))}

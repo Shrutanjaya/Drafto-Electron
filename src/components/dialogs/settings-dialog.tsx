@@ -293,6 +293,7 @@ interface SettingsData {
   wpVakParaSpacingPt: number;
   // CAT — force the Last Page (Para 10 onwards) onto a fresh page
   oaForceLastPageBreak: boolean;
+  oaShowAdvocateOnLastPage: boolean;
 
   // ── Supreme Court Writ Petition (WritPetitionSC) ──
   scWpOutputFont: string;
@@ -958,6 +959,7 @@ export function SettingsDialog({ children }: { children: React.ReactNode }) {
     wpVakLineSpacing: 1,
     wpVakParaSpacingPt: 4,
     oaForceLastPageBreak: true,
+    oaShowAdvocateOnLastPage: true,
     scWpOutputFont: 'Times New Roman',
     scWpOutputFontSizePt: 14,
     scWpOutputLineSpacing: 1.5,
@@ -1176,6 +1178,7 @@ export function SettingsDialog({ children }: { children: React.ReactNode }) {
           wpVakLineSpacing: parsed.wpVakLineSpacing ?? 1,
           wpVakParaSpacingPt: parsed.wpVakParaSpacingPt ?? 4,
           oaForceLastPageBreak: parsed.oaForceLastPageBreak ?? true,
+          oaShowAdvocateOnLastPage: parsed.oaShowAdvocateOnLastPage ?? true,
           scWpOutputFont: parsed.scWpOutputFont || parsed.outputFont || 'Times New Roman',
           scWpOutputFontSizePt: parsed.scWpOutputFontSizePt ?? parsed.outputFontSizePt ?? 14,
           scWpOutputLineSpacing: parsed.scWpOutputLineSpacing ?? parsed.outputLineSpacing ?? 1.5,
@@ -2843,6 +2846,12 @@ export function SettingsDialog({ children }: { children: React.ReactNode }) {
                     onChange={(v) => setSettings((prev) => ({ ...prev, oaForceLastPageBreak: v }))}
                     label="Start the Last Page on a fresh page (page break after Para 9)"
                   />
+                  <CheckRow
+                    id="oa-show-advocate-lastpage"
+                    checked={settings.oaShowAdvocateOnLastPage}
+                    onChange={(v) => setSettings((prev) => ({ ...prev, oaShowAdvocateOnLastPage: v }))}
+                    label={`Include Advocate's "Filed by" table on the Last Page`}
+                  />
                 </SettingsGroup>
 <SettingsGroup
                   title="Facts & List of Dates"
@@ -3411,6 +3420,12 @@ export function SettingsDialog({ children }: { children: React.ReactNode }) {
                     checked={settings.oaForceLastPageBreak}
                     onChange={(v) => setSettings((prev) => ({ ...prev, oaForceLastPageBreak: v }))}
                     label="Start the Last Page on a fresh page (page break after Para 9)"
+                  />
+                  <CheckRow
+                    id="oa-show-advocate-lastpage"
+                    checked={settings.oaShowAdvocateOnLastPage}
+                    onChange={(v) => setSettings((prev) => ({ ...prev, oaShowAdvocateOnLastPage: v }))}
+                    label={`Include Advocate's "Filed by" table on the Last Page`}
                   />
                 </SettingsGroup>
 <SettingsGroup
@@ -5072,6 +5087,7 @@ export function getSettings(): SettingsData {
     wpVakLineSpacing: 1,
     wpVakParaSpacingPt: 4,
     oaForceLastPageBreak: true,
+    oaShowAdvocateOnLastPage: true,
     scWpOutputFont: 'Times New Roman',
     scWpOutputFontSizePt: 14,
     scWpOutputLineSpacing: 1.5,
@@ -5291,6 +5307,7 @@ export function getSettings(): SettingsData {
         wpVakLineSpacing: parsed.wpVakLineSpacing ?? 1,
         wpVakParaSpacingPt: parsed.wpVakParaSpacingPt ?? 4,
         oaForceLastPageBreak: parsed.oaForceLastPageBreak ?? true,
+        oaShowAdvocateOnLastPage: parsed.oaShowAdvocateOnLastPage ?? true,
         scWpOutputFont: parsed.scWpOutputFont || parsed.outputFont || 'Times New Roman',
         scWpOutputFontSizePt: parsed.scWpOutputFontSizePt ?? parsed.outputFontSizePt ?? 14,
         scWpOutputLineSpacing: parsed.scWpOutputLineSpacing ?? parsed.outputLineSpacing ?? 1.5,

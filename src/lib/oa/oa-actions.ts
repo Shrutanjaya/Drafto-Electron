@@ -22,7 +22,7 @@ import { factsAnnexureSentenceHtml, withAnnexureCustomText, inlineHtml } from "@
 import { vakalatnamaOpening, vakalatnamaAuthorities, vakalatnamaPartyLabel, VAKALATNAMA_FEES_LINE, vakalatnamaIndexTitle } from "@/lib/vakalatnama";
 import { oaBench } from "@/lib/oa/oa-benches";
 import { getSettings } from "@/components/dialogs/settings-dialog";
-import { getOaFiledBy, getOaFiledByLayout, getOaFiledByLeftPct, getOaSignature, getOaMarginsIn, getOaOutputFormatting, getOaVakFormatting, getOaForceLastPageBreak } from "@/lib/oa/oa-settings";
+import { getOaFiledBy, getOaFiledByLayout, getOaFiledByLeftPct, getOaSignature, getOaMarginsIn, getOaOutputFormatting, getOaVakFormatting, getOaForceLastPageBreak, getOaShowAdvocateOnLastPage } from "@/lib/oa/oa-settings";
 
 type Child = Paragraph | Table;
 type OaMa = DraftoProject["oa"]["mas"][number];
@@ -327,20 +327,23 @@ function oaPrayersInline(project: DraftoProject): string {
 // shared Deponent record when a field hasn't been filled in for them.
 function deponentFor(project: DraftoProject, applicantIdx?: number) {
   const d = project.deponent || ({} as any);
-  const a: any = applicantIdx != null ? (project.petitioners?.[applicantIdx] || {}) : null;
+  // Single-applicant OAs pass applicantIdx = undefined/null; fall back to
+  // Applicant No. 1 (petitioners[0]) so the particulars entered in the Parties
+  // card always populate the Last Page verification and MA Affidavits.
+  const a: any = project.petitioners?.[applicantIdx ?? 0] || null;
   // Own value first, then the shared Deponent record, then a blank to fill in.
   const pick = (own: string | undefined, shared: string | undefined, blank: string) =>
     own?.trim() || shared?.trim() || blank;
-  const name = a
-    ? (a.name?.trim() || `[Applicant No. ${applicantIdx! + 1}]`)
-    : (d.name?.trim() || project.petitioners?.[0]?.name?.trim() || "[Deponent]");
+  const name = applicantIdx != null
+    ? (a?.name?.trim() || `[Applicant No. ${applicantIdx + 1}]`)
+    : (d.name?.trim() || a?.name?.trim() || "[Deponent]");
   return {
     name,
     rel: (a?.relationship?.trim() || d.relationship || "son of"),
     father: pick(a?.fatherName, d.fatherName, "____"),
     age: pick(a?.age, d.age, "__"),
     address: pick(a?.address, d.address, "____"),
-    place: d.location?.trim() || "____",
+    place: d.location?.trim() || project.advocate?.filingPlace?.trim() || "New Delhi",
   };
 }
 
@@ -478,7 +481,7 @@ function buildLastPage(project: DraftoProject, applicantIdx: number | null, numb
     ...oaPara(lastRef, "Application through Registered Post", "N.A.", numbering),
     ...oaPara(lastRef, "Particulars of postal orders in respect of the Application Fee", esc(project.oa.postalOrders?.trim() || ""), numbering),
     ...oaPara(lastRef, "List of Enclosures", "As mentioned in the Index.", numbering),
-    ...oaFiledBy(project),
+    ...(getOaShowAdvocateOnLastPage() ? oaFiledBy(project) : []),
     // The DEPONENT / VERIFICATION / DEPONENT block. On a SHARED last page it
     // repeats once per Applicant (the Filed-by block above it does not).
     ...verificationBlocks(project, applicantIdx, year),
@@ -538,14 +541,60 @@ function maPraySubstance(project: DraftoProject, ma: OaMa): string {
   return fp.charAt(0).toLowerCase() + fp.slice(1);
 }
 
-function buildMaChildren(project: DraftoProject, ma: OaMa, numbering: any[], opts?: { includeAffidavit?: boolean }): Child[] {
+export function oaMaAnnexLetter(ordinal: number): string {
+  let n = Math.max(1, ordinal);
+  let out = "";
+  while (n > 0) {
+    n--;
+    out = String.fromCharCode(65 + (n % 26)) + out;
+    n = Math.floor(n / 26);
+  }
+  return out;
+}
+
+export function oaMaAnnexLabel(ordinal: number): string {
+  return `Annexure-${oaMaAnnexLetter(ordinal)}`;
+}
+
+export interface OaMaAnnexureEntry {
+  annex: { id: string; title: string; date?: string; file?: any; filePath?: string };
+  ordinal: number;
+  letter: string;
+  label: string;
+  rowIdx: number;
+  annexIdx: number;
+}
+
+/** All annexures attached to a single CAT OA application (PT or MA), numbered
+ *  freshly as Annexure-A, Annexure-B, … for each application. */
+export function oaMaAnnexureOrder(ma: OaMa | any): OaMaAnnexureEntry[] {
+  const out: OaMaAnnexureEntry[] = [];
+  let ordinal = 1;
+  (ma?.body || []).forEach((row: any, rowIdx: number) => {
+    (row?.annexures || []).forEach((annex: any, annexIdx: number) => {
+      if (!annex) return;
+      const letter = oaMaAnnexLetter(ordinal);
+      out.push({
+        annex,
+        ordinal,
+        letter,
+        label: `Annexure-${letter}`,
+        rowIdx,
+        annexIdx,
+      });
+      ordinal++;
+    });
+  });
+  return out;
+}
+
+function buildMaChildren(project: DraftoProject, ma: OaMa, numbering: any[], opts?: { includeAffidavit?: boolean; annexPageRanges?: Record<string, string> }): Child[] {
   const p = plurals(project);
   const isPt = ma.kind === "pt";
   const shortLabel = isPt ? "Petition for Transfer" : "MA";
   const provision = maProvision(project, ma);
   const prayerRef = newRef(); numbering.push(listDef(prayerRef, ma.numbering as OaStyle));
 
-  const customBody = (ma.body || []).map((b) => b.particulars).filter(htmlHasText);
   const prayers = [maFirstPrayer(project, ma), RESIDUARY];
 
   // Every MA paragraph is one item of a single auto-numbered decimal list, built
@@ -557,6 +606,34 @@ function buildMaChildren(project: DraftoProject, ma: OaMa, numbering: any[], opt
     return parsed.paragraphs;
   };
 
+  // Number annexures freshly (Annexure-A, Annexure-B, …) for this application.
+  const annexLabelById = new Map<string, string>();
+  oaMaAnnexureOrder(ma).forEach((e) => annexLabelById.set(e.annex.id, e.label));
+
+  const customBodyChildren: Child[] = [];
+  for (const row of (ma.body || []) as any[]) {
+    const hasText = htmlHasText(row?.particulars);
+    const rowAnnexes: any[] = row?.annexures || [];
+    if (!hasText && rowAnnexes.length === 0) continue;
+
+    const annexSentences = rowAnnexes.map((annex: any) => {
+      const label = annexLabelById.get(annex.id) || "Annexure-A";
+      const desc = esc((annex.title || "[description]").trim().replace(/\.+$/, ""));
+      const dated = annex.date?.trim() ? ` dated ${esc(annex.date.trim())}` : "";
+      const pgRange = opts?.annexPageRanges?.[annex.id];
+      const pgPart = pgRange ? (pgRange.includes("-") ? ` (pp.${esc(pgRange)})` : ` (p.${esc(pgRange)})`) : "";
+      return `A true copy of ${desc}${dated} is annexed hereto and marked as <b>${label}</b>${pgPart}.`;
+    });
+
+    if (hasText) {
+      const bodyHtml = inlineHtml(row.particulars);
+      const combined = annexSentences.length > 0 ? `${bodyHtml} ${annexSentences.join(" ")}` : bodyHtml;
+      customBodyChildren.push(...maPara(combined));
+    } else if (annexSentences.length > 0) {
+      customBodyChildren.push(...maPara(annexSentences.join(" ")));
+    }
+  }
+
   return [
     ...createOaHeader(maHeaderPrefix(ma.kind)),
     ...createOaPartiesHeader(project),
@@ -565,7 +642,7 @@ function buildMaChildren(project: DraftoProject, ma: OaMa, numbering: any[], opt
     ...maPara(`The accompanying OA has been filed praying that this Hon’ble Tribunal may be pleased to ${oaPrayersInline(project)} The contents of the OA are not being repeated herein for the sake of brevity and may kindly be read as part and parcel of this ${shortLabel}.`),
     ...maPara(`By this ${shortLabel}, the ${p.Appl} ${p.prays} that this Hon’ble Tribunal may be pleased to ${esc(maPraySubstance(project, ma))}.`),
     ...(ma.kind === "joinder" ? maPara("The Applicants submit that they have a common interest in the matter having regard to the cause of action and nature of relief prayed for.") : []),
-    ...customBody.flatMap((t) => maPara(inlineHtml(t))),
+    ...customBodyChildren,
     ...maPara(`This ${shortLabel} is filed in good faith and in the interests of justice.`),
     ...maPara(`<b>PRAYERS:</b> In view of the foregoing submissions, it is most respectfully prayed that this Hon’ble Tribunal may be pleased to:`),
     ...prayers.map((t) => listItem(prayerRef, t)),
@@ -730,8 +807,26 @@ function buildOaIndex(project: DraftoProject, pageRanges?: Record<string, string
   ];
   const pts = project.oa.mas.filter((m) => m.kind === "pt");
   const mas = project.oa.mas.filter((m) => m.kind !== "pt");
-  pts.forEach((pt, i) => items.push({ key: `pt:${i}`, text: `Petition for Transfer under ${maProvision(project, pt)}, with Affidavit` }));
-  mas.forEach((ma, i) => items.push({ key: `ma:${i}`, text: `Miscellaneous Application under ${maProvision(project, ma)}, with Affidavit` }));
+  pts.forEach((pt, i) => {
+    items.push({ key: `pt:${i}`, text: `Petition for Transfer under ${maProvision(project, pt)}, with Affidavit` });
+    for (const e of oaMaAnnexureOrder(pt)) {
+      const dated = e.annex.date?.trim() ? ` dated ${e.annex.date.trim()}` : "";
+      items.push({
+        key: `pt:${i}:annex:${e.annex.id}`,
+        text: `${e.label}: A true copy of ${e.annex.title || "[description]"}${dated}`,
+      });
+    }
+  });
+  mas.forEach((ma, i) => {
+    items.push({ key: `ma:${i}`, text: `Miscellaneous Application under ${maProvision(project, ma)}, with Affidavit` });
+    for (const e of oaMaAnnexureOrder(ma)) {
+      const dated = e.annex.date?.trim() ? ` dated ${e.annex.date.trim()}` : "";
+      items.push({
+        key: `ma:${i}:annex:${e.annex.id}`,
+        text: `${e.label}: A true copy of ${e.annex.title || "[description]"}${dated}`,
+      });
+    }
+  });
   items.push({ key: "oa", text: "Original Application under Section 19 of the Administrative Tribunals Act, 1985" });
   // The Last Page(s) are part of the Original Application, not a separate Index
   // entry — their pages simply extend the OA's page range.
@@ -859,7 +954,8 @@ export async function generateOaLastPageDoc(project: DraftoProject, applicantIdx
   const children = buildLastPage(project, applicantIdx, numbering, { pageBreak: false });
   return pack(oaDoc(children, numbering), "OA-LastPage.docx");
 }
-export async function generateOaMaDoc(project: DraftoProject, ma: OaMa, opts?: { includeAffidavit?: boolean }) {
+export async function generateOaMaDoc(project: DraftoProject, ma: OaMa, opts?: { includeAffidavit?: boolean; annexPageRanges?: Record<string, string> }) {
+  initOaExportContext(project);
   const numbering: any[] = [];
   return pack(oaDoc(buildMaChildren(project, ma, numbering, opts), numbering), "OA-MA.docx");
 }

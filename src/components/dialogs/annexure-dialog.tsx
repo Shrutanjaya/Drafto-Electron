@@ -99,6 +99,21 @@ function CollyConstituents({ lodIndex, annexIndex, rowsName = "listOfDates" }: {
   const form = useFormContext<DraftoProject>();
   const base = `${rowsName}.${lodIndex}.annexures.${annexIndex}.collyDocuments`;
   const { fields, append, remove } = useFieldArray({ control: form.control, name: base as any });
+  const snapshotDocs = () =>
+    ((form.getValues(base as any) as any[] | undefined) ?? []).map((r) => ({ ...r }));
+  const removeDoc = (i: number) => {
+    const before = snapshotDocs();
+    remove(i);
+    if (i >= 0 && i < before.length) {
+      form.setValue(base as any, [...before.slice(0, i), ...before.slice(i + 1)] as any, { shouldDirty: true });
+    }
+  };
+  const appendDoc = () => {
+    const doc = collyDocumentSchema.parse({});
+    const before = snapshotDocs();
+    append(doc as any);
+    form.setValue(base as any, [...before, doc] as any, { shouldDirty: true });
+  };
   const pick = async (i: number) => {
     const file = await pickFile();
     if (file) {
@@ -123,13 +138,13 @@ function CollyConstituents({ lodIndex, annexIndex, rowsName = "listOfDates" }: {
             <FormField control={form.control} name={`${base}.${i}.date` as any} render={({ field }) => (
               <FormItem><FormControl><Input {...field} placeholder="Date" className="h-7 w-[110px] text-xs" /></FormControl></FormItem>
             )} />
-            <Button type="button" variant="ghost" size="icon" className="h-6 w-6 text-destructive" onClick={() => remove(i)}>
+            <Button type="button" variant="ghost" size="icon" className="h-6 w-6 text-destructive" onClick={() => removeDoc(i)}>
               <Trash2 className="h-3.5 w-3.5" />
             </Button>
           </div>
         );
       })}
-      <Button type="button" size="sm" variant="outline" className="h-6 text-xs" onClick={() => append(collyDocumentSchema.parse({}))}>
+      <Button type="button" size="sm" variant="outline" className="h-6 text-xs" onClick={appendDoc}>
         <PlusCircle className="mr-1 h-3 w-3" />Add document
       </Button>
     </div>
@@ -166,12 +181,34 @@ function ClientSideDnd({ children }: { children: React.ReactNode }) {
   return isClient ? <>{children}</> : null;
 }
 
-export function AnnexureDialog({ lodIndex, children, annexureNumberingMap, rowsName = "listOfDates" }: AnnexureDialogProps) {
+export function AnnexureDialog(props: AnnexureDialogProps) {
+  return <AnnexureDialogInner key={`${props.rowsName ?? "listOfDates"}.${props.lodIndex}`} {...props} />;
+}
+
+function AnnexureDialogInner({ lodIndex, children, annexureNumberingMap, rowsName = "listOfDates" }: AnnexureDialogProps) {
   const form = useFormContext<DraftoProject>();
+  const arrayPath = `${rowsName}.${lodIndex}.annexures` as `listOfDates.${number}.annexures`;
   const { fields, append, remove, move } = useFieldArray({
     control: form.control,
-    name: `${rowsName}.${lodIndex}.annexures` as `listOfDates.${number}.annexures`,
+    name: arrayPath,
   });
+
+  const snapshotAnnexures = () =>
+    ((form.getValues(arrayPath as any) as any[] | undefined) ?? []).map((r) => ({ ...r }));
+
+  const removeAnnex = (index: number) => {
+    const before = snapshotAnnexures();
+    remove(index);
+    if (index >= 0 && index < before.length) {
+      form.setValue(arrayPath as any, [...before.slice(0, index), ...before.slice(index + 1)] as any, { shouldDirty: true });
+    }
+  };
+
+  const appendAnnex = (item: any) => {
+    const before = snapshotAnnexures();
+    append(item);
+    form.setValue(arrayPath as any, [...before, item] as any, { shouldDirty: true });
+  };
   const isDark = useIsDark();
   const courtType = useWatch({ control: form.control, name: "courtType" }) as string | undefined;
   const isWp = courtType === "WritPetitionDHC";
@@ -268,7 +305,11 @@ export function AnnexureDialog({ lodIndex, children, annexureNumberingMap, rowsN
     const from = rowIndexOf(event.active.id);
     const to = rowIndexOf(event.over?.id);
     if (from < 0 || to < 0 || from === to) return;
+    const before = snapshotAnnexures();
     move(from, to);
+    if (before.length > 0) {
+      form.setValue(arrayPath as any, arrayMove(before, from, to) as any, { shouldDirty: true });
+    }
   };
 
   const fileInputRefs = useRef<(HTMLInputElement | null)[]>([]);
@@ -288,7 +329,7 @@ export function AnnexureDialog({ lodIndex, children, annexureNumberingMap, rowsN
     const allLods = form.getValues(rowsName as "listOfDates") ?? [];
     const source = allLods.flatMap(lod => lod.annexures ?? []).find(a => a.id === sourceId);
     if (!source) return;
-    append({
+    appendAnnex({
       id: `annex_${Math.random()}`,
       isAdditionalDocument: source.isAdditionalDocument,
       copyType: source.copyType,
@@ -425,17 +466,25 @@ export function AnnexureDialog({ lodIndex, children, annexureNumberingMap, rowsN
                               control={form.control}
                               name={`${rowsName}.${lodIndex}.annexures.${index}.isAdditionalDocument`}
                               render={({ field }) => (
-                              <FormItem className="flex flex-row items-center space-y-0 pt-1">
+                              <FormItem className="flex flex-row items-center space-y-0">
                                   <FormControl>
                                     <Tooltip>
                                         <TooltipTrigger asChild>
-                                            <Checkbox
-                                                checked={field.value}
-                                                onCheckedChange={field.onChange}
-                                            />
+                                            <button
+                                                type="button"
+                                                onClick={() => field.onChange(!field.value)}
+                                                className={cn(
+                                                    "px-2 py-0.5 rounded-full text-[11px] font-medium border transition-colors select-none cursor-pointer",
+                                                    field.value
+                                                        ? "border-amber-500/60 bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                                                        : "border-border bg-muted/40 text-muted-foreground hover:text-foreground hover:bg-muted"
+                                                )}
+                                            >
+                                                AD
+                                            </button>
                                         </TooltipTrigger>
                                         <TooltipContent>
-                                            <p>To be checked if this annexure was not before the court below.</p>
+                                            <p>Additional Document — enable if this annexure was not before the court below.</p>
                                         </TooltipContent>
                                     </Tooltip>
                                   </FormControl>
@@ -449,16 +498,26 @@ export function AnnexureDialog({ lodIndex, children, annexureNumberingMap, rowsN
                               control={form.control}
                               name={`${rowsName}.${lodIndex}.annexures.${index}.isImpugnedOrder`}
                               render={({ field }) => (
-                              <FormItem className="flex flex-row items-center gap-1 space-y-0 pt-1">
+                              <FormItem className="flex flex-row items-center space-y-0">
                                   <FormControl>
                                     <Tooltip>
                                         <TooltipTrigger asChild>
-                                            <Checkbox checked={field.value} onCheckedChange={field.onChange} />
+                                            <button
+                                                type="button"
+                                                onClick={() => field.onChange(!field.value)}
+                                                className={cn(
+                                                    "px-2 py-0.5 rounded-full text-[11px] font-medium border transition-colors select-none cursor-pointer",
+                                                    field.value
+                                                        ? "border-primary/60 bg-primary/15 text-primary"
+                                                        : "border-border bg-muted/40 text-muted-foreground hover:text-foreground hover:bg-muted"
+                                                )}
+                                            >
+                                                IO
+                                            </button>
                                         </TooltipTrigger>
-                                        <TooltipContent><p>Mark as an Impugned Order (sorts to {annexPrefix}-1).</p></TooltipContent>
+                                        <TooltipContent><p>Impugned Order (sorts to {annexPrefix}-1).</p></TooltipContent>
                                     </Tooltip>
                                   </FormControl>
-                                  <span className="text-[10px] text-muted-foreground">IO</span>
                               </FormItem>
                               )}
                           />
@@ -469,16 +528,26 @@ export function AnnexureDialog({ lodIndex, children, annexureNumberingMap, rowsN
                               control={form.control}
                               name={`${rowsName}.${lodIndex}.annexures.${index}.isColly`}
                               render={({ field }) => (
-                              <FormItem className="flex flex-row items-center gap-1 space-y-0 pt-1">
+                              <FormItem className="flex flex-row items-center space-y-0">
                                   <FormControl>
                                     <Tooltip>
                                         <TooltipTrigger asChild>
-                                            <Checkbox checked={field.value} onCheckedChange={field.onChange} />
+                                            <button
+                                                type="button"
+                                                onClick={() => field.onChange(!field.value)}
+                                                className={cn(
+                                                    "px-2 py-0.5 rounded-full text-[11px] font-medium border transition-colors select-none cursor-pointer",
+                                                    field.value
+                                                        ? "border-primary/60 bg-primary/15 text-primary"
+                                                        : "border-border bg-muted/40 text-muted-foreground hover:text-foreground hover:bg-muted"
+                                                )}
+                                            >
+                                                Colly
+                                            </button>
                                         </TooltipTrigger>
                                         <TooltipContent><p>Colly (collectively): clubs several documents under one {annexPrefix}-number, each bookmarked separately.</p></TooltipContent>
                                     </Tooltip>
                                   </FormControl>
-                                  <span className="text-[10px] text-muted-foreground">Colly</span>
                               </FormItem>
                               )}
                           />
@@ -490,24 +559,40 @@ export function AnnexureDialog({ lodIndex, children, annexureNumberingMap, rowsN
                           <FormField
                             control={form.control}
                             name={`${rowsName}.${lodIndex}.annexures.${index}.copyType`}
-                            render={({ field }) => (
-                              <FormItem className="min-w-[120px] flex-shrink-0">
-                                <Select onValueChange={field.onChange} defaultValue={field.value}>
-                                  <FormControl>
-                                    <SelectTrigger className="h-7 text-xs">
-                                      <SelectValue placeholder="Copy type..." />
-                                    </SelectTrigger>
-                                  </FormControl>
-                                  <SelectContent>
-                                    <SelectItem value="true copy">true copy</SelectItem>
-                                    <SelectItem value="typed copy">typed copy</SelectItem>
-                                    <SelectItem value="true and typed copy">true and typed copy</SelectItem>
-                                    <SelectItem value="translated copy">translated copy</SelectItem>
-                                    <SelectItem value="true and translated copy">true and translated copy</SelectItem>
-                                  </SelectContent>
-                                </Select>
-                              </FormItem>
-                            )}
+                            render={({ field }) => {
+                              const val = (field.value || "true copy") as string;
+                              const isTrue = val === "true copy" || val === "true and typed copy" || val === "true and translated copy";
+                              const isTyped = val === "typed copy" || val === "true and typed copy";
+                              const isTranslated = val === "translated copy" || val === "true and translated copy";
+                              const commit = (t: boolean, ty: boolean, tr: boolean) => {
+                                if (t && ty) field.onChange("true and typed copy");
+                                else if (t && tr) field.onChange("true and translated copy");
+                                else if (ty) field.onChange("typed copy");
+                                else if (tr) field.onChange("translated copy");
+                                else field.onChange("true copy");
+                              };
+                              const pillCls = (on: boolean) =>
+                                cn(
+                                  "px-2 py-0.5 rounded-full text-[11px] font-medium border transition-colors select-none cursor-pointer",
+                                  on
+                                    ? "border-primary/60 bg-primary text-primary-foreground"
+                                    : "border-border bg-muted/40 text-muted-foreground hover:text-foreground hover:bg-muted"
+                                );
+                              return (
+                                <FormItem className="flex flex-row items-center gap-1 space-y-0 flex-shrink-0">
+                                  <Tooltip>
+                                    <TooltipTrigger asChild>
+                                      <div className="inline-flex items-center gap-1">
+                                        <button type="button" onClick={() => commit(!isTrue, isTyped, isTranslated)} className={pillCls(isTrue)}>True</button>
+                                        <button type="button" onClick={() => commit(isTrue, !isTyped, false)} className={pillCls(isTyped)}>Typed</button>
+                                        <button type="button" onClick={() => commit(isTrue, false, !isTranslated)} className={pillCls(isTranslated)}>Translated</button>
+                                      </div>
+                                    </TooltipTrigger>
+                                    <TooltipContent><p>Copy type: <strong>{val}</strong> (combine True + Typed or True + Translated)</p></TooltipContent>
+                                  </Tooltip>
+                                </FormItem>
+                              );
+                            }}
                           />
                           
                           {showTypedUpload && (
@@ -613,7 +698,7 @@ export function AnnexureDialog({ lodIndex, children, annexureNumberingMap, rowsN
                               </AlertDialogHeader>
                               <AlertDialogFooter>
                                 <AlertDialogCancel>Cancel</AlertDialogCancel>
-                                <AlertDialogAction onClick={() => remove(index)}>Delete</AlertDialogAction>
+                                <AlertDialogAction onClick={() => removeAnnex(index)}>Delete</AlertDialogAction>
                               </AlertDialogFooter>
                             </AlertDialogContent>
                           </AlertDialog>
@@ -637,7 +722,7 @@ export function AnnexureDialog({ lodIndex, children, annexureNumberingMap, rowsN
                   type="button"
                   size="sm"
                   variant="outline"
-                  onClick={() => append(annexureSchema.parse({}))}
+                  onClick={() => appendAnnex(annexureSchema.parse({}))}
               >
                   <PlusCircle className="mr-1 h-3.5 w-3.5" /> Add Annexure
               </Button>

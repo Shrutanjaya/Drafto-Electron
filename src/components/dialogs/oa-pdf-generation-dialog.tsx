@@ -5,6 +5,7 @@ import { useFormContext } from "react-hook-form";
 import { pickFile } from "@/lib/utils/pick-file";
 import type { DraftoProject } from "@/lib/schema";
 import { wpAnnexureOrder } from "@/lib/wp/wp-annexures";
+import { oaMaAnnexureOrder } from "@/lib/oa/oa-actions";
 import { useExportPermission } from "@/providers/entitlement-provider";
 import { hasUsableFile, fileNameOf } from "@/lib/file-availability";
 import { annexureDetails } from "@/lib/annexure-details";
@@ -136,6 +137,23 @@ export function OaPdfGenerationDialog({
       onUpload: () => handlePick(path),
       onRemove: hasAff ? () => handleClear(path) : undefined,
     });
+
+    // Application-specific annexures (Annexure-A, Annexure-B, … — fresh per application).
+    for (const e of oaMaAnnexureOrder(m)) {
+      const aPath = `oa.mas.${idx}.body.${e.rowIdx}.annexures.${e.annexIdx}`;
+      const hasAnnexFile = hasUsableFile(e.annex);
+      const aFileName = e.annex?.file?.name || fileNameOf(e.annex?.filePath);
+      const dated = e.annex.date?.trim() ? ` dated ${e.annex.date.trim()}` : "";
+      initialItems.push({
+        id: `ma_${m.id}_annex_${e.annex.id}`,
+        sNo: sNoCounter++,
+        particulars: `${e.label}: A true copy of ${e.annex.title || "[description]"}${dated}`,
+        status: hasAnnexFile ? "user_uploaded" : "mandatory_missing",
+        fileName: aFileName,
+        onUpload: () => handlePick(aPath),
+        onRemove: hasAnnexFile ? () => handleClear(aPath) : undefined,
+      });
+    }
   });
 
   // 4. Original Application

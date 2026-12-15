@@ -95,7 +95,7 @@ export const oaMaSchema = z.object({
   kind: z.enum(["delay", "joinder", "exemptCopies", "exemptTranslation", "custom", "pt"]).default("custom"),
   provision: z.string().default(""),     // custom/PT: the "under <provision>" text
   firstPrayer: z.string().default(""),   // custom: the first prayer (2nd is the fixed residuary)
-  body: z.array(aamTableItemSchema).default([]), // editable middle paragraphs
+  body: z.array(aamTableItemSchema.extend({ annexures: z.array(iaAnnexureSchema).default([]) })).default([]), // editable middle paragraphs (each may carry annexures)
   annexureList: z.string().default(""),  // exemption MAs: e.g. "A-1, A-3 and A-5"
   delayWithoutPrejudice: z.boolean().default(false),
   numbering: z.enum(["lower-roman", "upper-roman", "lower-alpha", "upper-alpha"]).default("lower-roman"),

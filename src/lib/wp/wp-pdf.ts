@@ -266,6 +266,7 @@ export async function generateWpPdf(
       const collyChildren: { title: string; offset: number }[] = [];
       const altAnnex = findMatchingAnnex(annex.id);
 
+      const baseTitle = factsAnnexureSentence(pNumber, annex).replace(/\.\s*$/, "");
       if (annex.isColly && (annex.collyDocuments?.length ?? 0) > 0) {
         src = await PDFDocument.create();
         for (let cIdx = 0; cIdx < annex.collyDocuments.length; cIdx++) {
@@ -284,6 +285,16 @@ export async function generateWpPdf(
           } else { src.addPage(); }
           collyChildren.push({ title: cd.title || cd.date || "Document", offset });
         }
+        if (!src || src.getPageCount() === 0) { src = await PDFDocument.create(); src.addPage(); }
+        items.push({
+          key: `annex:${annex.id}`,
+          title: baseTitle,
+          pdf: src,
+          paginated: true,
+          colly: collyChildren.length ? collyChildren : undefined,
+          label: `Annexure P-${pNumber} (Colly)`,
+          trueCopy: true,
+        });
       } else {
         let bytes = await fileBytes(annex.file, annex.filePath);
         if (!bytes && altAnnex) {
@@ -294,42 +305,66 @@ export async function generateWpPdf(
           typedBytes = await fileBytes(altAnnex.typedOrTranslatedFile, altAnnex.typedOrTranslatedFilePath);
         }
         const hasTyped = !!typedBytes;
+        const copyKind =
+          annex.copyType === "true and translated copy" || annex.copyType === "translated copy"
+            ? "Translated Copy"
+            : "Typed Copy";
         const translatedFirst = !!getSettings().slpTranslatedCopyFirst;
+
         if (hasTyped && bytes) {
-          src = await PDFDocument.create();
-          const firstBytes = translatedFirst ? typedBytes : bytes;
-          const secondBytes = translatedFirst ? bytes : typedBytes;
-          const p1 = await pdfFromBytes(firstBytes!);
-          const c1 = p1 ? p1.getPageCount() : 0;
-          if (p1 && c1 > 0) {
-            const cp = await src.copyPages(p1, p1.getPageIndices());
-            cp.forEach((p) => src!.addPage(p));
-          }
-          const p2 = await pdfFromBytes(secondBytes!);
-          if (p2 && p2.getPageCount() > 0) {
-            const cp = await src.copyPages(p2, p2.getPageIndices());
-            cp.forEach((p) => src!.addPage(p));
-          }
-          annexCopiesMeta[annex.id] = {
-            typedOffset: translatedFirst ? 0 : c1,
-            trueOffset: translatedFirst ? c1 : 0,
+          let origPdf = await pdfFromBytes(bytes);
+          let typedPdf = await pdfFromBytes(typedBytes!);
+          if (!origPdf || origPdf.getPageCount() === 0) { origPdf = await PDFDocument.create(); origPdf.addPage(); }
+          if (!typedPdf || typedPdf.getPageCount() === 0) { typedPdf = await PDFDocument.create(); typedPdf.addPage(); }
+
+          const origTitle = baseTitle.replace(/\bTrue and (?:typed|translated) copy\b/i, "True copy");
+          const typedTitle = baseTitle.replace(/\bTrue and (?:typed|translated) copy\b/i, copyKind);
+          const origItem: BodyItem = {
+            key: `annex:${annex.id}`,
+            title: origTitle,
+            pdf: origPdf,
+            paginated: true,
+            label: `Annexure P-${pNumber}`,
+            trueCopy: true,
           };
+          const typedItem: BodyItem = {
+            key: `annex:${annex.id}:typed`,
+            title: typedTitle === baseTitle ? `${baseTitle} (${copyKind})` : typedTitle,
+            pdf: typedPdf,
+            paginated: true,
+            label: `${copyKind} of Annexure P-${pNumber}`,
+            trueCopy: true,
+          };
+          if (translatedFirst) {
+            items.push(typedItem, origItem);
+          } else {
+            items.push(origItem, typedItem);
+          }
         } else if (hasTyped && !bytes) {
           src = await pdfFromBytes(typedBytes!);
+          if (!src || src.getPageCount() === 0) { src = await PDFDocument.create(); src.addPage(); }
+          const typedTitle = baseTitle.replace(/\bTrue and (?:typed|translated) copy\b/i, copyKind);
+          items.push({
+            key: `annex:${annex.id}`,
+            title: typedTitle === baseTitle ? `${baseTitle} (${copyKind})` : typedTitle,
+            pdf: src,
+            paginated: true,
+            label: `${copyKind} of Annexure P-${pNumber}`,
+            trueCopy: true,
+          });
         } else {
           src = bytes ? await pdfFromBytes(bytes) : null;
+          if (!src || src.getPageCount() === 0) { src = await PDFDocument.create(); src.addPage(); }
+          items.push({
+            key: `annex:${annex.id}`,
+            title: baseTitle,
+            pdf: src,
+            paginated: true,
+            label: `Annexure P-${pNumber}`,
+            trueCopy: true,
+          });
         }
       }
-      if (!src || src.getPageCount() === 0) { src = await PDFDocument.create(); src.addPage(); }
-      items.push({
-        key: `annex:${annex.id}`,
-        title: factsAnnexureSentence(pNumber, annex).replace(/\.\s*$/, ""),
-        pdf: src,
-        paginated: true,
-        colly: collyChildren.length ? collyChildren : undefined,
-        label: `Annexure P-${pNumber}${annex.isColly ? " (Colly)" : ""}`,
-        trueCopy: true,
-      });
     }
 
     // CM applications (each separately bookmarked, immediately followed by its
@@ -411,19 +446,29 @@ export async function generateWpPdf(
     const fmt = (r: { s: number; e: number }) => (r.s === r.e ? `${r.s}` : `${r.s}-${r.e}`);
     const pageRanges: Record<string, string> = {};
     for (const k in rangeByKey) pageRanges[k] = fmt(rangeByKey[k]);
+    // Combine split annex + typed/translated ranges into one Index row range.
+    for (const k in rangeByKey) {
+      if (k.endsWith(":typed")) {
+        const baseKey = k.slice(0, -":typed".length);
+        const rBase = rangeByKey[baseKey];
+        const rTyped = rangeByKey[k];
+        if (rBase && rTyped) {
+          pageRanges[baseKey] = fmt({ s: Math.min(rBase.s, rTyped.s), e: Math.max(rBase.e, rTyped.e) });
+        }
+      }
+    }
     // Annexure-id → first paper-book page (P-series and CM A-series), for the
     // quick briefing note.
     const annexureFirstPages: Record<string, string | number> = {};
     for (const k in rangeByKey) {
+      if (k.endsWith(":typed")) continue;
       const m = k.match(/^(?:annex|cmannex):(.+)$/);
       if (m) {
         const id = m[1];
         const base = rangeByKey[k].s;
-        const meta = annexCopiesMeta[id];
-        if (meta) {
-          const typedStart = base + meta.typedOffset;
-          const trueStart = base + meta.trueOffset;
-          annexureFirstPages[id] = `${typedStart} [${trueStart}]`;
+        const typedRange = rangeByKey[`${k}:typed`];
+        if (typedRange) {
+          annexureFirstPages[id] = `${typedRange.s} [${base}]`;
         } else {
           annexureFirstPages[id] = base;
         }
@@ -601,9 +646,13 @@ export async function generateWpPdf(
       } else if (b.title.startsWith("PRAYER [pg.")) {
         shortBookmarks.push({ title: b.title, pageIndex: b.pageIndex });
       } else if (b.title.startsWith("Annexure P-")) {
-        const m = b.title.match(/^Annexure P-\d+:\s*(.+)$/);
+        const isTyped = /\bTyped copy\b|\(Typed Copy\)/i.test(b.title);
+        const isTranslated = /\bTranslated copy\b|\(Translated Copy\)/i.test(b.title);
+        const cleanTitle = b.title.replace(/\s*\((Typed|Translated) Copy\)\s*$/i, "");
+        const m = cleanTitle.match(/^Annexure P-\d+:\s*(.+)$/);
         const desc = m ? shortAnnexureTitle(m[1]) : "Annexure";
-        shortBookmarks.push({ title: `${desc} @${b.startPage || ""}`, pageIndex: b.pageIndex });
+        const suffix = isTranslated ? " (Translated)" : isTyped ? " (Typed)" : "";
+        shortBookmarks.push({ title: `${desc}${suffix} @${b.startPage || ""}`, pageIndex: b.pageIndex });
       } else if ((b.title.startsWith("CM Appl.") || b.title.startsWith("CM Application")) && !b.title.endsWith("— Affidavit (signed)")) {
         const desc = shortAnnexureTitle(b.title.replace(/^CM Appl(?:ication)?\.?\s*(?:No\.?\s*[^\s]+\s*of\s*\d+:|\d+:)\s*/i, ""));
         shortBookmarks.push({ title: `CM: ${desc} @${b.startPage || ""}`, pageIndex: b.pageIndex });

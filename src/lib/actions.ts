@@ -3337,6 +3337,9 @@ export async function generateAffidavitsDocx(projectData: DraftoProject) {
     const g = getPartyGrammar(projectData);
     const partyNoun = g.baseNoun;
     const otherPartyLabel = g.OtherPet;
+    const effectiveRole = isAppeal(projectData.courtType)
+        ? (deponent.role || '[Role]').replace(/\bPetitioner\b/g, 'Appellant')
+        : (deponent.role || '[Role]');
 
     // 1. SLP / Appeal Affidavit
     const slpAffidavitChildren = [
@@ -3346,7 +3349,7 @@ export async function generateAffidavitsDocx(projectData: DraftoProject) {
         new Paragraph({ children: [new TextRun({ text: "AFFIDAVIT", bold: true })], alignment: AlignmentType.CENTER }),
         new Paragraph(deponentIntro),
         new Paragraph({
-            text: `I am the ${deponent.role || '[Role]'} in the present case. As such, I am fully conversant with the facts of the case and hence capable to swear to this Affidavit${g.multiPet ? ` on behalf of myself and the other ${otherPartyLabel} as well` : ""}.`,
+            text: `I am the ${effectiveRole} in the present case. As such, I am fully conversant with the facts of the case and hence capable to swear to this Affidavit${g.multiPet ? ` on behalf of myself and the other ${otherPartyLabel} as well` : ""}.`,
             numbering: { reference: "affidavit-numbering", level: 0 }
         }),
         new Paragraph({
@@ -3383,7 +3386,7 @@ export async function generateAffidavitsDocx(projectData: DraftoProject) {
             new Paragraph({ children: [new TextRun({ text: "AFFIDAVIT", bold: true })], alignment: AlignmentType.CENTER }),
             new Paragraph(deponentIntro),
             new Paragraph({
-                text: `I am the ${deponent.role || '[Role]'} in the present case. As such, I am fully conversant with the facts of the case and hence capable to swear to this Affidavit${g.multiPet ? ` on behalf of myself and the other ${otherPartyLabel} as well` : ""}.`,
+                text: `I am the ${effectiveRole} in the present case. As such, I am fully conversant with the facts of the case and hence capable to swear to this Affidavit${g.multiPet ? ` on behalf of myself and the other ${otherPartyLabel} as well` : ""}.`,
                 numbering: { reference: "affidavit-numbering", level: 0 }
             }),
             new Paragraph({

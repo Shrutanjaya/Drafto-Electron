@@ -15,7 +15,7 @@ import { FormControl, FormField, FormItem } from "@/components/ui/form";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { AamTable } from "@/components/custom/aam-table";
 import { oaMaSchema, type DraftoProject } from "@/lib/schema";
-import { maProvision, maFirstPrayer } from "@/lib/oa/oa-actions";
+import { maProvision, maFirstPrayer, oaMaAnnexLabel } from "@/lib/oa/oa-actions";
 import { MayurButton } from "@/components/custom/mayur-button";
 
 const STD_TEXT = "text-xs leading-relaxed text-neutral-500 dark:text-neutral-400";
@@ -196,12 +196,13 @@ export function OaApplications() {
     const d = String(project?.oa?.delayDays ?? "").trim();
     return d ? `${d} days` : "";
   })();
-  const hasContent = (m: any) => (m.body || []).some((b: any) => (b.particulars || "").replace(/<[^>]+>/g, "").trim());
+  const hasContent = (m: any) =>
+    (m.body || []).some((b: any) => (b.particulars || "").replace(/<[^>]+>/g, "").trim() || (b.annexures || []).length > 0);
 
   // Preset paras are numbered 1..N; the closing ones continue after however
   // many paragraphs the user has added, so the preview always matches the docx.
   const presetAbove = 2 + (ma?.kind === "joinder" ? 1 : 0);
-  const userParaCount = (ma?.body || []).filter((b: any) => (b.particulars || "").replace(/<[^>]+>/g, "").trim()).length;
+  const userParaCount = (ma?.body || []).filter((b: any) => (b.particulars || "").replace(/<[^>]+>/g, "").trim() || (b.annexures || []).length > 0).length;
   const closingStart = presetAbove + userParaCount + 1;
 
 
@@ -338,7 +339,7 @@ export function OaApplications() {
                         </FormItem>
                       )} />
                     </div>
-                    <AamTable name={`oa.mas.${idx}.body`} />
+                    <AamTable name={`oa.mas.${idx}.body`} annexureLabelFormatter={oaMaAnnexLabel} />
                   </div>
 
                   {/* Frozen paras BELOW the user's own — numbered on from the

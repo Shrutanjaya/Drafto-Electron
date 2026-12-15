@@ -83,8 +83,17 @@ export function wpPreflight(project: DraftoProject): WpPreflightIssue[] {
       else docs.forEach((cd, i) => {
         if (!hasFile(cd)) err(`${label}${title}: constituent ${i + 1}${cd.title ? ` (${cd.title})` : ""} has no file — a blank page would be inserted.${missingHereNote(cd)}`, `annex:${annex.id}`);
       });
-    } else if (!hasFile(annex)) {
-      err(`${label}${title} has no file uploaded — a blank page would be inserted.${missingHereNote(annex)}`, `annex:${annex.id}`);
+    } else {
+      if (!hasFile(annex)) {
+        err(`${label}${title} has no file uploaded — a blank page would be inserted.${missingHereNote(annex)}`, `annex:${annex.id}`);
+      }
+      if (annex.copyType === "true and typed copy" || annex.copyType === "true and translated copy") {
+        const typedEntry = { file: annex.typedOrTranslatedFile, filePath: annex.typedOrTranslatedFilePath };
+        if (!hasFile(typedEntry)) {
+          const copyKind = annex.copyType === "true and typed copy" ? "Typed Copy" : "Translated Copy";
+          warn(`${label}${title} (${copyKind}) has no file uploaded — only the primary copy will be included.${missingHereNote(typedEntry)}`, `annex:${annex.id}:typed`);
+        }
+      }
     }
     if (!annex.title?.trim()) warn(`${label} has no description — “[description]” would print in the Index and Facts.`, `annex:${annex.id}`);
   }

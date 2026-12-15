@@ -22,6 +22,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { PlusCircle, Trash2, GripVertical, Heading, Plus } from "lucide-react"
 import { BadhiyaBox } from "./badhiya-box"
+import { IaAnnexureDialog } from "./ia-annexure-dialog"
 import {
   DEFAULT_GROUNDS_HEADING_STYLE,
   HEADING_STYLE_OPTIONS,
@@ -73,6 +74,8 @@ interface AamTableProps {
     // a row of this same list (see lib/grounds-headings.ts); it takes no letter,
     // so the lettering runs on across it.
     allowHeadings?: boolean;
+    // Optional per-row annexure support (e.g. CAT OA applications: Annexure-A, Annexure-B…).
+    annexureLabelFormatter?: (ordinal: number) => string;
 }
 
 const SortableRow = ({ id, children }: { id: string, children: React.ReactNode }) => {
@@ -198,12 +201,50 @@ export function AamTable(props: AamTableProps) {
   return <AamTableInner key={props.name} {...props} />;
 }
 
-function AamTableInner({ name, defaultRows = 10, disabled = false, labelMode = "alpha", numericStart = 1, allowHeadings = false }: AamTableProps) {
+function AamTableInner({ name, defaultRows = 10, disabled = false, labelMode = "alpha", numericStart = 1, allowHeadings = false, annexureLabelFormatter }: AamTableProps) {
   const form = useFormContext<DraftoProject>()
   const { fields, append, remove, move, insert, replace } = useFieldArray({
     control: form.control,
     name: name,
   })
+
+  // Watch rows only when annexures are enabled on this table so we can number
+  // annexures sequentially across all rows of this application.
+  const watchedRowsForAnnex = useWatch({
+    control: form.control,
+    name: name as any,
+    disabled: !annexureLabelFormatter,
+  }) as any[] | undefined;
+
+  const annexureNumberingMap = React.useMemo(() => {
+    const map = new Map<string, number>();
+    if (!annexureLabelFormatter) return map;
+    let counter = 1;
+    (watchedRowsForAnnex || []).forEach((row: any) => {
+      (row?.annexures || []).forEach((a: any) => {
+        if (a?.id) map.set(a.id, counter++);
+      });
+    });
+    return map;
+  }, [annexureLabelFormatter, watchedRowsForAnnex]);
+
+  const getRowAnnexLabel = (rowIndex: number): string => {
+    if (!annexureLabelFormatter) return "+";
+    const row = watchedRowsForAnnex?.[rowIndex];
+    const list: any[] = row?.annexures || [];
+    if (list.length === 0) return "+";
+    const labels = list
+      .map((a: any) => {
+        const ord = annexureNumberingMap.get(a.id);
+        return ord !== undefined ? annexureLabelFormatter(ord) : null;
+      })
+      .filter((s): s is string => !!s);
+    if (labels.length === 0) return "+";
+    if (labels.length === 1) return labels[0];
+    // Compact form for multiple annexures on the same row: e.g. "Annexure-A, B"
+    const shortLabels = labels.map((l, i) => (i === 0 ? l : l.replace(/^Annexure[-\s]+/i, "")));
+    return shortLabels.join(", ");
+  };
 
   // Reload the field array when notified of an external bulk update (e.g. Mayur or import)
   useEffect(() => {
@@ -222,9 +263,42 @@ function AamTableInner({ name, defaultRows = 10, disabled = false, labelMode = "
   // Id of a just-inserted row whose editor should grab focus. Cleared implicitly
   // once matched (ids are unique, so it focuses exactly one row, once).
   const [focusId, setFocusId] = useState<string | null>(null);
+
+  const snapshotRows = () =>
+    ((form.getValues(name) as any[] | undefined) ?? []).map((r) => ({ ...r }));
+
+  // Mirror handleDragEnd's snapshot + setValue pattern for remove/insert/append:
+  // when AamTable is bound inside an untracked parent array (like oa.mas.<n>.body),
+  // useFieldArray's own remove()/insert() can truncate or misalign the underlying
+  // form values without shifting subsequent rows down, causing deleted rows to
+  // reappear blank and tail rows to vanish after switching tabs.
+  const removeAt = (index: number) => {
+    const before = snapshotRows();
+    remove(index);
+    if (index >= 0 && index < before.length) {
+      const next = [...before.slice(0, index), ...before.slice(index + 1)];
+      form.setValue(name as any, next as any, { shouldDirty: true });
+    }
+  };
+
+  const appendRow = () => {
+    const row: any = annexureLabelFormatter
+      ? { id: `item_${Date.now()}`, particulars: "", annexures: [] }
+      : { id: `item_${Date.now()}`, particulars: "" };
+    const before = snapshotRows();
+    append(row);
+    form.setValue(name as any, [...before, row] as any, { shouldDirty: true });
+  };
+
   const insertAfter = (index: number) => {
     const id = `item_${Date.now()}`;
-    insert(index + 1, { id, particulars: "" });
+    const row: any = annexureLabelFormatter
+      ? { id, particulars: "", annexures: [] }
+      : { id, particulars: "" };
+    const before = snapshotRows();
+    insert(index + 1, row);
+    const at = Math.min(index + 1, before.length);
+    form.setValue(name as any, [...before.slice(0, at), row, ...before.slice(at)] as any, { shouldDirty: true });
     setFocusId(id);
   };
 
@@ -261,7 +335,11 @@ function AamTableInner({ name, defaultRows = 10, disabled = false, labelMode = "
 
   const insertHeadingAt = (index: number) => {
     const id = `item_${Date.now()}`;
-    insert(index, { id, particulars: "", isHeading: true, heading: "" });
+    const row: any = { id, particulars: "", isHeading: true, heading: "" };
+    const before = snapshotRows();
+    insert(index, row);
+    const at = Math.min(index, before.length);
+    form.setValue(name as any, [...before.slice(0, at), row, ...before.slice(at)] as any, { shouldDirty: true });
     setFocusId(id);
   };
 
@@ -343,6 +421,7 @@ function AamTableInner({ name, defaultRows = 10, disabled = false, labelMode = "
                   <TableHead className="w-[30px] p-0 text-xs"></TableHead>
                   <TableHead className="w-[30px] text-center p-0 text-xs"></TableHead>
                   <TableHead className="text-center p-0 text-xs">Particulars</TableHead>
+                  {annexureLabelFormatter && <TableHead className="w-[80px] text-center p-0 text-xs">Annex</TableHead>}
                   <TableHead className="w-[30px] text-center p-0 text-xs"></TableHead>
                 </TableRow>
               </TableHeader>
@@ -410,13 +489,39 @@ function AamTableInner({ name, defaultRows = 10, disabled = false, labelMode = "
                             />
                           )}
                         </TableCell>
+                        {annexureLabelFormatter && (
+                          <TableCell className="align-top pt-1 p-0 text-center">
+                            {!isHeading && (
+                              <IaAnnexureDialog
+                                groundIndex={index}
+                                nestingKey={name}
+                                annexureNumberingMap={annexureNumberingMap}
+                                formatLabel={annexureLabelFormatter}
+                              >
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="sm"
+                                  className={cn(
+                                    "h-7 justify-center border-0 text-xs px-1.5 whitespace-nowrap",
+                                    (watchedRowsForAnnex?.[index]?.annexures?.length ?? 0) > 0 &&
+                                      "bg-accent/20 text-accent-foreground dark:text-green-200 hover:bg-accent/30"
+                                  )}
+                                  title="Attach annexures to this paragraph"
+                                >
+                                  {getRowAnnexLabel(index)}
+                                </Button>
+                              </IaAnnexureDialog>
+                            )}
+                          </TableCell>
+                        )}
                         <TableCell className="p-0">
                           <Button
                             type="button"
                             variant="ghost"
                             size="icon"
                             className="text-destructive hover:text-destructive h-7 w-7"
-                            onClick={() => remove(index)}
+                            onClick={() => removeAt(index)}
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                           </Button>
@@ -431,7 +536,7 @@ function AamTableInner({ name, defaultRows = 10, disabled = false, labelMode = "
               {fields.length === 0 && (
                 <TableBody>
                   <TableRow>
-                    <TableCell colSpan={4} className="h-24 text-center text-muted-foreground p-0">
+                    <TableCell colSpan={annexureLabelFormatter ? 5 : 4} className="h-24 text-center text-muted-foreground p-0">
                       No items.
                     </TableCell>
                   </TableRow>
@@ -447,7 +552,7 @@ function AamTableInner({ name, defaultRows = 10, disabled = false, labelMode = "
           variant="outline"
           size="icon"
           className="h-7 w-7"
-          onClick={() => append({ id: `item_${Date.now()}`, particulars: "" })}
+          onClick={appendRow}
           title="Add a row"
         >
           <PlusCircle className="h-4 w-4" />

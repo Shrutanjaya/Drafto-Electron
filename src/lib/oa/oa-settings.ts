@@ -172,3 +172,9 @@ export function getOaForceLastPageBreak(): boolean {
   const v = readSettings().oaForceLastPageBreak;
   return v === undefined ? true : !!v;
 }
+
+/** Whether the Advocate's "Filed by" table is included on the OA Last Page. */
+export function getOaShowAdvocateOnLastPage(): boolean {
+  const v = readSettings().oaShowAdvocateOnLastPage;
+  return v === undefined ? true : !!v;
+}

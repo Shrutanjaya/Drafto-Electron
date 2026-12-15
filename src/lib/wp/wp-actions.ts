@@ -356,7 +356,7 @@ export async function generateWpMemoOfParties(project: DraftoProject, includeSig
     ...createWpPartiesHeader(petHeader, resHeader),
     centeredBold("MEMO OF PARTIES", { before: 240 }),
     table,
-    ...createWpFiledBy(project, { includeSignature }),
+    ...createWpFiledBy(project, { includeSignature, showPetitionerBlock: true }),
   ]);
   return pack(doc, "WP-MemoOfParties.docx");
 }
@@ -523,7 +523,7 @@ export async function generateWpPetition(project: DraftoProject, opts?: { includ
     listItemRuns(prayersParaRef, [smartTextRun({ text: "PRAYERS:", bold: true }), " In view of the foregoing submissions, it is respectfully prayed that this Hon’ble Court may be pleased to issue an appropriate writ, order or direction and:"]),
     ...htmlListItems(prayersRef, reliefs, numbering),
     // The petition body's Filed-by block is the ONLY one that shows "Drawn on".
-    ...createWpFiledBy(project, { includeSignature, showDrawnOn: true }),
+    ...createWpFiledBy(project, { includeSignature, showDrawnOn: true, showPetitionerBlock: true }),
     // Affidavit (the index lists the petition "with affidavit"). Omitted for the
     // PDF path, which appends the affidavit (generated or uploaded) separately.
     ...(includeAffidavit ? [
@@ -1031,7 +1031,7 @@ export async function generateWpIndex(project: DraftoProject, pageRanges?: Recor
     centeredBold("INDEX", { before: 240 }),
     table,
     ...noteParagraphs,
-    ...createWpFiledBy(project, { includeSignature }),
+    ...createWpFiledBy(project, { includeSignature, showPetitionerBlock: true }),
   ]);
   return pack(doc, "WP-Index.docx");
 }
