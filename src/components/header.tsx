@@ -67,7 +67,6 @@ import {
   generateOaAll, generateOaBody, generateOaIndexDoc, generateOaMemoDoc,
   generateOaSynopsisDoc, generateOaApplicationsDoc, generateOaSigningPagesDoc,
 } from "@/lib/oa/oa-actions";
-import { generateOaPdf } from "@/lib/oa/oa-pdf";
 import { OaPdfGenerationDialog } from "./dialogs/oa-pdf-generation-dialog";
 import { SettingsDialog, getSettings } from "./dialogs/settings-dialog";
 import { generateBriefingNoteDocx, getCachedPaperbookPages } from "@/lib/briefing-note";
@@ -662,6 +661,7 @@ export function Header({ undo, redo, canUndo, canRedo }: HeaderProps) {
           const validatedData = draftoProjectSchema.parse(data);
           bumpStaleAdvocateDates(validatedData);
           form.reset(validatedData);
+          window.dispatchEvent(new CustomEvent('drafto-reset-history'));
           setCurrentFilePath(null);
           setNameOverride(stemOf(file.name) || null);
           noticeIfUncovered(validatedData);
@@ -691,6 +691,7 @@ export function Header({ undo, redo, canUndo, canRedo }: HeaderProps) {
       const validatedData = draftoProjectSchema.parse(data);
       bumpStaleAdvocateDates(validatedData);
       form.reset(validatedData);
+      window.dispatchEvent(new CustomEvent('drafto-reset-history'));
       // Release lock on any previously open file
       if (currentFilePath && window.electron?.deleteLockFile) {
         await window.electron.deleteLockFile(currentFilePath);
@@ -736,6 +737,7 @@ export function Header({ undo, redo, canUndo, canRedo }: HeaderProps) {
       const validatedData = draftoProjectSchema.parse(data);
       bumpStaleAdvocateDates(validatedData);
       form.reset(validatedData);
+      window.dispatchEvent(new CustomEvent('drafto-reset-history'));
       setCurrentFilePath(filePath);
       setNameOverride(null);
       noticeIfUncovered(validatedData);
@@ -920,6 +922,7 @@ export function Header({ undo, redo, canUndo, canRedo }: HeaderProps) {
       }
 
       form.reset(converted);
+      window.dispatchEvent(new CustomEvent('drafto-reset-history'));
     } catch (err) {
       console.error("Project conversion error:", err);
       toast({
@@ -941,6 +944,7 @@ export function Header({ undo, redo, canUndo, canRedo }: HeaderProps) {
       setCurrentFilePath(null);
       setNameOverride(null);
       form.reset(forked);
+      window.dispatchEvent(new CustomEvent('drafto-reset-history'));
       const targetOpt = getDocumentTypeOption(targetCourtType);
       toast({
         title: `Forked to ${targetOpt.label}`,
@@ -1108,47 +1112,6 @@ export function Header({ undo, redo, canUndo, canRedo }: HeaderProps) {
     }
   };
 
-  const handleGenerateOaPdf = (opts?: { ocr?: boolean }) => {
-    if (blockedByEntitlement()) return;
-    startTransition(async () => {
-      toast({ title: "Generating PDF…", description: "Assembling the Original Application paper-book." });
-      const result = await generateOaPdf(form.getValues(), (label) => toast({ title: "Generating PDF…", description: label }));
-      if (!result.success || !result.pdfBase64) {
-        toast({ variant: "destructive", title: "PDF Failed", description: result.error || "Could not assemble the PDF." });
-        return;
-      }
-      if (opts?.ocr) result.pdfBase64 = await runOcrPass(result.pdfBase64);
-      const offerBriefing = () => window.dispatchEvent(new CustomEvent("drafto-offer-briefing", {
-        detail: {
-          pageByAnnexId: result.annexureFirstPages || {},
-          shortBookmarksPdf: result.shortPdfBase64,
-          shortBookmarksFileName: result.shortBookmarksFileName,
-        }
-      }));
-      const settings = getSettings();
-      try {
-        if (typeof window !== "undefined" && window.electron?.savePdf) {
-          const savedPath = await window.electron.savePdf({
-            fileName: result.fileName,
-            content: result.pdfBase64,
-            defaultPath: (settings as any).defaultPdfPath || undefined,
-            projectFolder: projectName,
-          });
-          if (savedPath) {
-            incrementGenerationCount('paperbook');
-            toast({ title: "PDF Saved", description: savedPath });
-            window.electron.revealFilePath?.(savedPath);
-            offerBriefing();
-            return;
-          }
-        }
-      } catch { /* fall through to browser download */ }
-      const bytes = Uint8Array.from(atob(result.pdfBase64), (c) => c.charCodeAt(0));
-      saveAs(new Blob([bytes], { type: "application/pdf" }), result.fileName);
-      offerBriefing();
-    });
-  };
-
 
   const handleExportOa = (fn: (d: DraftoProject) => Promise<{ success: boolean; docx?: string; fileName: string }>) => {
     startTransition(async () => {
@@ -1182,7 +1145,7 @@ export function Header({ undo, redo, canUndo, canRedo }: HeaderProps) {
       try {
         toast({ title: "Generating Skeletal Briefing Note…", description: "Preparing Skeletal Briefing Note (.docx)…" });
         const project = form.getValues();
-        const cachedPages = getCachedPaperbookPages(project.id);
+        const cachedPages = getCachedPaperbookPages(project.projectId);
         const res = await generateBriefingNoteDocx(project, cachedPages);
         if (!res.success || !res.docx) {
           throw new Error("Could not assemble Skeletal Briefing Note");
@@ -1589,7 +1552,7 @@ export function Header({ undo, redo, canUndo, canRedo }: HeaderProps) {
           // button opens the SLP paper-book dialog otherwise.
           if (courtType === "OriginalApplicationCAT") {
             return (
-              <OaPdfGenerationDialog onGenerate={handleGenerateOaPdf} isPending={isPending}>
+              <OaPdfGenerationDialog>
                 <Button variant="ghost" size="icon" title="Generate Original Application Paperbook (PDF)" disabled={isPending}>
                   {pdfButtonInner}
                 </Button>

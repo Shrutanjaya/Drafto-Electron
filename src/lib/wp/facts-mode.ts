@@ -12,8 +12,8 @@
 
 import type { Annexure, DraftoProject } from "@/lib/schema";
 import { factsAnnexureSentenceHtml } from "./wp-facts";
-import { wpAnnexureOrderFromLods } from "./wp-annexures";
-import { isScWpFamily } from "@/lib/court-family";
+import { annexureNumbering } from "@/lib/annexure-numbering";
+import { isAppeal, isScWpFamily } from "@/lib/court-family";
 import { getFactsHeadingStyle, headingLabelFor } from "@/lib/grounds-headings";
 
 type LodRow = DraftoProject["listOfDates"][number];
@@ -105,7 +105,7 @@ export function resolveFactsHtml(project: DraftoProject, prefix: string = "P"): 
   if (rows.length === 0) return stored;
 
   const mode = annexureModeOf(project);
-  const pMap = new Map(wpAnnexureOrderFromLods(annexureRowsOf(project)).map((e) => [e.annex.id, e]));
+  const numMap = annexureNumbering(annexureRowsOf(project), project.courtType);
   const lodMap = new Map((project.listOfDates || []).map((l) => [l.id, l]));
 
   const factsHeadingStyle = getFactsHeadingStyle(project);
@@ -144,15 +144,17 @@ export function resolveFactsHtml(project: DraftoProject, prefix: string = "P"): 
       ? row.annexures
       : (mode === "lod" ? lodMap.get(row.id)?.annexures || [] : []);
 
-    const annexes = rowAnnexes.filter((a: Annexure) => !a.isImpugnedOrder);
+    const annexes = isAppeal(project.courtType)
+      ? rowAnnexes
+      : rowAnnexes.filter((a: Annexure) => !a.isImpugnedOrder);
     let html = (row.event || "").trim();
     if (!html && annexes.length === 0) continue;
 
-    const pageRangeText = isScWpFamily(project.courtType) ? "(pp.___ to ___)" : undefined;
+    const pageRangeText = (isScWpFamily(project.courtType) || isAppeal(project.courtType)) ? "(pp.___ to ___)" : undefined;
     for (const annex of annexes) {
-      const entry = pMap.get(annex.id);
-      if (!entry) continue;
-      const sentence = factsAnnexureSentenceHtml(entry.pNumber, annex, prefix, pageRangeText);
+      const pNumber = numMap.get(annex.id);
+      if (!pNumber) continue;
+      const sentence = factsAnnexureSentenceHtml(pNumber, annex, prefix, pageRangeText);
       html = appendSentenceToHtml(html, sentence);
     }
 
@@ -325,7 +327,8 @@ function isBlankHtml(html: string): boolean {
 /**
  * "12.03.2021" + "<p>The order was passed.</p>" → "<p>On 12.03.2021, the order
  * was passed.</p>"
- * If the event already starts with the literal date itself, duplicate date is avoided.
+ * Uses context-aware prepositions for years ("In 2020,"), year ranges ("During 2018-2020,"),
+ * month-year ("In May 2021,"), and avoids double prepositions when the event already starts with the date.
  */
 export function transposeToSentence(date: string, html: string): string {
   const d = (date || "").trim();
@@ -334,17 +337,28 @@ export function transposeToSentence(date: string, html: string): string {
 
   const plainText = t.replace(/<[^>]*>/g, "").replace(/&nbsp;/g, " ").trim();
 
-  // If the event text already starts with this exact date (e.g. "12.03.2021" or "On 12.03.2021")
+  // If the event text already starts with this exact date (with or without a preposition)
   const escapedDate = d.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const alreadyStartsWithDate = new RegExp(`^(?:on\\s+)?${escapedDate}\\b`, "i").test(plainText);
+  const alreadyStartsWithDate = new RegExp(`^(?:(?:on|in|during|between|around|vide|by|from|since|till|until|after|before)\\s+)?${escapedDate}\\b`, "i").test(plainText);
   if (alreadyStartsWithDate) {
     return t;
+  }
+
+  let prefix: string;
+  if (/^(?:in|on|during|between|from|around|circa|prior to|after|before|since|till|until|as\s+on|as\s+of|w\.?\s*e\.?\s*f\.?)\b/i.test(d)) {
+    prefix = `${d.charAt(0).toUpperCase()}${d.slice(1)}, `;
+  } else if (/^\d{4}\s*[-–—/]\s*\d{2,4}$/.test(d)) {
+    prefix = `During ${d}, `;
+  } else if (/^\d{4}$/.test(d) || /^[A-Za-z]+\.?\s+\d{4}$/.test(d)) {
+    prefix = `In ${d}, `;
+  } else {
+    prefix = `On ${d}, `;
   }
 
   const open = t.match(/^<p(?:\s[^>]*)?>/i);
   if (open) {
     const rest = t.slice(open[0].length);
-    return `${open[0]}On ${d}, ${lowerFirstLetter(rest)}`;
+    return `${open[0]}${prefix}${lowerFirstLetter(rest)}`;
   }
-  return `<p>On ${d}, ${lowerFirstLetter(t)}</p>`;
+  return `<p>${prefix}${lowerFirstLetter(t)}</p>`;
 }

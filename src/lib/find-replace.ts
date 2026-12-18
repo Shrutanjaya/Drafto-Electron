@@ -16,8 +16,10 @@ export const SEARCH_GROUPS = [
   'Basic Details',
   'Synopsis',
   'List of Dates',
+  'Facts',
   'Questions of Law',
   'Grounds',
+  'Main Prayers',
   'Interim Relief',
   'Appendix',
   'IAs',
@@ -34,31 +36,81 @@ export interface FindOptions {
 export function buildSearchableFields(values: DraftoProject): FieldDescriptor[] {
   const fields: FieldDescriptor[] = [];
   const push = (path: string, group: SearchGroup, isHtml = false) => fields.push({ path, group, isHtml });
+  const pushStringLeaves = (obj: Record<string, unknown> | undefined, prefix: string, group: SearchGroup) => {
+    if (!obj) return;
+    Object.keys(obj).forEach((k) => {
+      if (typeof obj[k] === 'string') push(`${prefix}.${k}`, group);
+    });
+  };
 
-  // ── Basic Details (plain text) ──
+  const ct = (values as any)?.courtType ?? 'SLP';
+  const isAppealCt = ct === 'Appeal';
+  const isSlpCt = ct === 'SLP';
+  const isSlpFam = isSlpCt || isAppealCt;
+  const isScWp = ct === 'WritPetitionSC' || ct === 'WritPetitionPIL';
+  const isPilCt = ct === 'WritPetitionPIL';
+  const isDhcWp = ct === 'WritPetitionDHC';
+  const isCatOa = ct === 'OriginalApplicationCAT';
+
+  // ── Basic Details (plain text & preliminary HTML) ──
+  const partyTextKeys = ['name', 'address', 'positionInEarlierCourt', 'fatherName', 'through', 'occupation', 'aadhaar', 'pan', 'cin', 'email', 'phone'];
   const parties = (arr: any[] | undefined, prefix: string) =>
     (arr ?? []).forEach((_, i) => {
-      push(`${prefix}.${i}.name`, 'Basic Details');
-      push(`${prefix}.${i}.address`, 'Basic Details');
-      push(`${prefix}.${i}.positionInEarlierCourt`, 'Basic Details');
+      partyTextKeys.forEach((k) => push(`${prefix}.${i}.${k}`, 'Basic Details'));
     });
   parties(values.petitioners, 'petitioners');
   parties(values.respondents, 'respondents');
-  (values.commonOrderParties ?? []).forEach((g, gi) => {
-    push(`commonOrderParties.${gi}.caseNumber`, 'Basic Details');
-    parties(g.petitioners, `commonOrderParties.${gi}.petitioners`);
-    parties(g.respondents, `commonOrderParties.${gi}.respondents`);
-  });
-  (values.impugnedOrders ?? []).forEach((_, i) => {
-    push(`impugnedOrders.${i}.caseNumber`, 'Basic Details');
-    push(`impugnedOrders.${i}.court`, 'Basic Details');
-    push(`impugnedOrders.${i}.customCourt`, 'Basic Details');
-    push(`impugnedOrders.${i}.effect`, 'Basic Details');
-  });
-  push('intraCourtAppealReason', 'Basic Details');
-  ['aorName', 'aorCode', 'filingPlace', 'drawnByName', 'drawnByPlace', 'settledByName', 'settledByPlace']
-    .forEach(k => push(`advocate.${k}`, 'Basic Details'));
-  ['name', 'fatherName', 'address', 'location', 'age'].forEach(k => push(`deponent.${k}`, 'Basic Details'));
+
+  if (isSlpFam) {
+    (values.commonOrderParties ?? []).forEach((g, gi) => {
+      push(`commonOrderParties.${gi}.caseNumber`, 'Basic Details');
+      parties(g.petitioners, `commonOrderParties.${gi}.petitioners`);
+      parties(g.respondents, `commonOrderParties.${gi}.respondents`);
+    });
+    (values.impugnedOrders ?? []).forEach((_, i) => {
+      push(`impugnedOrders.${i}.caseNumber`, 'Basic Details');
+      push(`impugnedOrders.${i}.court`, 'Basic Details');
+      push(`impugnedOrders.${i}.customCourt`, 'Basic Details');
+      push(`impugnedOrders.${i}.effect`, 'Basic Details');
+    });
+    push('intraCourtAppealReason', 'Basic Details');
+    push('para1BContent', 'Basic Details', true);
+    if (isAppealCt) {
+      push('appeal.provisionCustom', 'Basic Details');
+    }
+  }
+
+  if (isPilCt) {
+    const pil = (values as any).pil;
+    if (pil) {
+      Object.keys(pil).forEach((k) => {
+        if (typeof pil[k] === 'string') {
+          push(`pil.${k}`, 'Basic Details', k === 'injuryToPublic');
+        }
+      });
+    }
+  }
+
+  if (isSlpFam || isScWp) {
+    ['aorName', 'aorCode', 'filingPlace', 'drawnByName', 'drawnByPlace', 'settledByName', 'settledByPlace']
+      .forEach((k) => push(`advocate.${k}`, 'Basic Details'));
+  } else {
+    push('advocate.filingPlace', 'Basic Details');
+  }
+
+  if (isDhcWp) {
+    ['name', 'firm', 'address', 'enrolment', 'email', 'phone'].forEach((k) => push(`wp.advocate.${k}`, 'Basic Details'));
+    push('wp.urgencyGrounds', 'Basic Details', true);
+    pushStringLeaves((values as any).wp?.indexDisclosures, 'wp.indexDisclosures', 'Basic Details');
+  }
+
+  if (isCatOa) {
+    ['name', 'firm', 'address', 'enrolment', 'email', 'phone'].forEach((k) => push(`oa.advocate.${k}`, 'Basic Details'));
+    ['jurisdictionPostedNote', 'jurisdictionCauseNote', 'limitationCustom', 'limitationNote', 'postalOrders']
+      .forEach((k) => push(`oa.${k}`, 'Basic Details'));
+  }
+
+  ['name', 'fatherName', 'address', 'location', 'age'].forEach((k) => push(`deponent.${k}`, 'Basic Details'));
 
   // ── Synopsis (HTML) ──
   push('synopsis', 'Synopsis', true);
@@ -73,55 +125,152 @@ export function buildSearchableFields(values: DraftoProject): FieldDescriptor[] 
     });
   });
 
-  // ── Questions of Law / Grounds / Interim Relief (HTML particulars) ──
-  (values.questionsOfLaw ?? []).forEach((_, i) => push(`questionsOfLaw.${i}.particulars`, 'Questions of Law', true));
+  // ── Facts (Appeal, SC WP/PIL, DHC WP, CAT OA) ──
+  if (isAppealCt || isScWp || isDhcWp) {
+    push('wp.facts', 'Facts', true);
+    ((values as any).wp?.factsRows ?? []).forEach((row: any, i: number) => {
+      if (row?.isHeading) push(`wp.factsRows.${i}.heading`, 'Facts');
+      else push(`wp.factsRows.${i}.event`, 'Facts', true);
+      (row?.annexures ?? []).forEach((_: any, j: number) => {
+        push(`wp.factsRows.${i}.annexures.${j}.title`, 'Facts');
+        push(`wp.factsRows.${i}.annexures.${j}.customText`, 'Facts');
+      });
+    });
+  }
+  if (isCatOa) {
+    push('oa.facts', 'Facts', true);
+    ((values as any).oa?.factsRows ?? []).forEach((row: any, i: number) => {
+      if (row?.isHeading) push(`oa.factsRows.${i}.heading`, 'Facts');
+      else push(`oa.factsRows.${i}.event`, 'Facts', true);
+      (row?.annexures ?? []).forEach((_: any, j: number) => {
+        push(`oa.factsRows.${i}.annexures.${j}.title`, 'Facts');
+        push(`oa.factsRows.${i}.annexures.${j}.customText`, 'Facts');
+      });
+    });
+  }
+
+  // ── Questions of Law / Grounds / Main Prayers / Interim Relief ──
+  if (isSlpFam) {
+    (values.questionsOfLaw ?? []).forEach((_, i) => push(`questionsOfLaw.${i}.particulars`, 'Questions of Law', true));
+  }
   (values.grounds ?? []).forEach((row, i) => {
     // A grounds heading keeps its text in its own plain-text field.
     if ((row as any)?.isHeading) push(`grounds.${i}.heading`, 'Grounds');
     else push(`grounds.${i}.particulars`, 'Grounds', true);
   });
-  (values.interimReliefGrounds ?? []).forEach((_, i) => push(`interimReliefGrounds.${i}.particulars`, 'Interim Relief', true));
-  (values.interimReliefPrayers ?? []).forEach((_, i) => push(`interimReliefPrayers.${i}.particulars`, 'Interim Relief', true));
-
-  // ── Appendix (one row per attached document) ──
-  (values.appendixItems ?? []).forEach((_, i) => {
-    push(`appendixItems.${i}.description`, 'Appendix');
-    push(`appendixItems.${i}.manualEntry`, 'Appendix', true);
-    push(`appendixItems.${i}.indexTextOverride`, 'Appendix');
-  });
-
-  // ── IAs ──
-  const si = values.standardIas;
-  (si?.condonationOfDelay?.grounds ?? []).forEach((_, i) => push(`standardIas.condonationOfDelay.grounds.${i}.particulars`, 'IAs', true));
-  (si?.condonationOfDelayInRefiling?.grounds ?? []).forEach((_, i) => push(`standardIas.condonationOfDelayInRefiling.grounds.${i}.particulars`, 'IAs', true));
-  (si?.additionalDocumentsGrounds ?? []).forEach((_, i) => push(`standardIas.additionalDocumentsGrounds.${i}.particulars`, 'IAs', true));
-  (si?.exemptionFromSurrendering?.grounds ?? []).forEach((_, i) => push(`standardIas.exemptionFromSurrendering.grounds.${i}.particulars`, 'IAs', true));
-  push('standardIas.exemptionCertifiedCopy.reasonForNotApplying', 'IAs');
-  push('standardIas.exemptionOfficialTranslation.reason', 'IAs');
-  (values.customIas ?? []).forEach((ia, i) => {
-    push(`customIas.${i}.title`, 'IAs');
-    (ia.grounds ?? []).forEach((_, j) => push(`customIas.${i}.grounds.${j}.particulars`, 'IAs', true));
-    (ia.prayers ?? []).forEach((_, j) => push(`customIas.${i}.prayers.${j}.particulars`, 'IAs', true));
-  });
-  (values.ias ?? []).forEach((_, i) => {
-    push(`ias.${i}.name`, 'IAs');
-    push(`ias.${i}.prayer`, 'IAs');
-  });
-
-  // ── Listing Proforma (plain text leaves) ──
-  const lp = values.listingProforma;
-  const pushStringLeaves = (obj: Record<string, unknown> | undefined, prefix: string) => {
-    if (!obj) return;
-    Object.keys(obj).forEach(k => {
-      if (typeof obj[k] === 'string') push(`${prefix}.${k}`, 'Listing Proforma');
+  if (isScWp || isDhcWp) {
+    ((values as any).wp?.reliefs ?? []).forEach((row: any, i: number) => {
+      if (row?.isHeading) push(`wp.reliefs.${i}.heading`, 'Main Prayers');
+      else push(`wp.reliefs.${i}.particulars`, 'Main Prayers', true);
     });
-  };
-  pushStringLeaves(lp?.general as any, 'listingProforma.general');
-  (lp?.legalProvisions ?? []).forEach((_, i) => {
-    push(`listingProforma.legalProvisions.${i}.act`, 'Listing Proforma');
-    push(`listingProforma.legalProvisions.${i}.section`, 'Listing Proforma');
-  });
-  pushStringLeaves(lp?.specialCategories as any, 'listingProforma.specialCategories');
+  }
+  if (isCatOa) {
+    ((values as any).oa?.reliefs ?? []).forEach((row: any, i: number) => {
+      if (row?.isHeading) push(`oa.reliefs.${i}.heading`, 'Main Prayers');
+      else push(`oa.reliefs.${i}.particulars`, 'Main Prayers', true);
+    });
+    ((values as any).oa?.interimReliefs ?? []).forEach((_: any, i: number) =>
+      push(`oa.interimReliefs.${i}.particulars`, 'Interim Relief', true)
+    );
+  }
+  if (isSlpCt) {
+    (values.interimReliefGrounds ?? []).forEach((_, i) => push(`interimReliefGrounds.${i}.particulars`, 'Interim Relief', true));
+    (values.interimReliefPrayers ?? []).forEach((_, i) => push(`interimReliefPrayers.${i}.particulars`, 'Interim Relief', true));
+  }
+  if (isDhcWp) {
+    ((values as any).wp?.interimReliefs ?? []).forEach((_: any, i: number) =>
+      push(`wp.interimReliefs.${i}.particulars`, 'Interim Relief', true)
+    );
+  }
+
+  // ── Appendix (SC documents) ──
+  if (isSlpFam || isScWp) {
+    (values.appendixItems ?? []).forEach((_, i) => {
+      push(`appendixItems.${i}.description`, 'Appendix');
+      push(`appendixItems.${i}.manualEntry`, 'Appendix', true);
+      push(`appendixItems.${i}.indexTextOverride`, 'Appendix');
+    });
+  }
+
+  // ── Applications (IAs / CMs / MAs) ──
+  if (isSlpFam || isScWp) {
+    const si = values.standardIas;
+    (si?.condonationOfDelay?.grounds ?? []).forEach((_, i) => push(`standardIas.condonationOfDelay.grounds.${i}.particulars`, 'IAs', true));
+    (si?.condonationOfDelayInRefiling?.grounds ?? []).forEach((_, i) => push(`standardIas.condonationOfDelayInRefiling.grounds.${i}.particulars`, 'IAs', true));
+    (si?.additionalDocumentsGrounds ?? []).forEach((_, i) => push(`standardIas.additionalDocumentsGrounds.${i}.particulars`, 'IAs', true));
+    (si?.exemptionFromSurrendering?.grounds ?? []).forEach((_, i) => push(`standardIas.exemptionFromSurrendering.grounds.${i}.particulars`, 'IAs', true));
+    ((si as any)?.suspensionOfSentence?.grounds ?? []).forEach((_: any, i: number) =>
+      push(`standardIas.suspensionOfSentence.grounds.${i}.particulars`, 'IAs', true)
+    );
+    push('standardIas.exemptionCertifiedCopy.reasonForNotApplying', 'IAs');
+    push('standardIas.exemptionOfficialTranslation.reason', 'IAs');
+    push('standardIas.exemptionOfficialTranslation.userReason', 'IAs');
+    (values.customIas ?? []).forEach((ia: any, i: number) => {
+      push(`customIas.${i}.title`, 'IAs');
+      push(`customIas.${i}.para2`, 'IAs', true);
+      (ia.grounds ?? []).forEach((g: any, j: number) => {
+        push(`customIas.${i}.grounds.${j}.particulars`, 'IAs', true);
+        (g?.annexures ?? []).forEach((_: any, k: number) => {
+          push(`customIas.${i}.grounds.${j}.annexures.${k}.title`, 'IAs');
+          push(`customIas.${i}.grounds.${j}.annexures.${k}.customText`, 'IAs');
+        });
+      });
+      (ia.prayers ?? []).forEach((_: any, j: number) => push(`customIas.${i}.prayers.${j}.particulars`, 'IAs', true));
+    });
+    (values.ias ?? []).forEach((_, i) => {
+      push(`ias.${i}.name`, 'IAs');
+      push(`ias.${i}.prayer`, 'IAs');
+    });
+  }
+
+  if (isDhcWp) {
+    const wpCms = (values as any).wp?.cms || {};
+    (['stay', 'lengthySynopsis', 'exemptionCopies'] as const).forEach((k) => {
+      const cm = wpCms[k];
+      if (!cm) return;
+      push(`wp.cms.${k}.title`, 'IAs');
+      (cm.body ?? []).forEach((_: any, i: number) => push(`wp.cms.${k}.body.${i}.particulars`, 'IAs', true));
+      (cm.prayers ?? []).forEach((_: any, i: number) => push(`wp.cms.${k}.prayers.${i}.particulars`, 'IAs', true));
+    });
+    ((values as any).wp?.customCms ?? []).forEach((cm: any, i: number) => {
+      push(`wp.customCms.${i}.title`, 'IAs');
+      push(`wp.customCms.${i}.para2`, 'IAs', true);
+      (cm.grounds ?? []).forEach((g: any, j: number) => {
+        push(`wp.customCms.${i}.grounds.${j}.particulars`, 'IAs', true);
+        (g?.annexures ?? []).forEach((_: any, k: number) => {
+          push(`wp.customCms.${i}.grounds.${j}.annexures.${k}.title`, 'IAs');
+          push(`wp.customCms.${i}.grounds.${j}.annexures.${k}.customText`, 'IAs');
+        });
+      });
+      (cm.prayers ?? []).forEach((_: any, j: number) => push(`wp.customCms.${i}.prayers.${j}.particulars`, 'IAs', true));
+    });
+  }
+
+  if (isCatOa) {
+    ((values as any).oa?.mas ?? []).forEach((ma: any, i: number) => {
+      push(`oa.mas.${i}.provision`, 'IAs');
+      push(`oa.mas.${i}.firstPrayer`, 'IAs', true);
+      push(`oa.mas.${i}.annexureList`, 'IAs');
+      (ma.body ?? []).forEach((row: any, j: number) => {
+        push(`oa.mas.${i}.body.${j}.particulars`, 'IAs', true);
+        (row?.annexures ?? []).forEach((_: any, k: number) => {
+          push(`oa.mas.${i}.body.${j}.annexures.${k}.title`, 'IAs');
+          push(`oa.mas.${i}.body.${j}.annexures.${k}.customText`, 'IAs');
+        });
+      });
+    });
+  }
+
+  // ── Listing Proforma (Supreme Court only) ──
+  if (isSlpFam || isScWp) {
+    const lp = values.listingProforma;
+    pushStringLeaves(lp?.general as any, 'listingProforma.general', 'Listing Proforma');
+    (lp?.legalProvisions ?? []).forEach((_, i) => {
+      push(`listingProforma.legalProvisions.${i}.act`, 'Listing Proforma');
+      push(`listingProforma.legalProvisions.${i}.section`, 'Listing Proforma');
+    });
+    pushStringLeaves(lp?.specialCategories as any, 'listingProforma.specialCategories', 'Listing Proforma');
+  }
 
   return fields;
 }
@@ -222,8 +371,10 @@ export const GROUP_TO_TAB: Record<SearchGroup, string> = {
   'Basic Details': 'basic',
   'Synopsis': 'slp',
   'List of Dates': 'slp',
+  'Facts': 'slp',
   'Questions of Law': 'slp',
   'Grounds': 'slp',
+  'Main Prayers': 'slp',
   'Interim Relief': 'slp',
   'Appendix': 'slp',
   'IAs': 'ias',
@@ -233,8 +384,10 @@ export const GROUP_TO_TAB: Record<SearchGroup, string> = {
 export const GROUP_TO_SLP_SECTION: Partial<Record<SearchGroup, string>> = {
   'Synopsis': 'synopsis',
   'List of Dates': 'listOfDates',
+  'Facts': 'facts',
   'Questions of Law': 'questionsOfLaw',
   'Grounds': 'grounds',
+  'Main Prayers': 'reliefs',
   'Interim Relief': 'interimRelief',
   'Appendix': 'appendix',
 };
@@ -244,6 +397,66 @@ export interface NavMatch {
   group: SearchGroup;
   isHtml: boolean;
   occurrence: number; // 0-based index of this match within its field
+}
+
+export function resolveRevealRoute(
+  courtType: string | undefined,
+  match: Pick<NavMatch, 'group' | 'path'>
+): { tab: string; section?: string; subSection?: string } {
+  const { group, path } = match;
+  if (courtType === 'WritPetitionDHC') {
+    if (group === 'Basic Details') {
+      const subSection = path.startsWith('wp.indexDisclosures.')
+        ? 'disclosures'
+        : path.startsWith('wp.advocate.') || path.startsWith('advocate.')
+          ? 'advocate'
+          : path.startsWith('deponent.')
+            ? 'deponent'
+            : path.startsWith('wp.urgency')
+              ? 'details'
+              : 'parties';
+      return { tab: 'preliminary', subSection };
+    }
+    if (group === 'Synopsis') return { tab: 'petition', section: 'synopsis' };
+    if (group === 'List of Dates') return { tab: 'petition', section: 'listOfDates' };
+    if (group === 'Facts') return { tab: 'petition', section: 'facts' };
+    if (group === 'Grounds') return { tab: 'petition', section: 'grounds' };
+    if (group === 'Main Prayers' || group === 'Interim Relief') return { tab: 'petition', section: 'reliefs' };
+    if (group === 'IAs') {
+      const subSection = path.startsWith('wp.cms.stay.')
+        ? 'stay'
+        : path.startsWith('wp.cms.lengthySynopsis.')
+          ? 'lengthySynopsis'
+          : path.startsWith('wp.cms.exemptionCopies.')
+            ? 'exemptionCopies'
+            : 'custom';
+      return { tab: 'cms', subSection };
+    }
+  }
+  if (courtType === 'OriginalApplicationCAT') {
+    if (group === 'Basic Details') {
+      if (path === 'oa.postalOrders') return { tab: 'oa', section: 'other' };
+      const subSection = path.startsWith('oa.jurisdiction')
+        ? 'jurisdiction'
+        : path.startsWith('oa.limitation')
+          ? 'limitation'
+          : path.includes('advocate.')
+            ? 'advocate'
+            : 'parties';
+      return { tab: 'preliminary', subSection };
+    }
+    if (group === 'Synopsis') return { tab: 'oa', section: 'synopsis' };
+    if (group === 'List of Dates') return { tab: 'oa', section: 'listOfDates' };
+    if (group === 'Facts') return { tab: 'oa', section: 'facts' };
+    if (group === 'Grounds') return { tab: 'oa', section: 'grounds' };
+    if (group === 'Main Prayers') return { tab: 'oa', section: 'reliefs' };
+    if (group === 'Interim Relief') return { tab: 'oa', section: 'interim' };
+    if (group === 'IAs') return { tab: 'applications' };
+  }
+  return {
+    tab: GROUP_TO_TAB[group],
+    section: GROUP_TO_SLP_SECTION[group],
+  };
 }
 
 // Ordered, one entry per individual match, in document order. Total length equals

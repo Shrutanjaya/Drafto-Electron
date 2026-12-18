@@ -64,9 +64,52 @@ export function buildDocxExportContext(project: Partial<DraftoProject>): DocxExp
     });
   });
 
+  let quoteSingleSpacing: boolean | undefined;
+  let quoteItalics: boolean | undefined;
+  let outputFontSizePt: number | undefined;
+  let outputLineSpacing: number | undefined;
+  let outputParaAfterPt: number | undefined;
+
+  if (typeof localStorage !== "undefined") {
+    try {
+      const parsed = JSON.parse(localStorage.getItem("drafto-settings") || "{}");
+      const isScWp = courtType === "WritPetitionSC" || courtType === "WritPetitionPIL";
+      if (isScWp) {
+        quoteSingleSpacing = (parsed?.scWpQuoteLineSpacing ?? parsed?.quoteLineSpacing) === "single";
+        quoteItalics = parsed?.scWpQuoteItalics !== undefined ? parsed.scWpQuoteItalics !== false : parsed?.quoteItalics !== false;
+        outputFontSizePt = parsed?.scWpOutputFontSizePt ?? parsed?.outputFontSizePt ?? 14;
+        outputLineSpacing = parsed?.scWpOutputLineSpacing ?? parsed?.outputLineSpacing ?? 1.5;
+        outputParaAfterPt = parsed?.scWpOutputParaAfterPt ?? parsed?.outputParaAfterPt ?? 12;
+      } else if (courtType === "WritPetitionDHC") {
+        quoteSingleSpacing = parsed?.quoteLineSpacing === "single";
+        quoteItalics = parsed?.quoteItalics !== false;
+        outputFontSizePt = parsed?.wpOutputFontSizePt ?? 14;
+        outputLineSpacing = parsed?.wpOutputLineSpacing ?? 1.5;
+        outputParaAfterPt = parsed?.wpOutputParaAfterPt ?? 12;
+      } else if (courtType === "OriginalApplicationCAT") {
+        quoteSingleSpacing = parsed?.quoteLineSpacing === "single";
+        quoteItalics = parsed?.quoteItalics !== false;
+        outputFontSizePt = parsed?.oaOutputFontSizePt ?? 14;
+        outputLineSpacing = parsed?.oaOutputLineSpacing ?? 1.5;
+        outputParaAfterPt = parsed?.oaOutputParaAfterPt ?? 12;
+      } else {
+        quoteSingleSpacing = parsed?.quoteLineSpacing === "single";
+        quoteItalics = parsed?.quoteItalics !== false;
+        outputFontSizePt = parsed?.outputFontSizePt ?? 14;
+        outputLineSpacing = parsed?.outputLineSpacing ?? 1.5;
+        outputParaAfterPt = parsed?.outputParaAfterPt ?? 12;
+      }
+    } catch { /* ignore */ }
+  }
+
   return {
     annexureLabelMap: map,
     headingSettings: getHeadingSettings(),
+    quoteSingleSpacing,
+    quoteItalics,
+    outputFontSizePt,
+    outputLineSpacing,
+    outputParaAfterPt,
   };
 }
 
@@ -234,7 +277,7 @@ function treeToDocx(nodes: (SimpleNode | string)[], olCounterRef: { value: numbe
     // proper bold/italic runs, instead of one broken paragraph per fragment.
     // (Well-formed TipTap/toolbar content is all <p>/<ul>/… at this level, so the
     // buffer stays empty and behaviour is unchanged.)
-    const INLINE_TAGS = new Set(['strong', 'b', 'em', 'i', 'u', 'mark', 'span', 'a', 'sub', 'sup', 'code', 'br']);
+    const INLINE_TAGS = new Set(['strong', 'b', 'em', 'i', 'u', 's', 'del', 'strike', 'mark', 'span', 'a', 'sub', 'sup', 'code', 'br']);
     let inlineBuffer: (SimpleNode | string)[] = [];
 
     // True when the LAST emitted block is a table. A non-empty paragraph pushed
@@ -917,6 +960,17 @@ function processInline(nodes: (SimpleNode | string)[], currentStyle = {}, fullTe
                 case 'u':
                     style = { ...style, underline: { type: UnderlineType.SINGLE } };
                     break;
+                case 's':
+                case 'del':
+                case 'strike':
+                    style = { ...style, strike: true };
+                    break;
+                case 'sub':
+                    style = { ...style, subScript: true };
+                    break;
+                case 'sup':
+                    style = { ...style, superScript: true };
+                    break;
                 case 'mark':
                     if (exportHighlight) {
                         // Prefer data-color (always hex); fallback to hex in style (RGB may appear after browser re-serialization)
@@ -950,29 +1004,21 @@ export function parseHtml(html: string, spacing?: ParagraphSpacing, defaultNumbe
     const emptyResult: ParseResult = { paragraphs: [new Paragraph("")], numbering: [] };
     if (!html || !html.trim()) return emptyResult;
 
-    // Read exportHighlight and formatting options
+    // Read exportHighlight and formatting options (activeExportContext wins per property, else localStorage)
     let exportHighlight = false;
-    if (activeExportContext) {
-        if (activeExportContext.quoteSingleSpacing !== undefined) exportQuoteSingleSpacing = activeExportContext.quoteSingleSpacing;
-        if (activeExportContext.quoteItalics !== undefined) exportQuoteItalics = activeExportContext.quoteItalics;
-        if (activeExportContext.outputFontSizePt !== undefined) exportOutputFontSizePt = activeExportContext.outputFontSizePt;
-        if (activeExportContext.outputLineSpacing !== undefined) exportOutputLineSpacing = activeExportContext.outputLineSpacing;
-        if (activeExportContext.outputParaAfterPt !== undefined) exportOutputParaAfterPt = activeExportContext.outputParaAfterPt;
-    }
-    if (typeof window !== 'undefined' && typeof localStorage !== 'undefined') {
+    let parsedSettings: any = null;
+    if (typeof localStorage !== 'undefined') {
         try {
-            const stored = window.localStorage.getItem('drafto-settings');
-            const parsed = stored ? JSON.parse(stored) : null;
-            exportHighlight = parsed?.exportHighlight === true;
-            if (!activeExportContext) {
-                exportQuoteSingleSpacing = parsed?.quoteLineSpacing === 'single';
-                exportQuoteItalics = parsed?.quoteItalics !== false;
-                exportOutputFontSizePt = parsed?.outputFontSizePt ?? 14;
-                exportOutputLineSpacing = parsed?.outputLineSpacing ?? 1.5;
-                exportOutputParaAfterPt = parsed?.outputParaAfterPt ?? 12;
-            }
+            const stored = localStorage.getItem('drafto-settings');
+            parsedSettings = stored ? JSON.parse(stored) : null;
+            exportHighlight = parsedSettings?.exportHighlight === true;
         } catch { /* ignore */ }
     }
+    exportQuoteSingleSpacing = activeExportContext?.quoteSingleSpacing ?? (parsedSettings?.quoteLineSpacing === 'single');
+    exportQuoteItalics = activeExportContext?.quoteItalics ?? (parsedSettings?.quoteItalics !== false);
+    exportOutputFontSizePt = activeExportContext?.outputFontSizePt ?? parsedSettings?.outputFontSizePt ?? 14;
+    exportOutputLineSpacing = activeExportContext?.outputLineSpacing ?? parsedSettings?.outputLineSpacing ?? 1.5;
+    exportOutputParaAfterPt = activeExportContext?.outputParaAfterPt ?? parsedSettings?.outputParaAfterPt ?? 12;
 
     // The <ol> reference counter continues across parseHtml calls (module-level
     // seed) instead of restarting at 0 per call. A document is assembled from

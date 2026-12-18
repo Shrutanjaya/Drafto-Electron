@@ -22,6 +22,7 @@ import { getPartyHeader, smartTextRun, convertToSmartQuotes, isLodRowNonEmpty } 
 import { getPartyGrammar, adaptPartyText } from "@/lib/party-grammar";
 import { parseHtml, setDocxExportContext, buildDocxExportContext } from "@/lib/html-to-docx";
 import { groundsSequence, getGroundsHeadingStyle, groundsHeadingRuns, groundsHeadingHang } from "@/lib/grounds-headings";
+import { cleanAnnexureTitle } from "@/lib/annexure-details";
 import type { DraftoProject, Annexure } from "@/lib/schema";
 import JSZip from "jszip";
 import {
@@ -106,10 +107,10 @@ async function pack(doc: Document, fileName: string) {
 // Index-style annexure sentence: "Annexure P-1: A true copy of … dated …."
 function annexIndexRuns(pNumber: number, annex: Annexure): (TextRun | string)[] {
   const copy = annex.copyType || "true copy";
-  const article = copy.startsWith("true") || copy.startsWith("typed") || copy.startsWith("translated") ? "A " : "A ";
+  const prefixPhrase = annex.isColly ? "True copies of " : `A ${copy} of `;
   const runs: (TextRun | string)[] = [
     smartTextRun({ text: `${annexLabel(pNumber, annex)}: `, bold: true }),
-    convertToSmartQuotes(`${article}${copy} of ${annex.title || "[description]"}`),
+    convertToSmartQuotes(`${prefixPhrase}${cleanAnnexureTitle(annex.title, annex.date, { stripCopyPrefix: true }) || "[description]"}`),
   ];
   if (annex.date) runs.push(convertToSmartQuotes(` dated ${annex.date}`));
   // The user's own words for this annexure close the sentence (and carry the
@@ -290,7 +291,7 @@ export async function generateWpNoticeOfMotion(project: DraftoProject, includeSi
     centeredBold("NOTICE OF MOTION", { before: 360 }),
     new Paragraph({ children: [smartTextRun("Sir/Ma’am")] }),
     new Paragraph({ children: [
-      smartTextRun("The enclosed Application is being filed on behalf of the Applicant and is likely to be listed on "),
+      smartTextRun(`The enclosed Writ Petition is being filed on behalf of the ${g.Pet} and is likely to be listed on `),
       smartTextRun({ text: listing, bold: true }),
       smartTextRun(" or any date after that. Please take notice accordingly."),
     ]}),

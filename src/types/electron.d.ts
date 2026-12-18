@@ -42,7 +42,7 @@ interface ElectronAPI {
 
   // Save files
   saveDocx: (data: { fileName: string; content: string; defaultPath?: string; projectFolder?: string }) => Promise<string | null>;
-  savePdf: (data: { fileName: string; content: string | ArrayBuffer; defaultPath?: string }) => Promise<string | null>;
+  savePdf: (data: { fileName: string; content: string | ArrayBuffer; defaultPath?: string; projectFolder?: string }) => Promise<string | null>;
 
   // OCR
   processOcr: (pdfBase64: string) => Promise<{ success: boolean; pdf?: string; error?: string }>;

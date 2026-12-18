@@ -33,6 +33,7 @@ import {
   getDocumentTypeOption,
   getForumForCourtType,
 } from "@/lib/court-family";
+import { annexureRowsOf, factsRowsOf } from "@/lib/wp/facts-mode";
 import { draftoProjectSchema, type DraftoProject } from "@/lib/schema";
 import { restoreFileFromPath } from "@/lib/utils/pick-file";
 import { useToast } from "@/hooks/use-toast";
@@ -87,20 +88,28 @@ export function ImportProjectDataDialog({
       const parsed = JSON.parse(rawJson);
       const validated = draftoProjectSchema.parse(parsed);
 
-      // Restore attached File objects from disk paths in Electron
-      if (window.electron?.readFileByPath && validated.listOfDates) {
-        for (const row of validated.listOfDates) {
-          for (const annex of row.annexures || []) {
-            if (annex.filePath && !(annex.file instanceof File)) {
-              annex.file = await restoreFileFromPath(annex.filePath);
-            }
-            for (const collyDoc of annex.collyDocuments || []) {
-              if (collyDoc.filePath && !(collyDoc.file instanceof File)) {
-                collyDoc.file = await restoreFileFromPath(collyDoc.filePath);
+      // Restore attached File objects from disk paths in Electron (LoD + Facts rows + typed/translated copies)
+      if (window.electron?.readFileByPath) {
+        const restoreRows = async (rows: any[] | undefined) => {
+          for (const row of rows || []) {
+            for (const annex of row.annexures || []) {
+              if (annex.filePath && !(annex.file instanceof File)) {
+                annex.file = await restoreFileFromPath(annex.filePath);
+              }
+              if (annex.typedOrTranslatedFilePath && !(annex.typedOrTranslatedFile instanceof File)) {
+                annex.typedOrTranslatedFile = await restoreFileFromPath(annex.typedOrTranslatedFilePath);
+              }
+              for (const collyDoc of annex.collyDocuments || []) {
+                if (collyDoc.filePath && !(collyDoc.file instanceof File)) {
+                  collyDoc.file = await restoreFileFromPath(collyDoc.filePath);
+                }
               }
             }
           }
-        }
+        };
+        await restoreRows(validated.listOfDates);
+        await restoreRows(validated.wp?.factsRows);
+        await restoreRows(validated.oa?.factsRows);
       }
 
       setSourceProject(validated);
@@ -186,22 +195,29 @@ export function ImportProjectDataDialog({
   const datesCount = (sourceProject?.listOfDates || []).filter(
     (d) => d.date?.trim() || d.event?.trim() || (d.annexures && d.annexures.length > 0)
   ).length;
-  const annexCount = (sourceProject?.listOfDates || []).reduce(
+  const sourceAnnexRows = sourceProject ? annexureRowsOf(sourceProject) : [];
+  const annexCount = sourceAnnexRows.reduce(
     (acc, d) => acc + (d.annexures?.length || 0),
     0
   );
-  const collyCount = (sourceProject?.listOfDates || []).reduce(
+  const collyCount = sourceAnnexRows.reduce(
     (acc, d) => acc + (d.annexures?.filter((a) => a.isColly)?.length || 0),
     0
   );
   const petNames = (sourceProject?.petitioners || []).filter((p) => p.name?.trim()).map((p) => p.name);
   const respNames = (sourceProject?.respondents || []).filter((r) => r.name?.trim()).map((r) => r.name);
   const groundsCount = (sourceProject?.grounds || []).filter((g) => g.particulars?.trim() || g.heading?.trim()).length;
-  const hasNarrative = Boolean(sourceProject?.synopsis || sourceProject?.wp?.facts || sourceProject?.oa?.facts);
+  const sourceFactsRows = sourceProject ? factsRowsOf(sourceProject) : [];
+  const hasNarrative = Boolean(
+    sourceProject?.synopsis ||
+    sourceProject?.wp?.facts ||
+    sourceProject?.oa?.facts ||
+    sourceFactsRows.length > 0
+  );
 
   const canImport = Boolean(
     sourceProject && (
-      (importDates && datesCount > 0) ||
+      (importDates && (datesCount > 0 || annexCount > 0)) ||
       (importParties && (petNames.length > 0 || respNames.length > 0)) ||
       (importFacts && hasNarrative) ||
       (importGrounds && groundsCount > 0)

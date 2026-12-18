@@ -17,6 +17,7 @@ import { embedStampFont } from "@/lib/pdf-stamp-fonts";
 import { withAnnexureCustomText } from "@/lib/wp/wp-facts";
 import type { DraftoProject } from "@/lib/schema";
 import { getPaperbookFileName } from "@/lib/project-name";
+import { cleanAnnexureTitle } from "@/lib/annexure-details";
 import { shortAnnexureTitle, findLodPageOffset } from "@/lib/short-bookmarks";
 import {
   b64ToBytes, bytesToB64, docxToPdf, fileBytes, pdfFromBytes,
@@ -45,9 +46,11 @@ interface Item {
 export async function generateOaPdf(
   project: DraftoProject,
   onProgress?: (label: string) => void,
+  signal?: AbortSignal,
 ): Promise<{ success: boolean; pdfBase64?: string; shortPdfBase64?: string; shortBookmarksFileName?: string; fileName: string; error?: string; annexureFirstPages?: Record<string, string | number> }> {
   const fileName = getPaperbookFileName(project, "Original Application");
   try {
+    if (signal?.aborted) throw new DOMException("Cancelled", "AbortError");
     const merged = await PDFDocument.create();
     const bookmarks: WpBookmark[] = [];
     const stamps: { pageIndex: number; number: number }[] = [];
@@ -68,11 +71,6 @@ export async function generateOaPdf(
     onProgress?.("Generating Synopsis & List of Dates…");
     await add((await generateOaSynopsisDoc(project)).docx, "synopsis", "Synopsis and List of Dates");
 
-    const pts = (project.oa.mas || []).filter((m) => m.kind === "pt");
-    const mas = (project.oa.mas || []).filter((m) => m.kind !== "pt");
-    // Each application is the body followed by its affidavit — an uploaded
-    // signed affidavit replaces the generated one, and both share the
-    // application's Index key so the page range covers the pair.
     const sg = oaSigning(project);
     // Who swears each application's affidavit: Applicant No. 1 alone when the
     // others have given authority letters, otherwise every Applicant.
@@ -80,8 +78,15 @@ export async function generateOaPdf(
       ? [undefined]
       : sg.authorityLetters ? [0] : sg.applicants.map((_, i) => i);
 
+    const maJobs: { ma: any; key: string; bodyItemIdx: number }[] = [];
+
     const addApplication = async (ma: any, key: string, title: string) => {
+      const bodyItemIdx = items.length;
       await add((await generateOaMaDoc(project, ma, { includeAffidavit: false })).docx, key, title);
+      const maAnnexEntries = oaMaAnnexureOrder(ma);
+      if (maAnnexEntries.length > 0 && items[bodyItemIdx]) {
+        maJobs.push({ ma, key, bodyItemIdx });
+      }
       // An uploaded signed affidavit (one PDF holding every signed copy)
       // replaces the generated ones.
       const signed = await fileBytes(ma.signedAffidavit?.file, ma.signedAffidavit?.filePath);
@@ -95,7 +100,8 @@ export async function generateOaPdf(
         }
       }
       // Application-specific annexures (Annexure-A, Annexure-B, … — fresh per application).
-      for (const e of oaMaAnnexureOrder(ma)) {
+      for (const e of maAnnexEntries) {
+        if (signal?.aborted) throw new DOMException("Cancelled", "AbortError");
         const bytes = await fileBytes(e.annex.file, e.annex.filePath);
         let src = bytes ? await pdfFromBytes(bytes) : null;
         if (!src || src.getPageCount() === 0) {
@@ -112,15 +118,20 @@ export async function generateOaPdf(
         });
       }
     };
-    for (const [i, pt] of pts.entries()) {
-      onProgress?.("Generating Petition for Transfer…");
-      await addApplication(pt, `pt:${i}`, "Petition for Transfer");
-    }
-    for (const [i, ma] of mas.entries()) {
-      onProgress?.(`Generating Miscellaneous Application ${i + 1}…`);
-      await addApplication(ma, `ma:${i}`, "Miscellaneous Application");
+    let maCounter = 0;
+    for (const ma of (project.oa.mas || [])) {
+      if (signal?.aborted) throw new DOMException("Cancelled", "AbortError");
+      if (ma.kind === "pt") {
+        onProgress?.("Generating Petition for Transfer…");
+        await addApplication(ma, `ma:${ma.id}`, "Petition for Transfer");
+      } else {
+        maCounter++;
+        onProgress?.(`Generating Miscellaneous Application ${maCounter}…`);
+        await addApplication(ma, `ma:${ma.id}`, "Miscellaneous Application");
+      }
     }
 
+    if (signal?.aborted) throw new DOMException("Cancelled", "AbortError");
     onProgress?.("Generating the Original Application…");
     await add((await generateOaBodyOnly(project)).docx, "oa", "Original Application");
 
@@ -141,66 +152,108 @@ export async function generateOaPdf(
 
     // ── Annexures (in A-order), each stamped and True-Copy marked ──
     onProgress?.("Adding annexures…");
-    const annexCopiesMeta: Record<string, { typedOffset: number; trueOffset: number }> = {};
+    const findMatchingAnnex = (annexId: string) => {
+      const allRows = [...(project.listOfDates || []), ...((project.oa as any)?.factsRows || [])];
+      for (const r of allRows) {
+        const found = (r.annexures || []).find((a: any) => a.id === annexId);
+        if (found) return found;
+      }
+      return null;
+    };
+
     for (const entry of wpAnnexureOrder(project)) {
+      if (signal?.aborted) throw new DOMException("Cancelled", "AbortError");
       const a: any = entry.annex;
+      const altAnnex = findMatchingAnnex(a.id);
       const label = oaAnnexLabel(entry.pNumber, a);
+      const baseTitle = withAnnexureCustomText(`${label}: ${cleanAnnexureTitle(a.title, a.date) || "[description]"}`, a).replace(/\.\s*$/, "");
       let src: PDFDocument | null = null;
       const colly: { title: string; offset: number }[] = [];
 
       if (a.isColly && (a.collyDocuments || []).length) {
         // Each constituent is appended in order and bookmarked separately.
         src = await PDFDocument.create();
-        for (const cd of a.collyDocuments) {
-          const bytes = await fileBytes(cd.file, cd.filePath);
+        for (let cIdx = 0; cIdx < a.collyDocuments.length; cIdx++) {
+          const cd = a.collyDocuments[cIdx];
+          const altCd = altAnnex?.collyDocuments?.[cIdx];
+          let bytes = await fileBytes(cd.file, cd.filePath);
+          if (!bytes && altCd) bytes = await fileBytes(altCd.file, altCd.filePath);
           const part = bytes ? await pdfFromBytes(bytes) : null;
           if (!part) continue;
-          colly.push({ title: cd.title || "Document", offset: src.getPageCount() });
+          colly.push({ title: cd.title || cd.date || "Document", offset: src.getPageCount() });
           const copied = await src.copyPages(part, part.getPageIndices());
           copied.forEach((pg) => src!.addPage(pg));
         }
+        if (!src || src.getPageCount() === 0) { src = await PDFDocument.create(); src.addPage(); }
+        items.push({
+          key: `annex:${a.id}`,
+          title: baseTitle,
+          pdf: src,
+          paginated: true,
+          label,
+          trueCopy: true,
+          colly: colly.length ? colly : undefined,
+        });
       } else {
-        const bytes = await fileBytes(a.file, a.filePath);
-        const typedBytes = await fileBytes(a.typedOrTranslatedFile, a.typedOrTranslatedFilePath);
+        let bytes = await fileBytes(a.file, a.filePath);
+        if (!bytes && altAnnex) bytes = await fileBytes(altAnnex.file, altAnnex.filePath);
+        let typedBytes = await fileBytes(a.typedOrTranslatedFile, a.typedOrTranslatedFilePath);
+        if (!typedBytes && altAnnex) typedBytes = await fileBytes(altAnnex.typedOrTranslatedFile, altAnnex.typedOrTranslatedFilePath);
         const hasTyped = !!typedBytes;
+        const copyKind =
+          a.copyType === "true and translated copy" || a.copyType === "translated copy"
+            ? "Translated Copy"
+            : "Typed Copy";
         const translatedFirst = !!getSettings().slpTranslatedCopyFirst;
+
         if (hasTyped && bytes) {
-          src = await PDFDocument.create();
-          const firstBytes = translatedFirst ? typedBytes : bytes;
-          const secondBytes = translatedFirst ? bytes : typedBytes;
-          const p1 = await pdfFromBytes(firstBytes!);
-          const c1 = p1 ? p1.getPageCount() : 0;
-          if (p1 && c1 > 0) {
-            const cp = await src.copyPages(p1, p1.getPageIndices());
-            cp.forEach((pg) => src!.addPage(pg));
-          }
-          const p2 = await pdfFromBytes(secondBytes!);
-          if (p2 && p2.getPageCount() > 0) {
-            const cp = await src.copyPages(p2, p2.getPageIndices());
-            cp.forEach((pg) => src!.addPage(pg));
-          }
-          annexCopiesMeta[a.id] = {
-            typedOffset: translatedFirst ? 0 : c1,
-            trueOffset: translatedFirst ? c1 : 0,
+          let origPdf = await pdfFromBytes(bytes);
+          let typedPdf = await pdfFromBytes(typedBytes!);
+          if (!origPdf || origPdf.getPageCount() === 0) { origPdf = await PDFDocument.create(); origPdf.addPage(); }
+          if (!typedPdf || typedPdf.getPageCount() === 0) { typedPdf = await PDFDocument.create(); typedPdf.addPage(); }
+
+          const origItem: Item = {
+            key: `annex:${a.id}`,
+            title: baseTitle,
+            pdf: origPdf,
+            paginated: true,
+            label,
+            trueCopy: true,
           };
+          const typedItem: Item = {
+            key: `annex:${a.id}:typed`,
+            title: `${baseTitle} (${copyKind})`,
+            pdf: typedPdf,
+            paginated: true,
+            label: `${copyKind} of ${label}`,
+            trueCopy: true,
+          };
+          if (translatedFirst) items.push(typedItem, origItem);
+          else items.push(origItem, typedItem);
         } else if (hasTyped && !bytes) {
           src = await pdfFromBytes(typedBytes!);
+          if (!src || src.getPageCount() === 0) { src = await PDFDocument.create(); src.addPage(); }
+          items.push({
+            key: `annex:${a.id}`,
+            title: `${baseTitle} (${copyKind})`,
+            pdf: src,
+            paginated: true,
+            label: `${copyKind} of ${label}`,
+            trueCopy: true,
+          });
         } else {
           src = bytes ? await pdfFromBytes(bytes) : null;
+          if (!src || src.getPageCount() === 0) { src = await PDFDocument.create(); src.addPage(); }
+          items.push({
+            key: `annex:${a.id}`,
+            title: baseTitle,
+            pdf: src,
+            paginated: true,
+            label,
+            trueCopy: true,
+          });
         }
       }
-      // A missing upload still occupies its place (one blank page) so the Index
-      // page numbers stay correct.
-      if (!src || src.getPageCount() === 0) { src = await PDFDocument.create(); src.addPage(); }
-      items.push({
-        key: `annex:${a.id}`,
-        title: withAnnexureCustomText(`${label}: ${a.title || "[description]"}`, a).replace(/\.\s*$/, ""),
-        pdf: src,
-        paginated: true,
-        label,
-        trueCopy: true,
-        colly: colly.length ? colly : undefined,
-      });
     }
 
     // ── Vakalatnama (uploaded signed copy wins), Authority Letters ──
@@ -247,10 +300,50 @@ export async function generateOaPdf(
       else { const blank = await PDFDocument.create(); blank.addPage(); items.push({ key, title, pdf: blank, paginated: true }); } // 1-page blank placeholder
     }
 
+    // Compute ranges ahead of merge so MA bodies can receive their annexure page ranges,
+    // and the Index receives combined ranges (including :typed copies).
+    const computeRanges = () => {
+      let calc = 1;
+      const rangeByKey: Record<string, { s: number; e: number }> = {};
+      for (const it of items) {
+        if (!it.paginated) continue;
+        const n = it.pdf ? it.pdf.getPageCount() : (it.phantomPages ?? 0);
+        if (n === 0) continue;
+        const prev = rangeByKey[it.key];
+        rangeByKey[it.key] = { s: prev ? prev.s : calc, e: calc + n - 1 };
+        calc += n;
+      }
+      return rangeByKey;
+    };
+
+    let rangeByKey = computeRanges();
+    if (maJobs.length > 0) {
+      let pageCountChanged = false;
+      for (const job of maJobs) {
+        if (signal?.aborted) throw new DOMException("Cancelled", "AbortError");
+        const annexPageRanges: Record<string, string> = {};
+        for (const e of oaMaAnnexureOrder(job.ma)) {
+          const r = rangeByKey[`${job.key}:annex:${e.annex.id}`];
+          if (r) annexPageRanges[e.annex.id] = r.s === r.e ? String(r.s) : `${r.s}-${r.e}`;
+        }
+        const regen = await generateOaMaDoc(project, job.ma, { includeAffidavit: false, annexPageRanges });
+        if (regen.docx) {
+          const newPdf = await docxToPdf(regen.docx);
+          const oldCount = items[job.bodyItemIdx].pdf?.getPageCount() ?? 0;
+          items[job.bodyItemIdx].pdf = newPdf;
+          if (newPdf.getPageCount() !== oldCount) pageCountChanged = true;
+        }
+      }
+      if (pageCountChanged) {
+        rangeByKey = computeRanges();
+      }
+    }
+
     // ── PASS 2: merge, tracking printed page numbers and stamp targets ──
     onProgress?.("Assembling the paper-book…");
     let printedPage = 1;
     const pageRanges: Record<string, string> = {};
+    const mergedRangeByKey: Record<string, { s: number; e: number }> = {};
 
     const addToMerged = async (it: Item) => {
       const startIndex = merged.getPageCount();
@@ -262,11 +355,10 @@ export async function generateOaPdf(
       if (count > 0) {
         if (it.paginated) {
           for (let i = 0; i < count; i++) if (it.pdf) stamps.push({ pageIndex: startIndex + i, number: printedPage + i });
-          // A key seen again (e.g. the Last Page continuing the OA) extends the
-          // existing range instead of replacing it.
           const end = printedPage + count - 1;
-          const prev = pageRanges[it.key];
-          const startOf = prev ? Number(String(prev).split("–")[0]) : printedPage;
+          const prev = mergedRangeByKey[it.key];
+          const startOf = prev ? prev.s : printedPage;
+          mergedRangeByKey[it.key] = { s: startOf, e: end };
           pageRanges[it.key] = startOf === end ? `${startOf}` : `${startOf}–${end}`;
           printedPage += count;
         }
@@ -286,28 +378,37 @@ export async function generateOaPdf(
     // then splice the Index pages in at the front.
     for (const it of items) await addToMerged(it);
 
-    const annexureFirstPages: Record<string, string | number> = {};
-    for (const k in pageRanges) {
-      const m = k.match(/^annex:(.+)$/);
-      if (m) {
-        const id = m[1];
-        const val = pageRanges[k];
-        const start = Number(String(val).split(/[-–]/)[0]);
-        const meta = annexCopiesMeta[id];
-        if (meta) {
-          const typedStart = start + meta.typedOffset;
-          const trueStart = start + meta.trueOffset;
-          annexureFirstPages[id] = `${typedStart} [${trueStart}]`;
-        } else if (!isNaN(start)) {
-          annexureFirstPages[id] = start;
+    // Fold typed/translated copy ranges into their parent annexure Index row
+    for (const k in mergedRangeByKey) {
+      if (k.endsWith(":typed")) {
+        const baseKey = k.slice(0, -":typed".length);
+        const rBase = mergedRangeByKey[baseKey];
+        const rTyped = mergedRangeByKey[k];
+        if (rBase && rTyped) {
+          const s = Math.min(rBase.s, rTyped.s);
+          const e = Math.max(rBase.e, rTyped.e);
+          pageRanges[baseKey] = s === e ? `${s}` : `${s}–${e}`;
         }
       }
     }
-    if (pageRanges["oa"]) {
-      const oaStart = Number(String(pageRanges["oa"]).split(/[-–]/)[0]);
-      if (!isNaN(oaStart)) {
-        annexureFirstPages["petition"] = oaStart;
+
+    const annexureFirstPages: Record<string, string | number> = {};
+    for (const k in mergedRangeByKey) {
+      if (k.endsWith(":typed")) continue;
+      const m = k.match(/^annex:(.+)$/);
+      if (m) {
+        const id = m[1];
+        const baseStart = mergedRangeByKey[k].s;
+        const typedRange = mergedRangeByKey[`${k}:typed`];
+        if (typedRange) {
+          annexureFirstPages[id] = `${typedRange.s} [${baseStart}]`;
+        } else {
+          annexureFirstPages[id] = baseStart;
+        }
       }
+    }
+    if (mergedRangeByKey["oa"]) {
+      annexureFirstPages["petition"] = mergedRangeByKey["oa"].s;
     }
 
     onProgress?.("Building the Index…");
@@ -423,9 +524,13 @@ export async function generateOaPdf(
       } else if (b.title.includes("Original Application")) {
         shortBookmarks.push({ title: "OA", pageIndex: b.pageIndex });
       } else if (b.title.startsWith("Annexure A-") || b.title.startsWith("Annexure-") || b.title.startsWith("Annexure ")) {
-        const m = b.title.match(/^Annexure[-\s]+[A-Za-z0-9-]+:\s*(.+)$/);
+        const isTyped = /\(Typed Copy\)\s*$/i.test(b.title);
+        const isTranslated = /\(Translated Copy\)\s*$/i.test(b.title);
+        const cleanTitle = b.title.replace(/\s*\((Typed|Translated) Copy\)\s*$/i, "");
+        const m = cleanTitle.match(/^Annexure[-\s]+[A-Za-z0-9-]+(?:\s*\(Colly\))?:\s*(.+)$/);
         const desc = m ? shortAnnexureTitle(m[1]) : "Annexure";
-        shortBookmarks.push({ title: desc, pageIndex: b.pageIndex });
+        const suffix = isTranslated ? " (Translated)" : isTyped ? " (Typed)" : "";
+        shortBookmarks.push({ title: `${desc}${suffix}`, pageIndex: b.pageIndex });
       } else if (b.title.includes("Application")) {
         shortBookmarks.push({ title: shortAnnexureTitle(b.title), pageIndex: b.pageIndex });
       } else if (b.title.includes("Vakalatnama") || b.title.includes("Proof of Service")) {

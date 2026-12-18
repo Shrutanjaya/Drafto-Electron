@@ -58,18 +58,21 @@ export function useUndoRedo(form: UseFormReturn<DraftoProject>) {
       }, DEBOUNCE_MS);
     });
 
-    const handleNewProject = () => {
+    const handleResetHistory = () => {
       if (timerRef.current) clearTimeout(timerRef.current);
+      isUndoRedoRef.current = false;
       historyRef.current = [cloneProjectState(form.getValues())];
       indexRef.current = 0;
       syncFlags();
     };
-    window.addEventListener('drafto-new-project', handleNewProject);
+    window.addEventListener('drafto-new-project', handleResetHistory);
+    window.addEventListener('drafto-reset-history', handleResetHistory);
 
     return () => {
       subscription.unsubscribe();
       if (timerRef.current) clearTimeout(timerRef.current);
-      window.removeEventListener('drafto-new-project', handleNewProject);
+      window.removeEventListener('drafto-new-project', handleResetHistory);
+      window.removeEventListener('drafto-reset-history', handleResetHistory);
     };
   }, [watch, form, syncFlags]);
 

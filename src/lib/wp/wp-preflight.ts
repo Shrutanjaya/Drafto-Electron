@@ -6,6 +6,7 @@
 import type { DraftoProject } from "@/lib/schema";
 import { wpAnnexureOrder, annexLabel, cmAnnexureOrder, cmAnnexLabel } from "./wp-annexures";
 import { lodFingerprint, transposableLodIds } from "./wp-facts";
+import { factsRowsOf } from "./facts-mode";
 import { wpActiveCms } from "./wp-actions";
 import { hasUsableFile, isRememberedButMissing, fileNameOf } from "@/lib/file-availability";
 
@@ -63,8 +64,9 @@ export function wpPreflight(project: DraftoProject): WpPreflightIssue[] {
   if (!(project.listOfDates || []).some(l => String(l?.date ?? "").trim() || htmlHasText(l.event))) warn("The List of Dates is empty.", "synopsis");
   if (!(project.grounds || []).some(g => htmlHasText(g.particulars))) err("No Grounds have been entered — the GROUNDS section would be empty.", "petition");
 
-  if (!htmlHasText(project.wp.facts)) {
-    err("The Facts section is empty — placeholder text would be printed in the petition body. Use “Generate from List of Dates” in Petition → Facts.", "petition");
+  const hasFactsRows = factsRowsOf(project).some(r => !r.isHeading && (htmlHasText(r.event) || (r.annexures?.length ?? 0) > 0));
+  if (!hasFactsRows && !htmlHasText(project.wp.facts)) {
+    err("The Facts section is empty — placeholder text would be printed in the petition body. Use “Populate from List of Dates” in Petition → Facts.", "petition");
   } else if (project.wp.factsLodFingerprint && project.wp.factsLodFingerprint !== lodFingerprint(project)) {
     const done = new Set(project.wp.factsLodIds || []);
     const newRows = transposableLodIds(project).filter(id => !done.has(id)).length;
@@ -113,7 +115,7 @@ export function wpPreflight(project: DraftoProject): WpPreflightIssue[] {
   });
 
   // ── Filing details ──
-  if (!project.wp.listingDate) warn("No listing date is set (Preliminary → Petition Details) — the Notice of Motion would show a blank.", "filing");
+  if (!project.wp.listingDate) warn("No listing date is set (Preliminary → Petition Details) — the Notice of Motion would show a blank.", "notice");
   if (!hasFile(project.wp.uploads?.courtFee)) warn("Court Fee receipt not uploaded — the Index will reserve one page for it; insert the printed receipt at that page.", "courtFee");
   if (!hasFile(project.wp.uploads?.proofOfService)) warn("Proof of Service not uploaded — the Index will reserve one page for it; insert the printed acknowledgement at that page.", "proofOfService");
   if (!hasFile(project.wp.uploads?.signedAffidavit)) warn("No notarised affidavit uploaded — the clean generated affidavit will be used.", "affidavit");

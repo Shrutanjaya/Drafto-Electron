@@ -777,8 +777,9 @@ function PdfGenerationDialogContent({ onClose, onGeneratingChange }: { onClose: 
     };
 
     // Syncs an uploaded file back to the specific main-form field it logically belongs to,
-    // so the relevant tab reflects the upload in real time.
-    const syncFileToMainForm = (itemId: string, file: File) => {
+    // so the relevant tab reflects the upload in real time (and preserves Electron file paths).
+    const syncFileToMainForm = (itemId: string, file: File | null) => {
+        const filePath = file ? ((file as any).path as string | undefined) : undefined;
         if (itemId.startsWith('annexure_')) {
             const withoutPrefix = itemId.substring('annexure_'.length);
             const isTyped = withoutPrefix.endsWith('_typed');
@@ -786,29 +787,34 @@ function PdfGenerationDialogContent({ onClose, onGeneratingChange }: { onClose: 
                 ? withoutPrefix.substring(0, withoutPrefix.length - '_typed'.length)
                 : withoutPrefix;
             const currentVals = mainForm.getValues();
-            const targetPath = (annexureModeOf(currentVals) === 'facts' && factsRowsOf(currentVals).length > 0)
-                ? factsRowsPath(currentVals.courtType)
-                : 'listOfDates';
-            const lods = (mainForm.getValues(targetPath as any) || []) as any[];
-            mainForm.setValue(
-                targetPath as any,
-                lods.map((lod: any) => ({
-                    ...lod,
-                    annexures: (lod.annexures || []).map((annex: any) =>
-                        annex.id === annexureId
-                            ? isTyped ? { ...annex, typedOrTranslatedFile: file } : { ...annex, file }
-                            : annex
-                    ),
-                })),
-                { shouldDirty: true }
-            );
+            const fPath = factsRowsPath(currentVals.courtType);
+            const pathsToSync = Array.from(new Set(['listOfDates', ...(fPath ? [fPath] : [])]));
+            for (const targetPath of pathsToSync) {
+                const lods = (mainForm.getValues(targetPath as any) || []) as any[];
+                const hasMatch = lods.some((lod: any) => (lod.annexures || []).some((a: any) => a.id === annexureId));
+                if (!hasMatch) continue;
+                mainForm.setValue(
+                    targetPath as any,
+                    lods.map((lod: any) => ({
+                        ...lod,
+                        annexures: (lod.annexures || []).map((annex: any) =>
+                            annex.id === annexureId
+                                ? isTyped
+                                    ? { ...annex, typedOrTranslatedFile: file ?? undefined, typedOrTranslatedFilePath: filePath }
+                                    : { ...annex, file: file ?? undefined, filePath }
+                                : annex
+                        ),
+                    })),
+                    { shouldDirty: true }
+                );
+            }
         } else if (itemId.startsWith('ia_annexure_')) {
             const annexureId = itemId.substring('ia_annexure_'.length);
             const updateGrounds = (grounds: any[]) =>
                 (grounds || []).map((g: any) => ({
                     ...g,
                     annexures: (g.annexures || []).map((a: any) =>
-                        a.id === annexureId ? { ...a, file } : a
+                        a.id === annexureId ? { ...a, file: file ?? undefined, filePath } : a
                     ),
                 }));
             mainForm.setValue(
@@ -827,6 +833,11 @@ function PdfGenerationDialogContent({ onClose, onGeneratingChange }: { onClose: 
                 { shouldDirty: true }
             );
             mainForm.setValue(
+                'standardIas.suspensionOfSentence.grounds',
+                updateGrounds(mainForm.getValues('standardIas.suspensionOfSentence.grounds')),
+                { shouldDirty: true }
+            );
+            mainForm.setValue(
                 'customIas',
                 (mainForm.getValues('customIas') || []).map((ia: any) => ({
                     ...ia,
@@ -839,11 +850,12 @@ function PdfGenerationDialogContent({ onClose, onGeneratingChange }: { onClose: 
             const rows = getAppendixItems(mainForm.getValues());
             mainForm.setValue(
                 'appendixItems',
-                rows.map(row => (row.id === appendixItemId ? { ...row, file, useManual: false } : row)) as any,
+                rows.map(row => (row.id === appendixItemId ? { ...row, file: file ?? undefined, filePath, useManual: false } : row)) as any,
                 { shouldDirty: true }
             );
         } else if (itemId === 'certified_copy_receipt') {
-            mainForm.setValue('standardIas.exemptionCertifiedCopy.receiptFile', file, { shouldDirty: true });
+            mainForm.setValue('standardIas.exemptionCertifiedCopy.receiptFile', file ?? undefined, { shouldDirty: true });
+            mainForm.setValue('standardIas.exemptionCertifiedCopy.receiptFilePath' as any, filePath, { shouldDirty: true });
         }
     };
 
@@ -851,6 +863,7 @@ function PdfGenerationDialogContent({ onClose, onGeneratingChange }: { onClose: 
         if (e.target.files && e.target.files[0] && activeUploadIndex !== null) {
             const file = e.target.files[0];
             setValue(`mergeItems.${activeUploadIndex}.userFile`, file, { shouldDirty: true });
+            setValue(`mergeItems.${activeUploadIndex}.userFilePath`, (file as any).path ?? null, { shouldDirty: true });
             if (watchedItems[activeUploadIndex].useSystem) {
                 setValue(`mergeItems.${activeUploadIndex}.useSystem`, false);
             }
@@ -862,7 +875,7 @@ function PdfGenerationDialogContent({ onClose, onGeneratingChange }: { onClose: 
             // Sync state to main form immediately after file upload
             setTimeout(() => {
                 const currentState = getValues('mergeItems');
-                mainForm.setValue('pdfMergeItems', currentState, { shouldDirty: false });
+                mainForm.setValue('pdfMergeItems', currentState, { shouldDirty: true });
             }, 0);
         }
     };
@@ -872,13 +885,14 @@ function PdfGenerationDialogContent({ onClose, onGeneratingChange }: { onClose: 
             const file = await pickFile();
             if (file) {
                 setValue(`mergeItems.${index}.userFile`, file, { shouldDirty: true });
+                setValue(`mergeItems.${index}.userFilePath`, (file as any).path ?? null, { shouldDirty: true });
                 if (watchedItems[index].useSystem) {
                     setValue(`mergeItems.${index}.useSystem`, false);
                 }
                 syncFileToMainForm(watchedItems[index].id, file);
                 setTimeout(() => {
                     const currentState = getValues('mergeItems');
-                    mainForm.setValue('pdfMergeItems', currentState, { shouldDirty: false });
+                    mainForm.setValue('pdfMergeItems', currentState, { shouldDirty: true });
                 }, 0);
             }
         } else {
@@ -888,20 +902,21 @@ function PdfGenerationDialogContent({ onClose, onGeneratingChange }: { onClose: 
         }
     }
 
-    // Clear an optional document's uploaded file. Optional uploads (IA affidavits,
-    // Custody Certificate, FIR Details) live only in the upload form, so clearing
-    // the field and persisting the merge state is all that's needed.
+    // Clear an uploaded file from mergeItems and mirror removal back to the main form.
     const handleRemoveFile = (index: number) => {
+        const itemId = watchedItems[index]?.id;
         setValue(`mergeItems.${index}.userFile`, null, { shouldDirty: true });
+        setValue(`mergeItems.${index}.userFilePath`, null, { shouldDirty: true });
+        if (itemId) syncFileToMainForm(itemId, null);
         setTimeout(() => {
             const currentState = getValues('mergeItems');
-            mainForm.setValue('pdfMergeItems', currentState, { shouldDirty: false });
+            mainForm.setValue('pdfMergeItems', currentState, { shouldDirty: true });
         }, 0);
     }
 
     const getMissingOptionalDocs = (data: PdfMergeForm): string[] => {
         const isCriminal = mainForm.getValues('caseType') === 'Criminal';
-        const isScWp = mainForm.getValues('courtType') === 'WritPetitionSC';
+        const isScWp = isScWpFamily(mainForm.getValues('courtType'));
         return data.mergeItems
             .filter(item => {
                 // IA Affidavits are optional in all SLPs.

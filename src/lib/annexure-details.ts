@@ -13,11 +13,38 @@ export interface AnnexureLike {
   isColly?: boolean;
 }
 
+/**
+ * Trims an annexure title, removes trailing periods, and strips a redundant
+ * trailing "dated <date>" when the separate `date` field already supplies that same date.
+ */
+export function cleanAnnexureTitle(
+  title: string | undefined,
+  date?: string,
+  opts?: { stripCopyPrefix?: boolean }
+): string {
+  let clean = (title || "").trim().replace(/\.+$/, "").trim();
+  if (opts?.stripCopyPrefix && clean) {
+    clean = clean
+      .replace(
+        /^(?:a\s+)?(?:true(?:\s+and\s+(?:typed|translated))?|certified|typed|translated|legible|photocopy|office)\s+cop(?:y|ies)\s+of\s+/i,
+        ""
+      )
+      .trim();
+  }
+  const d = (date || "").trim();
+  if (clean && d) {
+    const escapedDate = d.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const suffixRe = new RegExp(`(?:,\\s*|\\s+)dated\\s+${escapedDate}\\.?$`, "i");
+    clean = clean.replace(suffixRe, "").trim().replace(/[,.]+$/, "").trim();
+  }
+  return clean;
+}
+
 // "True copy of the order of the District Magistrate dated 01.01.2026, issued
 // under s.12". Anything not filled in is left out rather than printed as a gap.
 export function annexureDetails(annex: AnnexureLike): string {
-  const title = (annex.title || "").trim();
   const date = (annex.date || "").trim();
+  const title = cleanAnnexureTitle(annex.title, date, { stripCopyPrefix: true });
   const extra = (annex.customText || "").trim();
 
   const copy = annex.isColly

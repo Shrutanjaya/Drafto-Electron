@@ -29,6 +29,7 @@ import {
   getDifferentCourtDocumentTypes,
   getForumForCourtType,
 } from "@/lib/court-family";
+import { annexureRowsOf } from "@/lib/wp/facts-mode";
 import type { DraftoProject } from "@/lib/schema";
 import { cn } from "@/lib/utils";
 
@@ -68,11 +69,12 @@ export function ForkProjectDialog({
   const datesCount = (currentProject.listOfDates || []).filter(
     (d) => d.date?.trim() || d.event?.trim() || (d.annexures && d.annexures.length > 0)
   ).length;
-  const annexCount = (currentProject.listOfDates || []).reduce(
+  const annexSourceRows = annexureRowsOf(currentProject);
+  const annexCount = annexSourceRows.reduce(
     (acc, d) => acc + (d.annexures?.length || 0),
     0
   );
-  const collyCount = (currentProject.listOfDates || []).reduce(
+  const collyCount = annexSourceRows.reduce(
     (acc, d) => acc + (d.annexures?.filter((a) => a.isColly)?.length || 0),
     0
   );

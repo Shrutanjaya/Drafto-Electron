@@ -1,15 +1,22 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useState, useRef } from "react";
 import { useFormContext } from "react-hook-form";
+import { CheckCircle2, Upload } from "lucide-react";
 import { pickFile } from "@/lib/utils/pick-file";
+import { getSettings } from "@/components/dialogs/settings-dialog";
 import type { DraftoProject } from "@/lib/schema";
 import { wpAnnexureOrder } from "@/lib/wp/wp-annexures";
 import { oaMaAnnexureOrder } from "@/lib/oa/oa-actions";
-import { useExportPermission } from "@/providers/entitlement-provider";
-import { hasUsableFile, fileNameOf } from "@/lib/file-availability";
-import { annexureDetails } from "@/lib/annexure-details";
+import { oaPreflight } from "@/lib/oa/oa-preflight";
+import { generateOaPdf } from "@/lib/oa/oa-pdf";
+import { useEntitlement, useExportPermission } from "@/providers/entitlement-provider";
+import { hasUsableFile, fileNameOf, refreshFileAvailability } from "@/lib/file-availability";
+import { annexureDetails, cleanAnnexureTitle } from "@/lib/annexure-details";
 import { vakalatnamaIndexTitle } from "@/lib/vakalatnama";
+import { useToast } from "@/hooks/use-toast";
+import { saveAs } from "file-saver";
+import { incrementGenerationCount } from "@/lib/firebase/usage-service";
 import { VakalatnamaExtrasControl } from "./vakalatnama-extras-control";
 import {
   PaperbookGeneratorView,
@@ -23,18 +30,81 @@ import {
  */
 export function OaPdfGenerationDialog({
   children,
-  onGenerate,
-  isPending,
 }: {
   children: React.ReactNode;
-  onGenerate: (opts?: { ocr?: boolean }) => void;
-  isPending?: boolean;
 }) {
   const form = useFormContext<DraftoProject>();
+  const { toast } = useToast();
   const [open, setOpen] = useState(false);
   const [ocr, setOcr] = useState(false);
+  const [isGenerating, setIsGenerating] = useState(false);
+  const [progress, setProgress] = useState(0);
+  const [progressLabel, setProgressLabel] = useState("");
+  const [isProcessingOcr, setIsProcessingOcr] = useState(false);
+  const cancelledRef = useRef(false);
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const { openManageSubscription } = useEntitlement();
   const permission = useExportPermission("OriginalApplicationCAT");
   const canExport = permission.allowed;
+
+  useEffect(() => {
+    return () => {
+      cancelledRef.current = true;
+      abortControllerRef.current?.abort();
+      if (typeof window !== "undefined") {
+        window.electron?.cancelOcr?.();
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isGenerating && !isProcessingOcr) return;
+    const handler = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = ""; };
+    window.addEventListener("beforeunload", handler);
+    return () => window.removeEventListener("beforeunload", handler);
+  }, [isGenerating, isProcessingOcr]);
+
+  useEffect(() => {
+    let interval: ReturnType<typeof setInterval> | undefined;
+    if (isGenerating) {
+      setProgress(0);
+      const startTime = Date.now();
+      interval = setInterval(() => {
+        const seconds = (Date.now() - startTime) / 1000;
+        setProgress(Math.min(90, Math.floor(seconds * 1.5)));
+      }, 100);
+    } else {
+      setProgress(0);
+    }
+    return () => {
+      if (interval) clearInterval(interval);
+    };
+  }, [isGenerating]);
+
+  const [, setAvailabilityTick] = useState(0);
+  useEffect(() => {
+    if (!open) return;
+    const values: any = form.getValues();
+    const paths: (string | undefined)[] = [];
+    const collect = (entry: any) => {
+      if (entry?.filePath) paths.push(entry.filePath);
+      if (entry?.typedOrTranslatedFilePath) paths.push(entry.typedOrTranslatedFilePath);
+    };
+    for (const row of [...(values.listOfDates || []), ...(values.oa?.factsRows || [])]) {
+      for (const a of row.annexures || []) {
+        collect(a);
+        (a.collyDocuments || []).forEach(collect);
+      }
+    }
+    Object.values(values.oa?.uploads || {}).forEach(collect);
+    (values.oa?.mas || []).forEach((ma: any) => {
+      collect(ma.signedAffidavit);
+      (ma.body || []).forEach((r: any) => (r.annexures || []).forEach(collect));
+    });
+    refreshFileAvailability(paths).then((changed) => {
+      if (changed) setAvailabilityTick((t) => t + 1);
+    });
+  }, [open, form]);
 
   useEffect(() => {
     const openFromAssistant = () => setOpen(true);
@@ -58,23 +128,56 @@ export function OaPdfGenerationDialog({
 
   const project = form.watch();
 
-  const handlePick = async (path: string) => {
+  const handlePick = async (path: string, isTyped = false) => {
     const f = await pickFile();
     if (f) {
-      form.setValue(`${path}.file` as any, f, { shouldDirty: true });
-      form.setValue(`${path}.filePath` as any, (f as any).path);
+      if (isTyped) {
+        form.setValue(`${path}.typedOrTranslatedFile` as any, f, { shouldDirty: true });
+        form.setValue(`${path}.typedOrTranslatedFilePath` as any, (f as any).path, { shouldDirty: true });
+      } else {
+        form.setValue(`${path}.file` as any, f, { shouldDirty: true });
+        form.setValue(`${path}.filePath` as any, (f as any).path, { shouldDirty: true });
+      }
     }
   };
 
-  const handleClear = (path: string) => {
-    form.setValue(`${path}.file` as any, undefined, { shouldDirty: true });
-    form.setValue(`${path}.filePath` as any, undefined);
+  const handleClear = (path: string, isTyped = false) => {
+    if (isTyped) {
+      form.setValue(`${path}.typedOrTranslatedFile` as any, undefined, { shouldDirty: true });
+      form.setValue(`${path}.typedOrTranslatedFilePath` as any, undefined, { shouldDirty: true });
+    } else {
+      form.setValue(`${path}.file` as any, undefined, { shouldDirty: true });
+      form.setValue(`${path}.filePath` as any, undefined, { shouldDirty: true });
+    }
   };
 
   // Build the 3 sections matching buildOaIndex order exactly:
   // 1. Initial: Memo of Parties -> Synopsis and LoD -> PTs -> MAs -> OA (with Last Page)
   // 2. Annexures: Annexure A-1, A-2...
   // 3. Tail: Vakalatnama(s) -> Court Fee -> Proof of Service
+
+  // Preflight issues for CAT OA
+  const issues = open ? oaPreflight(form.getValues()) : [];
+  const issuesFor = (target: string) => issues.filter((i) => i.target === target);
+  const getItemNotes = (
+    desc?: string,
+    target?: string | string[]
+  ): (string | PaperbookNote)[] => {
+    const notes: (string | PaperbookNote)[] = [];
+    if (desc) notes.push({ text: desc, type: "info" });
+    if (target) {
+      const targets = Array.isArray(target) ? target : [target];
+      targets.forEach((t) => {
+        issuesFor(t).forEach((iss) => {
+          notes.push({
+            text: iss.message,
+            type: iss.severity === "error" ? "error" : "warning",
+          });
+        });
+      });
+    }
+    return notes;
+  };
 
   let sNoCounter = 1;
 
@@ -86,7 +189,7 @@ export function OaPdfGenerationDialog({
     id: "memo",
     sNo: sNoCounter++,
     particulars: "Memo of Parties",
-    notes: [{ text: "Auto-generated from case details.", type: "info" }],
+    notes: getItemNotes("Auto-generated from case details.", "memo"),
     status: "auto_ready",
   });
 
@@ -95,7 +198,7 @@ export function OaPdfGenerationDialog({
     id: "synopsis",
     sNo: sNoCounter++,
     particulars: "Synopsis and List of Dates",
-    notes: [{ text: "Auto-generated from Synopsis and LoD.", type: "info" }],
+    notes: getItemNotes("Auto-generated from Synopsis and LoD.", "synopsis"),
     status: "auto_frozen",
     lockedTooltip: "Synopsis and List of Dates contains auto-calculated references; cannot be replaced",
   });
@@ -115,20 +218,14 @@ export function OaPdfGenerationDialog({
       ? "Miscellaneous Application (Exemption — Translations), with Affidavit"
       : "Miscellaneous Application, with Affidavit";
 
-  const orderedMas = [
-    ...masList.filter((m) => m.kind === "pt"),
-    ...masList.filter((m) => m.kind !== "pt"),
-  ];
-
-  orderedMas.forEach((m) => {
-    const idx = masList.findIndex((x) => x.id === m.id);
+  masList.forEach((m, idx) => {
     const path = `oa.mas.${idx}.signedAffidavit`;
     const affVal = m.signedAffidavit;
     const hasAff = hasUsableFile(affVal);
     const fileName = affVal?.file?.name || fileNameOf(affVal?.filePath);
 
     initialItems.push({
-      id: `ma_${m.id}`,
+      id: `ma:${m.id}`,
       sNo: sNoCounter++,
       particulars: maKindLabel(m),
       notes: [{ text: "Application auto-generated. Signed affidavit optional.", type: "info" }],
@@ -144,10 +241,12 @@ export function OaPdfGenerationDialog({
       const hasAnnexFile = hasUsableFile(e.annex);
       const aFileName = e.annex?.file?.name || fileNameOf(e.annex?.filePath);
       const dated = e.annex.date?.trim() ? ` dated ${e.annex.date.trim()}` : "";
+      const maAnnexId = `ma_${m.id}_annex_${e.annex.id}`;
       initialItems.push({
-        id: `ma_${m.id}_annex_${e.annex.id}`,
+        id: maAnnexId,
         sNo: sNoCounter++,
-        particulars: `${e.label}: A true copy of ${e.annex.title || "[description]"}${dated}`,
+        particulars: `${e.label}: A true copy of ${cleanAnnexureTitle(e.annex.title, e.annex.date, { stripCopyPrefix: true }) || "[description]"}${dated}`,
+        notes: getItemNotes(undefined, maAnnexId),
         status: hasAnnexFile ? "user_uploaded" : "mandatory_missing",
         fileName: aFileName,
         onUpload: () => handlePick(aPath),
@@ -156,7 +255,7 @@ export function OaPdfGenerationDialog({
     }
   });
 
-  // 4. Original Application
+  // 4. Original Application + Signed Last Page(s)
   const lastPageVal = project.oa?.uploads?.signedLastPage;
   const hasLastPage = hasUsableFile(lastPageVal);
   const lastPageFileName = lastPageVal?.file?.name || fileNameOf(lastPageVal?.filePath);
@@ -165,8 +264,17 @@ export function OaPdfGenerationDialog({
     id: "oa",
     sNo: sNoCounter++,
     particulars: "Original Application under Section 19 of the Administrative Tribunals Act, 1985",
-    notes: [{ text: "Body auto-generated. Signed last page(s) optional.", type: "info" }],
-    status: hasLastPage ? "user_uploaded" : "auto_ready",
+    notes: getItemNotes("Body auto-generated from case details.", "oa"),
+    status: "auto_frozen",
+    lockedTooltip: "Original Application body is auto-generated; upload signed Last Page(s) below.",
+  });
+
+  initialItems.push({
+    id: "oa_last_page",
+    sNo: "—",
+    particulars: "Last Page(s) of Original Application (Signed)",
+    notes: [{ text: "Optional. Upload signed last page(s) to replace the auto-generated verification page.", type: "info" }],
+    status: hasLastPage ? "user_uploaded" : "optional_missing",
     fileName: lastPageFileName,
     onUpload: () => handlePick("oa.uploads.signedLastPage"),
     onRemove: hasLastPage ? () => handleClear("oa.uploads.signedLastPage") : undefined,
@@ -192,21 +300,23 @@ export function OaPdfGenerationDialog({
     const path = findAnnexurePath(e.annex.id);
     const isColly = !!e.annex.isColly;
     const label = `Annexure A-${e.pNumber}${isColly ? " (Colly)" : ""}`;
-    const copy = isColly ? "True copies of" : `A ${e.annex.copyType || "true copy"} of`;
-    const dated = e.annex.date ? ` dated ${e.annex.date}` : "";
-    const title = `${label}: ${copy} ${annexureDetails(e.annex) || e.annex.title || "[description]"}${dated}`;
+    const title = `${label}: ${annexureDetails(e.annex)}`;
+    const annexKey = `annex_${e.annex.id}`;
+    const annexNotes = getItemNotes(undefined, annexKey);
 
     if (isColly) {
       const constituents = e.annex.collyDocuments || [];
       const hasAnyFile = constituents.some((c: any) => hasUsableFile(c));
       annexureItems.push({
-        id: `annex_${e.annex.id}`,
+        id: annexKey,
         sNo: sNoCounter++,
         particulars: title,
         notes:
-          constituents.length === 0
-            ? [{ text: "No constituent documents added yet on List of Dates.", type: "warning" }]
-            : undefined,
+          annexNotes.length > 0
+            ? annexNotes
+            : constituents.length === 0
+              ? [{ text: "No constituent documents added yet on List of Dates.", type: "warning" }]
+              : undefined,
         extra:
           constituents.length > 0 ? (
             <div className="mt-1 space-y-1 pl-2 border-l">
@@ -239,15 +349,72 @@ export function OaPdfGenerationDialog({
       const val = e.annex;
       const has = hasUsableFile(val);
       const fileName = val?.file?.name || fileNameOf(val?.filePath);
+      const needsSecondCopy =
+        val.copyType === "true and typed copy" || val.copyType === "true and translated copy";
 
-      annexureItems.push({
-        id: `annex_${e.annex.id}`,
-        sNo: sNoCounter++,
-        particulars: title,
-        status: has ? "user_uploaded" : "mandatory_missing",
-        fileName,
-        onUpload: path ? () => handlePick(path) : undefined,
-      });
+      if (needsSecondCopy) {
+        const copyLabel = val.copyType === "true and typed copy" ? "Typed" : "Translated";
+        const typedVal = { file: val?.typedOrTranslatedFile, filePath: val?.typedOrTranslatedFilePath };
+        const hasTyped = hasUsableFile(typedVal as any);
+        const typedFileName = val?.typedOrTranslatedFile?.name || fileNameOf(val?.typedOrTranslatedFilePath);
+        const translatedFirst = !!getSettings().slpTranslatedCopyFirst;
+
+        const copyPill = (
+          pillLabel: string,
+          uploaded: boolean,
+          fName: string | undefined,
+          optionalWhenMissing: boolean,
+          onClick?: () => void,
+        ) => (
+          <button
+            key={pillLabel}
+            type="button"
+            onClick={onClick}
+            title={
+              uploaded
+                ? `${pillLabel} copy: ${fName || "Attached"}. Click to replace.`
+                : `Upload ${pillLabel} copy PDF`
+            }
+            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium transition-colors border leading-tight select-none cursor-pointer ${
+              uploaded
+                ? "border-green-500/40 bg-green-500/10 text-green-700 dark:text-green-400 hover:bg-green-500/20"
+                : optionalWhenMissing
+                  ? "border-amber-500/50 bg-amber-500/10 text-amber-700 dark:text-amber-400 hover:bg-amber-500/20"
+                  : "border-destructive/50 bg-destructive/10 text-destructive hover:bg-destructive/20"
+            }`}
+          >
+            {uploaded ? <CheckCircle2 className="h-2.5 w-2.5 shrink-0" /> : <Upload className="h-2.5 w-2.5 shrink-0" />}
+            <span>{pillLabel}</span>
+          </button>
+        );
+
+        const truePill = copyPill("True", has, fileName, false, path ? () => handlePick(path, false) : undefined);
+        const secondPill = copyPill(copyLabel, hasTyped, typedFileName, true, path ? () => handlePick(path, true) : undefined);
+
+        annexureItems.push({
+          id: annexKey,
+          sNo: sNoCounter++,
+          particulars: title,
+          notes: annexNotes.length > 0 ? annexNotes : undefined,
+          status: !has ? "mandatory_missing" : !hasTyped ? "optional_missing" : "user_uploaded",
+          fileName: [fileName, typedFileName].filter(Boolean).join(" | ") || undefined,
+          customActions: (
+            <div className="inline-flex items-center gap-1">
+              {translatedFirst ? [secondPill, truePill] : [truePill, secondPill]}
+            </div>
+          ),
+        });
+      } else {
+        annexureItems.push({
+          id: annexKey,
+          sNo: sNoCounter++,
+          particulars: title,
+          notes: annexNotes.length > 0 ? annexNotes : undefined,
+          status: has ? "user_uploaded" : "mandatory_missing",
+          fileName,
+          onUpload: path ? () => handlePick(path) : undefined,
+        });
+      }
     }
   });
 
@@ -268,7 +435,7 @@ export function OaPdfGenerationDialog({
     id: "vakalatnama",
     sNo: sNoCounter++,
     particulars: vakTitle,
-    notes: [{ text: "Auto-generated clean copy is ready. Signed copy optional.", type: "info" }],
+    notes: getItemNotes("Auto-generated clean copy is ready. Signed copy optional.", "vakalatnama"),
     extra: <VakalatnamaExtrasControl pickFile={pickFile} />,
     status: hasVak ? "user_uploaded" : "auto_ready",
     fileName: vakFileName,
@@ -285,7 +452,7 @@ export function OaPdfGenerationDialog({
     id: "courtFee",
     sNo: sNoCounter++,
     particulars: "Court Fee (e-Court Fee receipt)",
-    notes: [{ text: "e-Court Fee receipt required under CAT Rules.", type: "info" }],
+    notes: getItemNotes("e-Court Fee receipt required under CAT Rules.", "courtFee"),
     status: hasCourtFee ? "user_uploaded" : "mandatory_missing",
     fileName: courtFeeFileName,
     onUpload: () => handlePick("oa.uploads.courtFee"),
@@ -301,7 +468,7 @@ export function OaPdfGenerationDialog({
     id: "proofOfService",
     sNo: sNoCounter++,
     particulars: "Proof of Service (Advance-service acknowledgement)",
-    notes: [{ text: "Advance-service acknowledgement required.", type: "info" }],
+    notes: getItemNotes("Advance-service acknowledgement required.", "proofOfService"),
     status: hasService ? "user_uploaded" : "mandatory_missing",
     fileName: serviceFileName,
     onUpload: () => handlePick("oa.uploads.proofOfService"),
@@ -317,6 +484,114 @@ export function OaPdfGenerationDialog({
     }
   });
 
+  const handleGo = async () => {
+    setIsGenerating(true);
+    setProgressLabel("Starting…");
+    cancelledRef.current = false;
+    abortControllerRef.current = new AbortController();
+    const { signal } = abortControllerRef.current;
+
+    try {
+      const result = await generateOaPdf(
+        form.getValues(),
+        (label) => setProgressLabel(label),
+        signal
+      );
+
+      if (cancelledRef.current || signal.aborted) return;
+
+      if (!result.success || !result.pdfBase64) {
+        toast({
+          variant: "destructive",
+          title: "PDF Failed",
+          description: result.error || "Could not assemble the PDF.",
+        });
+        return;
+      }
+
+      let finalPdf = result.pdfBase64;
+      if (ocr && window.electron?.processOcr) {
+        setIsGenerating(false);
+        setIsProcessingOcr(true);
+        try {
+          const ocrRes = await window.electron.processOcr(finalPdf);
+          if (cancelledRef.current) return;
+          if (ocrRes.success && ocrRes.pdf) {
+            finalPdf = ocrRes.pdf;
+          } else if (ocrRes.error !== "cancelled") {
+            throw new Error(ocrRes.error || "OCR failed");
+          }
+        } catch (e: any) {
+          if (cancelledRef.current) return;
+          toast({
+            variant: "destructive",
+            title: "OCR Failed",
+            description: `${e?.message || e} — saving original PDF.`,
+          });
+        } finally {
+          setIsProcessingOcr(false);
+        }
+      }
+
+      if (cancelledRef.current) return;
+
+      const settings = getSettings();
+      let saved = false;
+      try {
+        if (typeof window !== "undefined" && window.electron?.savePdf) {
+          const savedPath = await window.electron.savePdf({
+            fileName: result.fileName,
+            content: finalPdf,
+            defaultPath: (settings as any).defaultPdfPath || undefined,
+          });
+          if (savedPath) {
+            saved = true;
+            toast({ title: "PDF Saved", description: savedPath });
+            window.electron.revealFilePath?.(savedPath);
+          }
+        }
+      } catch {
+        /* fallback to browser download */
+      }
+
+      if (!saved) {
+        const bytes = Uint8Array.from(atob(finalPdf), (c) => c.charCodeAt(0));
+        saveAs(new Blob([bytes], { type: "application/pdf" }), result.fileName);
+      }
+
+      incrementGenerationCount("paperbook");
+      window.dispatchEvent(
+        new CustomEvent("drafto-offer-briefing", {
+          detail: {
+            pageByAnnexId: result.annexureFirstPages || {},
+            shortBookmarksPdf: result.shortPdfBase64,
+            shortBookmarksFileName: result.shortBookmarksFileName,
+          },
+        })
+      );
+      setOpen(false);
+    } catch (err: any) {
+      if (cancelledRef.current || err?.name === "AbortError") return;
+      toast({
+        variant: "destructive",
+        title: "PDF Generation Failed",
+        description: err?.message || String(err),
+      });
+    } finally {
+      setIsGenerating(false);
+      setIsProcessingOcr(false);
+    }
+  };
+
+  const handleBack = () => {
+    cancelledRef.current = true;
+    abortControllerRef.current?.abort();
+    window.electron?.cancelOcr?.();
+    setIsGenerating(false);
+    setIsProcessingOcr(false);
+    setOpen(false);
+  };
+
   return (
     <PaperbookGeneratorView
       open={open}
@@ -331,24 +606,32 @@ export function OaPdfGenerationDialog({
       ocr={{
         checked: ocr,
         onChange: setOcr,
-        disabled: isPending,
+        disabled: isGenerating || isProcessingOcr,
       }}
-      isGenerating={isPending}
+      isGenerating={isGenerating}
+      progressPercent={progress}
+      progressLabel={progressLabel}
+      isProcessingOcr={isProcessingOcr}
       canExport={canExport}
       exportPermissionMessage={
         !canExport ? (
           <p>
             {permission.reason === "court"
-              ? "Original Applications are not included in your plan, so this paper-book cannot be generated."
-              : "Paperbook generation is disabled because your subscription isn’t active."}
+              ? "Original Applications are not included in your plan, so this paper-book cannot be generated. "
+              : "Paperbook generation is disabled because your subscription isn’t active. "}
+            <button
+              type="button"
+              className="underline"
+              onClick={openManageSubscription}
+            >
+              {permission.reason === "court" ? "Upgrade" : "Renew"}
+            </button>{" "}
+            to continue.
           </p>
         ) : undefined
       }
-      onBack={() => setOpen(false)}
-      onGo={() => {
-        onGenerate({ ocr });
-        setOpen(false);
-      }}
+      onBack={handleBack}
+      onGo={handleGo}
       missingMandatoryLabels={missingMandatoryLabels}
     >
       {children}

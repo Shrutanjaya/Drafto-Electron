@@ -5,6 +5,7 @@ import { createFiledByTable } from "./docx-helpers";
 import { format } from "date-fns";
 import { isScWpFamily } from "@/lib/court-family";
 import { getOfficialCourtName } from "@/lib/court-names";
+import { getPartyGrammar } from "@/lib/party-grammar";
 
 const tick = () => new TextRun({ text: "✓" });
 const empty = () => new TextRun({ text: "□" });
@@ -523,7 +524,7 @@ export const createListingProforma = (data: DraftoProject, includeSignature = fa
             style: "Normal",
             spacing: { before: 140, after: 100 },
         }),
-        ...createFiledByTable(advocate.filingDate, advocate.aorName || "[AoR Name]", { includeSignature, isScWp })
+        ...createFiledByTable(advocate.filingDate, advocate.aorName || "[AoR Name]", { includeSignature, isScWp, partyNoun: getPartyGrammar(data).Pet, filingPlace: advocate.filingPlace })
     );
     
     content.push(

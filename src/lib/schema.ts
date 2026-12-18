@@ -203,6 +203,8 @@ const yesNoSchema = z.enum(["Yes", "No"]).default("Yes");
 const yesNoNaSchema = z.enum(["Yes", "No", "NA"]).default("NA");
 
 export const draftoProjectSchema = z.object({
+  // Stable per-draft identifier used to scope local caches (e.g. Briefing Note page cache)
+  projectId: z.string().default(() => `proj_${Math.random().toString(36).slice(2, 10)}`),
   // Basic Tab
   petitioners: z.array(vaadiTableItemSchema).default([vaadiTableItemSchema.parse({})]),
   respondents: z.array(vaadiTableItemSchema).default([vaadiTableItemSchema.parse({})]),
@@ -292,20 +294,20 @@ export const draftoProjectSchema = z.object({
   // How headings inside the Grounds are numbered and formatted. One choice for
   // the whole section, shared by all three tools (they share `grounds`).
   groundsHeadingStyle: z.object({
-    numbering: z.enum(["upper-roman", "lower-roman", "upper-alpha", "lower-alpha", "decimal"]).default("upper-roman"),
-    bold: z.boolean().default(true),
-    italics: z.boolean().default(false),
-    underline: z.boolean().default(false),
-    smallCaps: z.boolean().default(false),
-    allCaps: z.boolean().default(false),
+    numbering: z.enum(["upper-roman", "lower-roman", "upper-alpha", "lower-alpha", "decimal"]).optional(),
+    bold: z.boolean().optional(),
+    italics: z.boolean().optional(),
+    underline: z.boolean().optional(),
+    smallCaps: z.boolean().optional(),
+    allCaps: z.boolean().optional(),
   }).default({}),
   factsHeadingStyle: z.object({
-    numbering: z.enum(["upper-roman", "lower-roman", "upper-alpha", "lower-alpha", "decimal"]).default("upper-roman"),
-    bold: z.boolean().default(true),
-    italics: z.boolean().default(false),
-    underline: z.boolean().default(false),
-    smallCaps: z.boolean().default(false),
-    allCaps: z.boolean().default(false),
+    numbering: z.enum(["upper-roman", "lower-roman", "upper-alpha", "lower-alpha", "decimal"]).optional(),
+    bold: z.boolean().optional(),
+    italics: z.boolean().optional(),
+    underline: z.boolean().optional(),
+    smallCaps: z.boolean().optional(),
+    allCaps: z.boolean().optional(),
   }).default({}),
   
   // Interim Relief
@@ -364,6 +366,7 @@ export const draftoProjectSchema = z.object({
         active: z.boolean().default(true),
         hasApplied: z.enum(["yes", "no"]).default("yes"),
         receiptFile: z.any().optional(),
+        receiptFilePath: z.string().optional(),
         receiptDate: z.preprocess((arg) => {
           if (typeof arg == "string" || arg instanceof Date) return new Date(arg);
         }, z.date()).optional(),

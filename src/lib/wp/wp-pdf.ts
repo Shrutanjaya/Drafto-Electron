@@ -9,7 +9,7 @@
 // Service, signed Affidavit/Vakalatnama overlays, nested colly bookmarks, and
 // back-filling the Index page numbers are the next increment.
 
-import { PDFDocument, rgb, degrees, PDFDict, PDFName, PDFArray, PDFString, PDFNumber, type PDFRef, type PDFPage, type PDFFont } from "pdf-lib";
+import { PDFDocument, rgb, degrees, PDFDict, PDFName, PDFArray, PDFHexString, PDFNumber, type PDFRef, type PDFPage, type PDFFont } from "pdf-lib";
 import { embedStampFont } from "@/lib/pdf-stamp-fonts";
 import { getWpStampSettings, type WpStampSettings } from "./wp-settings";
 import { getSettings } from "@/components/dialogs/settings-dialog";
@@ -142,7 +142,7 @@ function buildOutline(ctx: any, pages: any[], bm: WpBookmark): { ref: PDFRef; co
     title += bm.startPage === bm.endPage ? ` [p.${bm.startPage}]` : ` [pp.${bm.startPage}-${bm.endPage}]`;
   }
   const d = PDFDict.withContext(ctx);
-  d.set(PDFName.of("Title"), PDFString.of(title));
+  d.set(PDFName.of("Title"), PDFHexString.fromText(title));
   const dest = PDFArray.withContext(ctx);
   dest.push(pageRef); dest.push(PDFName.of("XYZ")); dest.push(PDFNumber.of(0)); dest.push(PDFNumber.of(h)); dest.push(PDFNumber.of(0));
   d.set(PDFName.of("Dest"), dest);
@@ -244,7 +244,9 @@ export async function generateWpPdf(
     for (const k of wpFrontMatterOrder(project)) await genItem(frontGens[k].gen, k, frontGens[k].title);
     await genItem(generateWpSynopsisAndLod, "slod", "Synopsis and List of Dates");
     await genItem((p) => generateWpPetition(p, { includeAffidavit: false, includeSignature: true }), "petition", `Writ Petition under Article ${project.wp.articleBasis}`);
-    if (!(await uploadItem(uploads.signedAffidavit, "affidavit", "Affidavit"))) { const blank = await PDFDocument.create(); blank.addPage(); items.push({ key: "affidavit", title: "Affidavit", pdf: blank, paginated: true }); }
+    if (!(await uploadItem(uploads.signedAffidavit, "affidavit", "Affidavit"))) {
+      await genItem(generateWpAffidavit, "affidavit", "Affidavit");
+    }
 
     // Helper to find matching annexure in the alternate table if file not found in current annex
     const findMatchingAnnex = (annexId: string) => {
@@ -317,8 +319,8 @@ export async function generateWpPdf(
           if (!origPdf || origPdf.getPageCount() === 0) { origPdf = await PDFDocument.create(); origPdf.addPage(); }
           if (!typedPdf || typedPdf.getPageCount() === 0) { typedPdf = await PDFDocument.create(); typedPdf.addPage(); }
 
-          const origTitle = baseTitle.replace(/\bTrue and (?:typed|translated) copy\b/i, "True copy");
-          const typedTitle = baseTitle.replace(/\bTrue and (?:typed|translated) copy\b/i, copyKind);
+          const origTitle = baseTitle.replace(/\btrue and (?:typed|translated) copy\b/i, (m) => /^[A-Z]/.test(m) ? "True copy" : "true copy");
+          const typedTitle = baseTitle.replace(/\btrue and (?:typed|translated) copy\b/i, (m) => /^[A-Z]/.test(m) ? copyKind : copyKind.toLowerCase());
           const origItem: BodyItem = {
             key: `annex:${annex.id}`,
             title: origTitle,
@@ -412,9 +414,7 @@ export async function generateWpPdf(
     }
     const hadVak = await uploadItem(uploads.signedVakalatnama, "vakalatnama", vakTitle);
     if (!hadVak) {
-      const blank = await PDFDocument.create();
-      if (vakExtras.length === 0) blank.addPage();
-      items.push({ key: "vakalatnama", title: vakTitle, pdf: blank, paginated: true });
+      await genItem(generateWpVakalatnama, "vakalatnama", vakTitle);
     }
     if (vakExtras.length > 0) {
       const vakItem = items.find((it) => it.key === "vakalatnama");
@@ -423,15 +423,24 @@ export async function generateWpPdf(
           const cp = await vakItem.pdf.copyPages(extraPdf, extraPdf.getPageIndices());
           cp.forEach((p) => vakItem.pdf!.addPage(p));
         }
+      } else {
+        const mergedExtras = await PDFDocument.create();
+        for (const extraPdf of vakExtras) {
+          const cp = await mergedExtras.copyPages(extraPdf, extraPdf.getPageIndices());
+          cp.forEach((p) => mergedExtras.addPage(p));
+        }
+        items.push({ key: "vakalatnama", title: vakTitle, pdf: mergedExtras, paginated: true });
       }
     }
     // Court Fee / Proof of Service: when not uploaded, the Index still reserves
     // one page each so the row carries the page number the physical insert will
     // occupy; nothing is added to the PDF itself.
-    if (!(await uploadItem(uploads.courtFee, "courtfee", "Court Fee")))
-      { const blank = await PDFDocument.create(); blank.addPage(); items.push({ key: "courtfee", title: "Court Fee", pdf: blank, paginated: true }); }
-    if (!(await uploadItem(uploads.proofOfService, "proofofservice", "Proof of Service")))
-      { const blank = await PDFDocument.create(); blank.addPage(); items.push({ key: "proofofservice", title: "Proof of Service", pdf: blank, paginated: true }); }
+    if (!(await uploadItem(uploads.courtFee, "courtfee", "Court Fee"))) {
+      items.push({ key: "courtfee", title: "Court Fee", pdf: null, paginated: true, phantomPages: 1 });
+    }
+    if (!(await uploadItem(uploads.proofOfService, "proofofservice", "Proof of Service"))) {
+      items.push({ key: "proofofservice", title: "Proof of Service", pdf: null, paginated: true, phantomPages: 1 });
+    }
 
     // ── Compute printed page ranges (continuous from 1) for the Index. ──
     let calc = 1;
@@ -629,7 +638,7 @@ export async function generateWpPdf(
 
     const shortBookmarks: WpBookmark[] = [];
     for (const b of bookmarks) {
-      if (b.title === "Index" || b.title === "Notice of Motion" || b.title === "Urgent Application" || b.title === "Memo of Parties") {
+      if (b.title === "Index" || b.title === "Notice of Motion" || b.title === "Urgency Application" || b.title === "Urgent Application" || b.title === "Memo of Parties") {
         continue;
       }
       if (b.title === "Synopsis and List of Dates") {
@@ -649,10 +658,19 @@ export async function generateWpPdf(
         const isTyped = /\bTyped copy\b|\(Typed Copy\)/i.test(b.title);
         const isTranslated = /\bTranslated copy\b|\(Translated Copy\)/i.test(b.title);
         const cleanTitle = b.title.replace(/\s*\((Typed|Translated) Copy\)\s*$/i, "");
-        const m = cleanTitle.match(/^Annexure P-\d+:\s*(.+)$/);
-        const desc = m ? shortAnnexureTitle(m[1]) : "Annexure";
+        const colonMatch = cleanTitle.match(/^Annexure P-(\d+)(?:\s*\(Colly\))?:\s*(.+)$/i);
+        const proseMatch = cleanTitle.match(
+          /^Annexure P-(\d+)(?:\s*\(Colly\))?\s+(?:is|are)\s+(?:a\s+(?:true(?:\s+and\s+(?:typed|translated))?|typed|translated)\s+copy|(?:Typed|Translated)\s+Copy|true\s+copies)\s+of\s+(.+)$/i
+        );
+        const m = colonMatch || proseMatch;
+        const pNum = m ? m[1] : "";
+        const desc = m ? shortAnnexureTitle(m[2]) : "Annexure";
         const suffix = isTranslated ? " (Translated)" : isTyped ? " (Typed)" : "";
-        shortBookmarks.push({ title: `${desc}${suffix} @${b.startPage || ""}`, pageIndex: b.pageIndex });
+        shortBookmarks.push({ title: `${pNum ? `P-${pNum}: ` : ""}${desc}${suffix} @${b.startPage || ""}`, pageIndex: b.pageIndex });
+      } else if (b.title.startsWith("Annexure A-")) {
+        const m = b.title.match(/^Annexure A-(\d+):\s*(.+)$/i);
+        const desc = m ? shortAnnexureTitle(m[2]) : "Annexure";
+        shortBookmarks.push({ title: `${m ? `A-${m[1]}: ` : ""}${desc} @${b.startPage || ""}`, pageIndex: b.pageIndex });
       } else if ((b.title.startsWith("CM Appl.") || b.title.startsWith("CM Application")) && !b.title.endsWith("— Affidavit (signed)")) {
         const desc = shortAnnexureTitle(b.title.replace(/^CM Appl(?:ication)?\.?\s*(?:No\.?\s*[^\s]+\s*of\s*\d+:|\d+:)\s*/i, ""));
         shortBookmarks.push({ title: `CM: ${desc} @${b.startPage || ""}`, pageIndex: b.pageIndex });

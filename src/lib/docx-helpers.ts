@@ -22,6 +22,7 @@ import { parseHtml } from "./html-to-docx";
 import { appealOrderRule, appealTitle } from "./appeal/appeal-provisions";
 import { isAppeal } from "./court-family";
 import { isHeaderPlural } from "./party-grammar";
+import { cleanAnnexureTitle } from "./annexure-details";
 
 export interface CoverPageSpacing {
   sizeHalfPt: number;
@@ -586,7 +587,7 @@ const getFiledBySignature = (isScWp = false): { data: Uint8Array; widthPx: numbe
 export const createFiledByTable = (
     filingDate: Date,
     aorName: string,
-    opts?: { fontSizePt?: number; lineSpacing?: number; paraSpacingPt?: number; includeSignature?: boolean; isScWp?: boolean; trailingParagraph?: boolean; partyNoun?: string }
+    opts?: { fontSizePt?: number; lineSpacing?: number; paraSpacingPt?: number; includeSignature?: boolean; isScWp?: boolean; trailingParagraph?: boolean; partyNoun?: string; filingPlace?: string }
 ) => {
     const formattedDate = filingDate ? format(new Date(filingDate), "dd.MM.yyyy") : "";
     const noBorders = {
@@ -644,7 +645,7 @@ export const createFiledByTable = (
                         new TableCell({
                             children: [
                                 new Paragraph({ children: [fbRun(`Date: ${formattedDate}`)], spacing: paraSpacing }),
-                                new Paragraph({ children: [fbRun("Place: New Delhi")], spacing: paraSpacing })
+                                new Paragraph({ children: [fbRun(`Place: ${opts?.filingPlace?.trim() || "New Delhi"}`)], spacing: paraSpacing })
                             ],
                             borders: noBorders,
                         }),
@@ -695,7 +696,7 @@ export const createAnnexureText = (pNumber: number, annex: Annexure, forIndex: b
 
     const parts: (TextRun | string)[] = [
         smartTextRun({ text: annexureLabel, bold: true }),
-        convertToSmartQuotes(`: ${copyType} of ${annex.title || '[description]'}`)
+        convertToSmartQuotes(`: ${copyType} of ${cleanAnnexureTitle(annex.title, annex.date, { stripCopyPrefix: true }) || '[description]'}`)
     ];
 
     if (annex.date) {
@@ -720,7 +721,7 @@ export const createIaAnnexureText = (aNumber: number, annex: any, forIndex: bool
 
     const parts: (TextRun | string)[] = [
         smartTextRun({ text: annexureLabel, bold: true }),
-        convertToSmartQuotes(`: ${annex.title || '[description]'}`)
+        convertToSmartQuotes(`: ${cleanAnnexureTitle(annex.title, annex.date) || '[description]'}`)
     ];
 
     if (annex.date) {

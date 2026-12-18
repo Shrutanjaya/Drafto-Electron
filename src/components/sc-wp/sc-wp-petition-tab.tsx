@@ -26,6 +26,7 @@ import { Button } from "@/components/ui/button";
 import { FactsSection } from "@/components/custom/facts-section";
 import { isPil } from "@/lib/court-family";
 import { MayurButton } from "@/components/custom/mayur-button";
+import { FIND_REVEAL_EVENT, getPendingReveal } from "@/lib/find-reveal";
 
 type ScWpPetitionSection = 'synopsis' | 'listOfDates' | 'reliefs' | 'facts' | 'grounds' | 'appendix';
 const EDITOR_SECTIONS: ScWpPetitionSection[] = ['synopsis', 'listOfDates', 'reliefs', 'facts', 'grounds', 'appendix'];
@@ -143,6 +144,24 @@ export function ScWpPetitionTab() {
     defaultScWpSlots
   );
   const [maximizedPane, setMaximizedPane] = useState<number | null>(null);
+
+  useEffect(() => {
+    const applyPending = () => {
+      const p = getPendingReveal();
+      if (p && p.tab === 'slp' && p.section) {
+        const sec = p.section as ScWpPetitionSection;
+        if (!EDITOR_SECTIONS.includes(sec)) return;
+        setPaneSlots((prev) => {
+          if (prev.slice(0, paneCount).includes(sec)) return prev;
+          return [sec, prev[1], prev[2]];
+        });
+        setMaximizedPane(null);
+      }
+    };
+    window.addEventListener(FIND_REVEAL_EVENT, applyPending);
+    applyPending();
+    return () => window.removeEventListener(FIND_REVEAL_EVENT, applyPending);
+  }, [paneCount, setPaneSlots]);
 
   // Sequences for "View Next" cycling (6 sections)
   const twoPaneSets: [ScWpPetitionSection, ScWpPetitionSection][] = useMemo(() => [

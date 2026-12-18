@@ -3,6 +3,7 @@
 
 import type { DraftoProject, Annexure, CustomIa, IaAnnexure } from "@/lib/schema";
 import { annexureRowsOf } from "./facts-mode";
+import { cleanAnnexureTitle } from "@/lib/annexure-details";
 
 // Ordered annexures with their P-numbers. Impugned-order annexures sort first
 // (P-1…), then the remaining annexures in List-of-Dates order. The array form
@@ -65,12 +66,12 @@ export function cmAnnexLabel(aNumber: number): string {
 // copy of … dated ….").
 export function cmAnnexBodySentence(aNumber: number, annex: IaAnnexure): string {
   const dated = annex.date ? ` dated ${annex.date}` : "";
-  return `${cmAnnexLabel(aNumber)} is a true copy of ${annex.title || "[description]"}${dated}.`;
+  return `${cmAnnexLabel(aNumber)} is a true copy of ${cleanAnnexureTitle(annex.title, annex.date, { stripCopyPrefix: true }) || "[description]"}${dated}.`;
 }
 
 // Index/bookmark description (colon style; the bold label is rendered
 // separately).
 export function cmAnnexIndexText(annex: IaAnnexure): string {
   const dated = annex.date ? ` dated ${annex.date}` : "";
-  return `A true copy of ${annex.title || "[description]"}${dated}.`;
+  return `A true copy of ${cleanAnnexureTitle(annex.title, annex.date, { stripCopyPrefix: true }) || "[description]"}${dated}.`;
 }

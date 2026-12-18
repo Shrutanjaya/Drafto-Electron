@@ -15,7 +15,10 @@
 
 import type { DraftoProject, Annexure } from "@/lib/schema";
 import { wpAnnexureOrder, annexLabel } from "./wp-annexures";
-import { isScWpFamily } from "@/lib/court-family";
+import { annexureNumbering } from "@/lib/annexure-numbering";
+import { annexureRowsOf } from "./facts-mode";
+import { isAppeal, isScWpFamily } from "@/lib/court-family";
+import { cleanAnnexureTitle } from "@/lib/annexure-details";
 
 function stripHtml(html: string): string {
   return (html || "")
@@ -184,9 +187,10 @@ export function factsAnnexureSentenceParts(
   const baseLabel = annexLabel(pNumber, annex, prefix);
   const label = pageRangeText ? `${baseLabel} ${pageRangeText}` : baseLabel;
   const dated = annex.date ? ` dated ${annex.date}` : "";
+  const cleanTitle = cleanAnnexureTitle(annex.title, annex.date, { stripCopyPrefix: true });
   const body = annex.isColly
-    ? ` are true copies of ${annex.title || "[description]"}${dated}`
-    : ` is a ${annex.copyType || "true copy"} of ${annex.title || "[description]"}${dated}`;
+    ? ` are true copies of ${cleanTitle || "[description]"}${dated}`
+    : ` is a ${annex.copyType || "true copy"} of ${cleanTitle || "[description]"}${dated}`;
   return { label, rest: withAnnexureCustomText(body, annex) };
 }
 
@@ -220,7 +224,12 @@ export function injectAnnexurePageRangesIntoFacts(
 ): string {
   if (!factsHtml) return "";
   let updated = factsHtml;
-  const ordered = wpAnnexureOrder(projectData);
+  const activeRows = annexureRowsOf(projectData);
+  const numMap = annexureNumbering(activeRows, projectData.courtType);
+  const ordered = activeRows
+    .flatMap(r => r.annexures || [])
+    .filter(a => a && numMap.has(a.id))
+    .map(a => ({ annex: a, pNumber: numMap.get(a.id)! }));
   for (const { annex, pNumber } of ordered) {
     const pr = annexurePageRanges?.get(annex.id);
     const prText = pr
@@ -303,12 +312,14 @@ function factsItem(project: DraftoProject, lod: DraftoProject["listOfDates"][num
   // The impugned order's annexure sentence prints in Para 1 of the petition,
   // NOT in Facts — only the other annexures get their sentence here. (The IO
   // still holds P-1, so the remaining sentences cite P-2 onwards.)
-  const annexes = (lod.annexures || []).filter(a => !a.isImpugnedOrder);
+  const annexes = isAppeal(project.courtType)
+    ? (lod.annexures || [])
+    : (lod.annexures || []).filter(a => !a.isImpugnedOrder);
   let sentence = keepStructure
     ? transposeEventHtmlKeepingStructure(lod.date || "", lod.event || "")
     : transposeEventHtml(lod.date || "", lod.event || "");
   if (!sentence && annexes.length === 0) return null;
-  const pageRangeText = isScWpFamily(project.courtType) ? "(pp.___ to ___)" : undefined;
+  const pageRangeText = (isScWpFamily(project.courtType) || isAppeal(project.courtType)) ? "(pp.___ to ___)" : undefined;
   for (const annex of annexes) {
     const entry = pMap.get(annex.id);
     if (!entry) continue;
@@ -321,7 +332,16 @@ function factsItem(project: DraftoProject, lod: DraftoProject["listOfDates"][num
 }
 
 function pMapOf(project: DraftoProject) {
-  return new Map(wpAnnexureOrder(project).map(e => [e.annex.id, e]));
+  const rows = annexureRowsOf(project);
+  const numMap = annexureNumbering(rows, project.courtType);
+  const map = new Map<string, { annex: Annexure; pNumber: number }>();
+  for (const r of rows) {
+    for (const annex of r.annexures || []) {
+      const pNumber = numMap.get(annex.id);
+      if (pNumber) map.set(annex.id, { annex, pNumber });
+    }
+  }
+  return map;
 }
 
 // Ids of the LoD rows that would produce a Facts paragraph right now.

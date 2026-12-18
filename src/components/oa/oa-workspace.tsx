@@ -210,6 +210,7 @@ export function OaWorkspace() {
     defaultOaSlots
   );
   const [maximizedPane, setMaximizedPane] = useState<number | null>(null);
+  const [oaTab, setOaTab] = useState<"preliminary" | "oa" | "applications">("preliminary");
   const [prelimSection, setPrelimSection] = useState<"parties" | "jurisdiction" | "limitation" | "advocate">("parties");
 
   // Sequences for "View Next" cycling (6 core sections)
@@ -276,12 +277,18 @@ export function OaWorkspace() {
     });
   };
 
-  // Find & Replace navigation: when a match targets an OA section,
-  // ensure that section is mounted in an active slot so the field is revealable.
+  // Find & Replace navigation: when a match targets an OA tab/section,
+  // switch tabs and ensure that section is mounted in an active slot so the field is revealable.
   useEffect(() => {
     const applyPending = () => {
       const p = getPendingReveal();
-      if (p && p.tab === "oa" && p.section) {
+      if (!p) return;
+      if (p.tab === "preliminary" || p.tab === "oa" || p.tab === "applications") {
+        setOaTab(p.tab);
+      }
+      if (p.tab === "preliminary" && p.subSection) {
+        setPrelimSection(p.subSection as any);
+      } else if (p.tab === "oa" && p.section) {
         const sec = p.section as OaSection;
         setPaneSlots((prev) => {
           if (prev.slice(0, paneCount).includes(sec)) return prev;
@@ -731,7 +738,7 @@ export function OaWorkspace() {
   ];
 
   return (
-    <Tabs defaultValue="preliminary" className="p-1">
+    <Tabs value={oaTab} onValueChange={(v) => setOaTab(v as any)} className="p-1">
       <TabsList className="grid w-full grid-cols-3">
         <TabsTrigger value="preliminary">Preliminary</TabsTrigger>
         <TabsTrigger value="oa">Original Application</TabsTrigger>

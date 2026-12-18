@@ -1366,10 +1366,12 @@ ipcMain.handle("save-docx", async (_event, { fileName, content, defaultPath, pro
   return null;
 });
 
-ipcMain.handle("save-pdf", async (_event, { fileName, content, defaultPath }) => {
+ipcMain.handle("save-pdf", async (_event, { fileName, content, defaultPath, projectFolder }) => {
   let filePath;
   if (defaultPath) {
-    filePath = getUniqueFilePath(defaultPath, fileName, "pdf");
+    const targetDir = projectFolder ? path.join(defaultPath, projectFolder) : defaultPath;
+    if (!fs.existsSync(targetDir)) fs.mkdirSync(targetDir, { recursive: true });
+    filePath = getUniqueFilePath(targetDir, fileName, "pdf");
   } else {
     const result = await queueSaveDialog(() => dialog.showSaveDialog(mainWindow, {
       defaultPath: fileName,

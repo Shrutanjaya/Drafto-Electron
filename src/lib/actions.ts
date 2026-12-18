@@ -1,6 +1,7 @@
 
 import { Packer } from "docx";
 import { createSlpHeader, createPartiesHeader, createWithTable, getPartyHeader, createAnnexureText, createIaAnnexureText, createFiledByTable, createIaHeader, base64ToBuffer, convertToSmartQuotes, smartTextRun, isLodRowNonEmpty, computeCoverPageSpacing } from "@/lib/docx-helpers";
+import { cleanAnnexureTitle } from "@/lib/annexure-details";
 import { getPartyGrammar, adaptPartyText } from "@/lib/party-grammar";
 import type { DraftoProject, Annexure } from "@/lib/schema";
 import { Document, AlignmentType, Paragraph, TextRun, PageBreak, Table, TableCell, TableRow, WidthType, VerticalAlign, Header, Footer, PageNumber, SectionType, ISectionOptions, BorderStyle, CheckBox, FrameAnchorType, HorizontalPositionAlign, VerticalPositionAlign, TabStopType } from "docx";
@@ -9,7 +10,7 @@ import { standardIaList } from "@/lib/ia-list";
 import { createListingProforma } from "@/lib/proforma-helpers";
 import { parseHtml, setDocxExportContext, buildDocxExportContext } from "@/lib/html-to-docx";
 import { getChecklistQueries, CHECKLIST_DECLARATION } from "@/lib/checklist-queries";
-import { PDFDocument, rgb, StandardFonts, PDFName, PDFDict, PDFArray, PDFRef, PDFString, PDFNumber, PDFRawStream, decodePDFRawStream, degrees } from 'pdf-lib';
+import { PDFDocument, rgb, StandardFonts, PDFName, PDFDict, PDFArray, PDFRef, PDFHexString, PDFNumber, PDFRawStream, decodePDFRawStream, degrees } from 'pdf-lib';
 import { embedStampFont } from "@/lib/pdf-stamp-fonts";
 import { convertDocxToPdf as ipcConvertDocxToPdf } from "@/lib/ipc/pdf";
 import { pageRotation } from "@/lib/pdf-rotation";
@@ -123,7 +124,7 @@ const getIaList = (projectData: DraftoProject) => {
     const year = new Date().getFullYear();
     const iaPrefix = projectData.caseType === 'Civil' ? `IA ____/${year}` : `Crl. MP ___/${year}`;
     
-    const allAnnexures: Annexure[] = (projectData.listOfDates || []).flatMap(lod => lod.annexures || []);
+    const allAnnexures: Annexure[] = annexureRowsOf(projectData).flatMap(lod => lod.annexures || []);
     
     // Additional Documents IA comes first for P-annexure continuity
     if (projectData.standardIas.additionalDocuments) {
@@ -882,7 +883,7 @@ export async function generateCiDocx(projectData: DraftoProject, pageRanges?: Ma
     ]);
   });
 
-  const allAnnexures: Annexure[] = (projectData.listOfDates || []).flatMap(lod => lod.annexures || []);
+  const allAnnexures: Annexure[] = annexureRowsOf(projectData).flatMap(lod => lod.annexures || []);
   const nonAdAnnexures = allAnnexures.filter(annex => !annex.isAdditionalDocument);
   const adAnnexures = allAnnexures.filter(annex => annex.isAdditionalDocument);
 
@@ -1250,6 +1251,12 @@ export async function generateOrDocx(projectData: DraftoProject, includeSignatur
   const resHeader = getPartyHeader(effectiveRespondents);
   const aorName = projectData.advocate.aorName || "[AoR Name]";
   
+  const isAppealDoc = isAppeal(projectData.courtType);
+  const docLong = isAppealDoc ? appealTitle(projectData.caseType) : "Special Leave Petition";
+  const docShort = isAppealDoc ? "Appeal" : "SLP";
+  const docLower = isAppealDoc ? "appeal" : "petition";
+  const docCap = isAppealDoc ? "Appeal" : "Petition";
+
   const doc = new Document({
     styles: getConstrainedStyles(),
     sections: [
@@ -1271,7 +1278,7 @@ export async function generateOrDocx(projectData: DraftoProject, includeSignatur
           ...createSlpHeader(projectData.caseType, ioText, getSlpLayout().headerStyle, appealHeaderArg(projectData)),
           ...createPartiesHeader(petHeader, resHeader, getPartyGrammar(projectData).baseNoun, { multiPet: getPartyGrammar(projectData).multiPet, multiRes: getPartyGrammar(projectData).multiRes }),
           new Paragraph({ alignment: AlignmentType.CENTER, children: [ smartTextRun({ text: "OFFICE REPORT ON LIMITATION", bold: true }) ] }),
-          new Paragraph({ children: [smartTextRun("1. The Special Leave Petition is within limitation.")] }),
+          new Paragraph({ children: [smartTextRun(`1. The ${docLong} is within limitation.`)] }),
           ...(() => {
             const ioDates = (projectData.impugnedOrders || [])
               .filter(o => o?.date)
@@ -1287,8 +1294,8 @@ export async function generateOrDocx(projectData: DraftoProject, includeSignatur
             const refilingDelayStr = refiling?.active ? (refilingCleaned || "__") : "__";
             const refilingStatusText = refiling?.active ? "has been filed." : "has been/not been filed.";
             return [
-              new Paragraph({ children: [smartTextRun(`2. The Petition is barred by time and there is a delay of ${filingDelayStr} days in filing SLP against the judgment dated ${ioDateText} and application for condonation of ${filingDelayStr} days' delay has been filed.`)] }),
-              new Paragraph({ children: [smartTextRun(`3. There is delay of ${refilingDelayStr} days in re-filing the petition and petition for condonation of ${refilingDelayStr} days delay in re-filing ${refilingStatusText}`)] }),
+              new Paragraph({ children: [smartTextRun(`2. The ${docCap} is barred by time and there is a delay of ${filingDelayStr} days in filing ${docShort} against the judgment dated ${ioDateText} and application for condonation of ${filingDelayStr} days' delay has been filed.`)] }),
+              new Paragraph({ children: [smartTextRun(`3. There is delay of ${refilingDelayStr} days in re-filing the ${docLower} and ${isAppealDoc ? "application" : "petition"} for condonation of ${refilingDelayStr} days delay in re-filing ${refilingStatusText}`)] }),
             ];
           })(),
           new Paragraph({ alignment: AlignmentType.RIGHT, children: [ smartTextRun({ text: "BRANCH OFFICER", bold: true }) ] }),
@@ -1409,7 +1416,7 @@ export async function generateSlodDocx(projectData: DraftoProject, annexurePageR
         
         const parts: (TextRun | string)[] = [
             smartTextRun({ text: `${annexureLabel} ${pageRangeText}`, bold: true }),
-            convertToSmartQuotes(` is a ${annex.copyType || '[copy type]'} of ${annex.title || '[description]'}`)
+            convertToSmartQuotes(` is a ${annex.copyType || '[copy type]'} of ${cleanAnnexureTitle(annex.title, annex.date, { stripCopyPrefix: true }) || '[description]'}`)
         ];
 
         if (annex.date) {
@@ -2005,7 +2012,7 @@ export async function generateSlpDocx(
     if (isAppealDoc) {
         const rawAppealFacts = (resolveFactsHtml(projectData, "A") || "").trim()
             || transposeLodToFacts(projectData, "A");
-        const appealFactsHtml = injectAnnexurePageRangesIntoFacts(rawAppealFacts, projectData, annexurePageRanges);
+        const appealFactsHtml = injectAnnexurePageRangesIntoFacts(rawAppealFacts, projectData, annexurePageRanges, "A");
         const appealFactsResult = parseHtml(appealFactsHtml, undefined, undefined, SC_WP_FACTS_LIST_GEOM);
         applyScWpFactsCascade(appealFactsResult.numbering, (projectData as any).wp?.numbering?.facts || "lower-alpha");
         allNumberingConfigs.push(...appealFactsResult.numbering);
@@ -2149,7 +2156,7 @@ export async function generateSlpDocx(
                 children: [smartTextRun({ text: `And for this act of kindness, the humble ${g.Pet} shall ever pray.`, italics: true })]
             }),
             ...(advocateDetailsTable ? [advocateDetailsTable, new Paragraph("")] : []),
-            ...createFiledByTable(projectData.advocate.filingDate, projectData.advocate.aorName || "[AoR Name]", { includeSignature, trailingParagraph: false, partyNoun: g.Pet }),
+            ...createFiledByTable(projectData.advocate.filingDate, projectData.advocate.aorName || "[AoR Name]", { includeSignature, trailingParagraph: false, partyNoun: g.Pet, filingPlace: projectData.advocate.filingPlace }),
             ...createSlpHeader(projectData.caseType, ioText, getSlpLayout().headerStyle, appealHeaderArg(projectData), true),
             ...createPartiesHeader(petHeader, resHeader, g.baseNoun, { multiPet: g.multiPet, multiRes: g.multiRes }),
             new Paragraph({
@@ -2162,7 +2169,7 @@ export async function generateSlpDocx(
                 spacing: { line: 240 },
                 alignment: AlignmentType.JUSTIFIED,
             }),
-            ...createFiledByTable(projectData.advocate.filingDate, projectData.advocate.aorName || "[AoR Name]", { includeSignature, partyNoun: g.Pet }),
+            ...createFiledByTable(projectData.advocate.filingDate, projectData.advocate.aorName || "[AoR Name]", { includeSignature, partyNoun: g.Pet, filingPlace: projectData.advocate.filingPlace }),
         ]
     }];
 
@@ -2210,7 +2217,7 @@ export async function generateRefilingDocx(projectData: DraftoProject, includeSi
                     style: "Normal",
                 }),
                 new Paragraph(""),
-                ...createFiledByTable(projectData.advocate.filingDate, projectData.advocate.aorName || "[AoR Name]", { includeSignature, partyNoun: g.Pet }),
+                ...createFiledByTable(projectData.advocate.filingDate, projectData.advocate.aorName || "[AoR Name]", { includeSignature, partyNoun: g.Pet, filingPlace: projectData.advocate.filingPlace }),
             ],
         }],
     });
@@ -2385,7 +2392,7 @@ export async function generateIaDocx(
         }
         const parts: (TextRun | string)[] = [
             smartTextRun({ text: `${annexureLabel} ${pageRangeText}`, bold: true }),
-            convertToSmartQuotes(` is a ${annex.title}`)
+            convertToSmartQuotes(` is a ${cleanAnnexureTitle(annex.title, annex.date) || '[Annexure Title]'}`)
         ];
         if (annex.date) parts.push(convertToSmartQuotes(` dated ${annex.date}`));
         
@@ -3021,7 +3028,7 @@ export async function generateIaDocx(
                     alignment: AlignmentType.RIGHT,
                     children: [smartTextRun({ text: `And for this act of kindness, the humble ${g.Pet} shall ever pray.`, italics: true })]
                 }),
-                ...createFiledByTable(advocate.filingDate, advocate.aorName || "[AoR Name]", { includeSignature, partyNoun: g.Pet }),
+                ...createFiledByTable(advocate.filingDate, advocate.aorName || "[AoR Name]", { includeSignature, partyNoun: g.Pet, filingPlace: advocate.filingPlace }),
             ]
         }]
     });
@@ -3103,7 +3110,7 @@ export async function generateFilingMemoDocx(projectData: DraftoProject, include
                     ]
                 }),
                 new Paragraph(""),
-                ...createFiledByTable(projectData.advocate.filingDate, projectData.advocate.aorName || "[AoR Name]", { includeSignature, partyNoun: g.Pet }),
+                ...createFiledByTable(projectData.advocate.filingDate, projectData.advocate.aorName || "[AoR Name]", { includeSignature, partyNoun: g.Pet, filingPlace: projectData.advocate.filingPlace }),
             ],
         }]
     });
@@ -3357,7 +3364,7 @@ export async function generateAffidavitsDocx(projectData: DraftoProject) {
             numbering: { reference: "affidavit-numbering", level: 0 }
         }),
         new Paragraph({
-            text: `${annexureRangeText(lastNonAdPNumber, affidavitWantsBlankAnnexureRange(), annexurePrefix(projectData.courtType))} to the petition and all annexures to the accompanying applications/IAs are true/translated copies of their respective originals.`,
+            text: `${annexureRangeText(lastNonAdPNumber, affidavitWantsBlankAnnexureRange(), annexurePrefix(projectData.courtType))} to the ${isAppeal(projectData.courtType) ? 'appeal' : 'petition'} and all annexures to the accompanying applications/IAs are true/translated copies of their respective originals.`,
             numbering: { reference: "affidavit-numbering", level: 0 }
         }),
         new Paragraph({ children: [new TextRun({ text: "DEPONENT", bold: true })], alignment: AlignmentType.RIGHT }),
@@ -3647,7 +3654,7 @@ export async function generateAdvocateChecklistDocx(projectData: DraftoProject, 
                 ...createFiledByTable(
                     projectData.advocate.filingDate,
                     projectData.advocate.aorName || "[AoR Name]",
-                    { fontSizePt: cf.sizePt, lineSpacing: cf.lineSpacing, paraSpacingPt: cf.paraSpacingPt, includeSignature, isScWp }
+                    { fontSizePt: cf.sizePt, lineSpacing: cf.lineSpacing, paraSpacingPt: cf.paraSpacingPt, includeSignature, isScWp, partyNoun: getPartyGrammar(projectData).Pet, filingPlace: projectData.advocate.filingPlace }
                 ),
             ],
         }],
@@ -4219,7 +4226,7 @@ export async function generatePdf(formData: FormData, signal?: AbortSignal, onPr
                 }
 
                 const d = PDFDict.withContext(ctx);
-                d.set(PDFName.of('Title'), PDFString.of(title));
+                d.set(PDFName.of('Title'), PDFHexString.fromText(title));
                 const dest = PDFArray.withContext(ctx);
                 dest.push(pageRef); dest.push(PDFName.of('XYZ'));
                 dest.push(PDFNumber.of(0)); dest.push(PDFNumber.of(pageHeight)); dest.push(PDFNumber.of(0));
@@ -4719,7 +4726,7 @@ export async function generatePdf(formData: FormData, signal?: AbortSignal, onPr
             ];
             if (projectData.impugnedOrders && projectData.impugnedOrders.length > 0) {
                 [...projectData.impugnedOrders].sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime()).forEach(order => {
-                    const cn = order.court === 'Other' ? order.customCourt : order.court;
+                    const cn = getOfficialCourtName(order.court, order.customCourt);
                     const od = order.date ? format(new Date(order.date), 'dd.MM.yyyy') : '[date]';
                     _pl.push(`Impugned ${order.type || '[Order Type]'}: True copy of the Impugned ${order.type || '[Order Type]'} dated ${od} passed by the ${cn || '[Court]'} in ${order.caseNumber || '[Case No.]'}`);
                 });
@@ -4735,7 +4742,7 @@ export async function generatePdf(formData: FormData, signal?: AbortSignal, onPr
                     convertToSmartQuotes(`: ${appendixBodyText(item)}`),
                 ]);
             });
-            const _allAnnexures: Annexure[] = (projectData.listOfDates || []).flatMap(lod => lod.annexures || []);
+            const _allAnnexures: Annexure[] = annexureRowsOf(projectData).flatMap(lod => lod.annexures || []);
             const _nonAd = _allAnnexures.filter(a => !a.isAdditionalDocument);
             const _ad    = _allAnnexures.filter(a => a.isAdditionalDocument);
             const _annexMap = new Map<string, number>();

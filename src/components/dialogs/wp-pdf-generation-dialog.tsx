@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import type { DraftoProject } from "@/lib/schema";
 import { wpPreflight } from "@/lib/wp/wp-preflight";
 import { wpFrontMatterOrder, wpActiveCms, wpCmTitle } from "@/lib/wp/wp-actions";
-import { wpAnnexureOrder, annexLabel } from "@/lib/wp/wp-annexures";
+import { wpAnnexureOrder, annexLabel, cmAnnexLabel, cmAnnexIndexText } from "@/lib/wp/wp-annexures";
 import { hasUsableFile, fileNameOf, refreshFileAvailability } from "@/lib/file-availability";
 import { annexureDetails } from "@/lib/annexure-details";
 import { useEntitlement, useExportPermission } from "@/providers/entitlement-provider";
@@ -101,6 +101,7 @@ export function WpPdfGenerationDialog({
     const paths: (string | undefined)[] = [];
     const collect = (entry: any) => {
       if (entry?.filePath) paths.push(entry.filePath);
+      if (entry?.typedOrTranslatedFilePath) paths.push(entry.typedOrTranslatedFilePath);
     };
     for (const row of [...(values.listOfDates || []), ...(values.wp?.factsRows || [])]) {
       for (const a of row.annexures || []) {
@@ -262,7 +263,7 @@ export function WpPdfGenerationDialog({
       id: k,
       sNo: sNoCounter++,
       particulars: FRONT_LABELS[k],
-      notes: getItemNotes("Auto-generated from case details.", k === "memo" ? "parties" : k),
+      notes: getItemNotes("Auto-generated from case details.", k === "memo" ? "parties" : k === "notice" ? ["notice", "filing"] : k),
       status: "auto_ready",
     });
   });
@@ -286,10 +287,10 @@ export function WpPdfGenerationDialog({
     id: "petition",
     label: "Writ Petition Affidavit",
     sNo: sNoCounter++,
-    particulars: "Affidavit for the Writ Petition",
+    particulars: "Writ Petition & Affidavit",
     notes: getItemNotes(
       "Petition auto-generated. Signed/notarized affidavit required.",
-      "affidavit"
+      ["petition", "affidavit"]
     ),
     status: hasPetitionAff ? "user_uploaded" : "mandatory_missing",
     fileName: petitionAffFileName,
@@ -488,6 +489,35 @@ export function WpPdfGenerationDialog({
       onUpload: affPath ? () => handlePick(affPath) : undefined,
       onRemove: hasAff && affPath ? () => handleClear(affPath) : undefined,
     });
+
+    if (cm.key.startsWith("custom:") && cm.annexures.length > 0) {
+      const customId = cm.key.slice("custom:".length);
+      const customCmIdx = (project.wp?.customCms || []).findIndex((c: any) => c.id === customId);
+      const customCmObj = customCmIdx >= 0 ? (project.wp?.customCms || [])[customCmIdx] : null;
+      cm.annexures.forEach(({ annex, aNumber, groundId }) => {
+        const gIdx = (customCmObj?.grounds || []).findIndex((g: any) => g.id === groundId);
+        const aIdx = gIdx >= 0
+          ? ((customCmObj?.grounds?.[gIdx]?.annexures || []) as any[]).findIndex((a: any) => a.id === annex.id)
+          : -1;
+        const aPath = (customCmIdx >= 0 && gIdx >= 0 && aIdx >= 0)
+          ? `wp.customCms.${customCmIdx}.grounds.${gIdx}.annexures.${aIdx}`
+          : "";
+        const hasAnnex = hasUsableFile(annex);
+        const annexFileName = annex?.file?.name || fileNameOf(annex?.filePath);
+        const annexDesc = `${cmAnnexLabel(aNumber)}: ${cmAnnexIndexText(annex).replace(/\.\s*$/, "")}`;
+        tailItems.push({
+          id: `cmannex:${annex.id}`,
+          label: annexDesc,
+          sNo: sNoCounter++,
+          particulars: annexDesc,
+          notes: getItemNotes("Annexure attached to this CM Application.", `cmannex:${annex.id}`),
+          status: hasAnnex ? "user_uploaded" : "mandatory_missing",
+          fileName: annexFileName,
+          onUpload: aPath ? () => handlePick(aPath) : undefined,
+          onRemove: hasAnnex && aPath ? () => handleClear(aPath) : undefined,
+        });
+      });
+    }
   });
 
   // Vakalatnama

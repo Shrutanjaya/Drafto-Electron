@@ -9,15 +9,16 @@ import { escapeRegExp } from "./find-replace";
 export interface RevealTarget {
   tab: string;
   section?: string;
+  subSection?: string;
   path: string;
   occurrence: number;
   isHtml: boolean;
   query: string;
   caseSensitive: boolean;
   // For matches that live inside the per-row Annexure popover (which is not
-  // mounted until opened): the List-of-Dates row index whose Annexure dialog must
-  // be opened so the field can be revealed. Undefined for all other matches, which
-  // also signals open annexure dialogs to close when navigating away.
+  // mounted until opened): the List-of-Dates or Facts row index whose Annexure
+  // dialog must be opened so the field can be revealed. Undefined for all other
+  // matches, which also signals open annexure dialogs to close when navigating away.
   annexureLodIndex?: number;
 }
 
@@ -28,10 +29,11 @@ export const setPendingReveal = (t: RevealTarget | null) => { pending = t; };
 export const getPendingReveal = (): RevealTarget | null => pending;
 
 // Annexure title/customText fields are edited only inside the Annexure popover,
-// one per List-of-Dates row. Extract that row index from a field path like
-// "listOfDates.3.annexures.0.title" so the right popover can be opened on reveal.
+// one per List-of-Dates or Facts row. Extract that row index from a field path like
+// "listOfDates.3.annexures.0.title" or "wp.factsRows.2.annexures.0.title" so the
+// right popover can be opened on reveal.
 export function getAnnexureLodIndex(path: string): number | undefined {
-  const m = path.match(/^listOfDates\.(\d+)\.annexures\./);
+  const m = path.match(/^(?:listOfDates|(?:wp|oa)\.factsRows)\.(\d+)\.annexures\./);
   return m ? Number(m[1]) : undefined;
 }
 

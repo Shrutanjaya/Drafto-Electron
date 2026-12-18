@@ -44,7 +44,7 @@ export function BriefingNotePrompt() {
       setShortBookmarksPdf(detail.shortBookmarksPdf || null);
       setShortBookmarksFileName(detail.shortBookmarksFileName || "Paperbook (Short Bookmarks).pdf");
 
-      const projectId = form.getValues().id;
+      const projectId = form.getValues().projectId;
       cachePaperbookPages(projectId, pages);
 
       // Compute cumulative hours saved

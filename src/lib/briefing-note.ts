@@ -20,11 +20,12 @@ import { getPartyHeader, smartTextRun, convertToSmartQuotes, isLodRowNonEmpty } 
 import { parseHtml } from "@/lib/html-to-docx";
 import type { DraftoProject, Annexure } from "@/lib/schema";
 import { parseLegalDate } from "@/lib/annexure-chronology";
-import { annexurePrefix, isAppeal } from "@/lib/court-family";
-import { annexureRowsOf } from "@/lib/wp/facts-mode";
+import { annexurePrefix, isSlpFamily } from "@/lib/court-family";
+import { annexureModeOf, annexureRowsOf, factsRowsOf } from "@/lib/wp/facts-mode";
 import { cleanProjectName } from "@/lib/project-name";
 import { annexureDetails } from "@/lib/annexure-details";
-import { wpAnnexureOrder } from "@/lib/wp/wp-annexures";
+import { annexureNumbering } from "@/lib/annexure-numbering";
+import { getOfficialCourtName } from "@/lib/court-names";
 
 // Arial 11, single line spacing, 3pt before/after each paragraph.
 const BRIEFING_SPACING = { before: 60, after: 60, line: 240 };
@@ -139,7 +140,7 @@ function toDisplayDate(val: any): string {
 
 interface TimelineEntry {
   date: string;
-  particulars: Paragraph[];
+  particulars: (Paragraph | Table)[];
   pageText: string;
   sortTimestamp: number;
   originalIndex: number;
@@ -158,25 +159,15 @@ function buildBriefingTimeline(
   const entries: TimelineEntry[] = [];
   let itemIdx = 0;
 
-  // 1. Build Annexure Numbering Map
+  // 1. Build Annexure Numbering Map using the single source of truth
   const activeLodRows = annexureRowsOf(project);
-  const allAnnexures: Annexure[] = activeLodRows.flatMap((l) => l.annexures || []);
+  const mode = annexureModeOf(project);
   const prefix = annexurePrefix(project.courtType);
-  const annexureNumberingMap = new Map<string, number>();
-
-  if (project.courtType === "WritPetitionDHC" || project.courtType === "OriginalApplicationCAT") {
-    const ordered = wpAnnexureOrder(project);
-    ordered.forEach((e) => annexureNumberingMap.set(e.annex.id, e.pNumber));
-  } else {
-    // Supreme Court: non-AD first, then AD
-    let pCount = 1;
-    allAnnexures.filter((a) => !a.isAdditionalDocument).forEach((a) => annexureNumberingMap.set(a.id, pCount++));
-    allAnnexures.filter((a) => a.isAdditionalDocument).forEach((a) => annexureNumberingMap.set(a.id, pCount++));
-  }
+  const annexureNumberingMap = annexureNumbering(activeLodRows, project.courtType);
 
   const formatAnnexParagraph = (annex: Annexure): Paragraph => {
     const pNum = annexureNumberingMap.get(annex.id);
-    const label = pNum ? `Annexure ${prefix}-${pNum}` : "Annexure";
+    const label = pNum ? `Annexure ${prefix}-${pNum}${annex.isColly ? " (Colly)" : ""}` : "Annexure";
     const details = annexureDetails(annex);
     return new Paragraph({
       spacing: BRIEFING_SPACING,
@@ -187,13 +178,22 @@ function buildBriefingTimeline(
     });
   };
 
-  // 2. Process List of Dates rows
+  // 2. Process List of Dates rows (incorporating Facts-mode annexures if active)
   const validLods = (project.listOfDates || []).filter(isLodRowNonEmpty);
+  const factsRows = factsRowsOf(project);
+  const factsById = new Map(factsRows.map((r) => [r.id, r]));
+  const consumedFactIds = new Set<string>();
 
   for (const lod of validLods) {
     const rowDate = toDisplayDate(lod.date);
     const rowEvent = (lod.event || "").trim();
-    const annexes = lod.annexures || [];
+    let annexes: Annexure[];
+    if (mode === "facts") {
+      consumedFactIds.add(lod.id);
+      annexes = factsById.get(lod.id)?.annexures || [];
+    } else {
+      annexes = lod.annexures || [];
+    }
     const rowTs = parseLegalDate(rowDate) ?? -999999999999;
 
     const parsedEvent = parseHtml(rowEvent, BRIEFING_SPACING);
@@ -235,10 +235,12 @@ function buildBriefingTimeline(
           originalIndex: itemIdx++,
         });
       } else {
-        // Single row with both particulars and the annexure page
+        // Single row with both particulars AND bold Annexure description
         entries.push({
           date: rowDate || annexDate,
-          particulars: eventParagraphs,
+          particulars: rowEvent
+            ? [...eventParagraphs, formatAnnexParagraph(annex)]
+            : [formatAnnexParagraph(annex)],
           pageText,
           sortTimestamp: rowTs !== -999999999999 ? rowTs : (annexTs ?? -999999999999),
           originalIndex: itemIdx++,
@@ -272,12 +274,32 @@ function buildBriefingTimeline(
     }
   }
 
-  // 3. Process Impugned Orders (if applicable and not already an annexure)
-  if (project.impugnedOrders && project.impugnedOrders.length > 0) {
+  // Emit any annexures attached solely to Facts-mode rows that were not matched by LoD row id
+  if (mode === "facts") {
+    for (const fRow of factsRows) {
+      if (consumedFactIds.has(fRow.id)) continue;
+      for (const annex of fRow.annexures || []) {
+        const annexDate = toDisplayDate(annex.date);
+        const annexTs = parseLegalDate(annexDate) ?? 999999999800;
+        const pageText = formatPageValue(pageByAnnexId[annex.id]);
+        entries.push({
+          date: annexDate,
+          particulars: [formatAnnexParagraph(annex)],
+          pageText,
+          sortTimestamp: annexTs,
+          originalIndex: itemIdx++,
+        });
+      }
+    }
+  }
+
+  // 3. Process Impugned Orders (SLP and Statutory Appeal only; skip empty/default placeholders)
+  if (isSlpFamily(project.courtType) && project.impugnedOrders && project.impugnedOrders.length > 0) {
     for (const order of project.impugnedOrders) {
+      const hasOrderContent = Boolean(order.court?.trim() || order.customCourt?.trim() || order.caseNumber?.trim());
+      if (!hasOrderContent) continue;
       const rawDate = toDisplayDate(order.date);
-      if (!rawDate && !order.court && !order.caseNumber) continue;
-      const courtName = order.court === "Other" ? order.customCourt : order.court;
+      const courtName = getOfficialCourtName(order.court, order.customCourt);
       const orderType = order.type || "Order";
       const desc = `True copy of the Impugned ${orderType}${rawDate ? ` dated ${rawDate}` : ""} passed by the ${courtName || "[Court]"}${order.caseNumber ? ` in ${order.caseNumber}` : ""}.`;
 
@@ -312,7 +334,7 @@ function buildBriefingTimeline(
   else if (project.courtType === "WritPetitionPIL") caseDocName = "Writ Petition (PIL)";
   else if (project.courtType === "OriginalApplicationCAT") caseDocName = "Original Application";
 
-  const filingDate = toDisplayDate(project.filingDate) || format(new Date(), "dd.MM.yyyy");
+  const filingDate = toDisplayDate(project.advocate?.filingDate) || format(new Date(), "dd.MM.yyyy");
   const petitionPage = pageByAnnexId["petition"] ?? pageByAnnexId["slp"] ?? pageByAnnexId["oa"] ?? "";
 
   entries.push({

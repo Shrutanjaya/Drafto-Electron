@@ -23,18 +23,19 @@ function toRoman(n: number): string {
 // follow a fixed, collision-free cascade (used for the Facts <ol> in the docx).
 export type DocxNumFormat = "decimal" | "lowerLetter" | "lowerRoman" | "upperLetter" | "upperRoman";
 
-export function cascadeFor(style: EnumStyle): DocxNumFormat[] {
+export function cascadeFor(style: EnumStyle | undefined): DocxNumFormat[] {
   switch (style) {
     case "lower-alpha": return ["lowerLetter", "lowerRoman", "decimal", "upperLetter", "upperRoman"];
     case "lower-roman": return ["lowerRoman", "lowerLetter", "decimal", "upperLetter", "upperRoman"];
     case "upper-alpha": return ["upperLetter", "lowerLetter", "lowerRoman", "decimal", "upperRoman"];
     case "upper-roman": return ["upperRoman", "upperLetter", "lowerLetter", "lowerRoman", "decimal"];
     case "decimal":     return ["decimal", "lowerLetter", "lowerRoman", "upperLetter", "upperRoman"];
+    default:            return ["lowerRoman", "lowerLetter", "decimal", "upperLetter", "upperRoman"];
   }
 }
 
 // `index0` is zero-based.
-export function enumLabel(index0: number, style: EnumStyle): string {
+export function enumLabel(index0: number, style: EnumStyle | undefined): string {
   switch (style) {
     case "decimal":
       return String(index0 + 1);
@@ -49,5 +50,7 @@ export function enumLabel(index0: number, style: EnumStyle): string {
       const s = letter.repeat(cycle);
       return style === "upper-alpha" ? s.toUpperCase() : s;
     }
+    default:
+      return toRoman(index0 + 1);
   }
 }

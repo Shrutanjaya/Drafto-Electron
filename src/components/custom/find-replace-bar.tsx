@@ -10,8 +10,7 @@ import {
   buildMatchList,
   replaceAllInForm,
   replaceNth,
-  GROUP_TO_TAB,
-  GROUP_TO_SLP_SECTION,
+  resolveRevealRoute,
   type SearchGroup,
   type NavMatch,
 } from "@/lib/find-replace";
@@ -106,9 +105,11 @@ export function FindReplaceBar() {
   const revealAt = (list: NavMatch[], index: number) => {
     const m = list[index];
     if (!m) return;
+    const route = resolveRevealRoute(form.getValues("courtType"), m);
     setPendingReveal({
-      tab: GROUP_TO_TAB[m.group],
-      section: GROUP_TO_SLP_SECTION[m.group],
+      tab: route.tab,
+      section: route.section,
+      subSection: route.subSection,
       path: m.path,
       occurrence: m.occurrence,
       isHtml: m.isHtml,
@@ -146,6 +147,7 @@ export function FindReplaceBar() {
     const v = form.getValues(m.path as any);
     if (typeof v !== 'string') return;
     form.setValue(m.path as any, replaceNth(v, m.isHtml, query, replacement, { caseSensitive }, m.occurrence), { shouldDirty: true });
+    window.dispatchEvent(new CustomEvent("drafto-table-reload"));
     // The list shrank by one; keep the same index so we land on the following match.
     const list = refreshMatches(false);
     if (list.length === 0) { setCurrent(-1); return; }
@@ -161,6 +163,9 @@ export function FindReplaceBar() {
       form.getValues(), query, replacement, { caseSensitive }, groupsFilter,
       (path, val) => form.setValue(path as any, val, { shouldDirty: true }),
     );
+    if (n > 0) {
+      window.dispatchEvent(new CustomEvent("drafto-table-reload"));
+    }
     toast({
       title: n > 0 ? `Replaced ${n} occurrence${n === 1 ? '' : 's'}` : "No matches",
       description: n > 0 ? `“${query}” → “${replacement}”` : `“${query}” not found in scope.`,

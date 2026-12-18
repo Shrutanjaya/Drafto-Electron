@@ -19,6 +19,7 @@ import { cascadeFor, enumLabel, type EnumStyle } from "@/lib/wp/wp-numbering";
 import { wpAnnexureOrder } from "@/lib/wp/wp-annexures";
 import { resolveFactsHtml } from "@/lib/wp/facts-mode";
 import { factsAnnexureSentenceHtml, withAnnexureCustomText, inlineHtml } from "@/lib/wp/wp-facts";
+import { cleanAnnexureTitle } from "@/lib/annexure-details";
 import { vakalatnamaOpening, vakalatnamaAuthorities, vakalatnamaPartyLabel, VAKALATNAMA_FEES_LINE, vakalatnamaIndexTitle } from "@/lib/vakalatnama";
 import { oaBench } from "@/lib/oa/oa-benches";
 import { getSettings } from "@/components/dialogs/settings-dialog";
@@ -317,7 +318,7 @@ function reliefStrings(project: DraftoProject): string[] {
   return [...items, `<p>${RESIDUARY}</p>`];
 }
 function oaPrayersInline(project: DraftoProject): string {
-  const style = project.oa.numbering.prayer as EnumStyle;
+  const style = (project.oa.numbering?.prayer || "lower-roman") as EnumStyle;
   return reliefStrings(project).map((r, i) => `[${enumLabel(i, style)}] ${inlineHtml(r)}`).join(" ");
 }
 
@@ -327,19 +328,20 @@ function oaPrayersInline(project: DraftoProject): string {
 // shared Deponent record when a field hasn't been filled in for them.
 function deponentFor(project: DraftoProject, applicantIdx?: number) {
   const d = project.deponent || ({} as any);
-  // Single-applicant OAs pass applicantIdx = undefined/null; fall back to
-  // Applicant No. 1 (petitioners[0]) so the particulars entered in the Parties
-  // card always populate the Last Page verification and MA Affidavits.
+  // Single-applicant OAs pass applicantIdx = undefined/null, or primary co-applicant passes 0;
+  // fall back to Applicant No. 1 or shared Deponent record.
+  // Secondary co-applicants (applicantIdx > 0) MUST only use their own particulars so Applicant No. 1's
+  // father's name / age / address never leak onto another applicant's Authority Letter or Last Page.
+  const isPrimary = applicantIdx == null || applicantIdx === 0;
   const a: any = project.petitioners?.[applicantIdx ?? 0] || null;
-  // Own value first, then the shared Deponent record, then a blank to fill in.
   const pick = (own: string | undefined, shared: string | undefined, blank: string) =>
-    own?.trim() || shared?.trim() || blank;
+    own?.trim() || (isPrimary ? shared?.trim() : "") || blank;
   const name = applicantIdx != null
     ? (a?.name?.trim() || `[Applicant No. ${applicantIdx + 1}]`)
     : (d.name?.trim() || a?.name?.trim() || "[Deponent]");
   return {
     name,
-    rel: (a?.relationship?.trim() || d.relationship || "son of"),
+    rel: (a?.relationship?.trim() || (isPrimary ? d.relationship : "") || "son of"),
     father: pick(a?.fatherName, d.fatherName, "____"),
     age: pick(a?.age, d.age, "__"),
     address: pick(a?.address, d.address, "____"),
@@ -411,13 +413,13 @@ function buildOaBody(project: DraftoProject, numbering: any[], mainRef: string):
   // intact — splitting them apart renumbered every block as a fact of its own,
   // which is why they used to be flattened to a single line. The <ol> numbering
   // parseHtml invents is then rewritten to the CAT Facts style and indents.
-  const factsParsed = parseHtml(resolveFactsHtml(project) || "", { before: 60 }, undefined, OA_LIST_GEOM);
-  applyOaListCascade(factsParsed.numbering, num.facts as OaStyle, 4);
+  const factsParsed = parseHtml(resolveFactsHtml(project, "A") || "", { before: 60 }, undefined, OA_LIST_GEOM);
+  applyOaListCascade(factsParsed.numbering, (num?.facts || "decimal-sub") as OaStyle, 4);
   numbering.push(...factsParsed.numbering);
 
-  const groundsParagraphs = groundsBlocks(project, num.grounds as OaStyle, numbering);
-  const prayerRef = newRef(); numbering.push(listDef(prayerRef, num.prayer as OaStyle));
-  const interimRef = newRef(); numbering.push(listDef(interimRef, num.interim as OaStyle));
+  const groundsParagraphs = groundsBlocks(project, (num?.grounds || "decimal-sub") as OaStyle, numbering);
+  const prayerRef = newRef(); numbering.push(listDef(prayerRef, (num?.prayer || "lower-roman") as OaStyle));
+  const interimRef = newRef(); numbering.push(listDef(interimRef, (num?.interim || "lower-roman") as OaStyle));
   const interimStrings = [...(project.oa.interimReliefs || []).map((r) => r.particulars).filter(htmlHasText), `<p>${RESIDUARY}</p>`];
 
   // Para 2 — one flowing paragraph (each ticked declaration is a sentence).
@@ -593,7 +595,7 @@ function buildMaChildren(project: DraftoProject, ma: OaMa, numbering: any[], opt
   const isPt = ma.kind === "pt";
   const shortLabel = isPt ? "Petition for Transfer" : "MA";
   const provision = maProvision(project, ma);
-  const prayerRef = newRef(); numbering.push(listDef(prayerRef, ma.numbering as OaStyle));
+  const prayerRef = newRef(); numbering.push(listDef(prayerRef, (ma.numbering || "lower-roman") as OaStyle));
 
   const prayers = [maFirstPrayer(project, ma), RESIDUARY];
 
@@ -618,7 +620,7 @@ function buildMaChildren(project: DraftoProject, ma: OaMa, numbering: any[], opt
 
     const annexSentences = rowAnnexes.map((annex: any) => {
       const label = annexLabelById.get(annex.id) || "Annexure-A";
-      const desc = esc((annex.title || "[description]").trim().replace(/\.+$/, ""));
+      const desc = esc(cleanAnnexureTitle(annex.title, annex.date, { stripCopyPrefix: true }) || "[description]");
       const dated = annex.date?.trim() ? ` dated ${esc(annex.date.trim())}` : "";
       const pgRange = opts?.annexPageRanges?.[annex.id];
       const pgPart = pgRange ? (pgRange.includes("-") ? ` (pp.${esc(pgRange)})` : ` (p.${esc(pgRange)})`) : "";
@@ -634,13 +636,17 @@ function buildMaChildren(project: DraftoProject, ma: OaMa, numbering: any[], opt
     }
   }
 
+  const maSubstance = maPraySubstance(project, ma).replace(/\.+$/, "");
+  const oaPrayersText = oaPrayersInline(project).replace(/\s+$/, "");
+  const oaPrayersEnd = /[.!?]$/.test(oaPrayersText) ? oaPrayersText : `${oaPrayersText}.`;
+
   return [
     ...createOaHeader(maHeaderPrefix(ma.kind)),
     ...createOaPartiesHeader(project),
-    docTitle(`${isPt ? "PETITION FOR TRANSFER" : "MISCELLANEOUS APPLICATION"} UNDER ${provision.toUpperCase()} PRAYING THAT THIS HON’BLE TRIBUNAL MAY BE PLEASED TO ${maPraySubstance(project, ma).toUpperCase()}.`),
+    docTitle(`${isPt ? "PETITION FOR TRANSFER" : "MISCELLANEOUS APPLICATION"} UNDER ${provision.toUpperCase()} PRAYING THAT THIS HON’BLE TRIBUNAL MAY BE PLEASED TO ${maSubstance.toUpperCase()}.`),
     new Paragraph({ spacing: { before: 120 }, children: [smartTextRun({ text: `The ${p.Appl} most respectfully ${p.submits} that:`, bold: true })] }),
-    ...maPara(`The accompanying OA has been filed praying that this Hon’ble Tribunal may be pleased to ${oaPrayersInline(project)} The contents of the OA are not being repeated herein for the sake of brevity and may kindly be read as part and parcel of this ${shortLabel}.`),
-    ...maPara(`By this ${shortLabel}, the ${p.Appl} ${p.prays} that this Hon’ble Tribunal may be pleased to ${esc(maPraySubstance(project, ma))}.`),
+    ...maPara(`The accompanying OA has been filed praying that this Hon’ble Tribunal may be pleased to ${oaPrayersEnd} The contents of the OA are not being repeated herein for the sake of brevity and may kindly be read as part and parcel of this ${shortLabel}.`),
+    ...maPara(`By this ${shortLabel}, the ${p.Appl} ${p.prays} that this Hon’ble Tribunal may be pleased to ${esc(maSubstance)}.`),
     ...(ma.kind === "joinder" ? maPara("The Applicants submit that they have a common interest in the matter having regard to the cause of action and nature of relief prayed for.") : []),
     ...customBodyChildren,
     ...maPara(`This ${shortLabel} is filed in good faith and in the interests of justice.`),
@@ -787,10 +793,10 @@ function buildAuthorityLetter(project: DraftoProject, applicantIdx: number): Chi
   const authIdx = 0;
   const me = project.petitioners?.[applicantIdx];
   const auth = project.petitioners?.[authIdx];
-  const d = project.deponent || ({} as any);
+  const dep = deponentFor(project, applicantIdx);
   return [
     ...createOaHeader(), ...createOaPartiesHeader(project), centered("AUTHORITY LETTER", { bold: true }),
-    new Paragraph({ children: [smartTextRun(`I, ${me?.name?.trim() || `[Applicant No. ${applicantIdx + 1}]`}, ${d.relationship || "son of"} ${d.fatherName || "____"}, aged ${d.age || "__"} years, resident of ${me?.address || d.address || "____"}, Applicant No. ${applicantIdx + 1} in the present OA, hereby authorize ${auth?.name?.trim() || `[Applicant No. ${authIdx + 1}]`}, Applicant No. ${authIdx + 1} in this OA, to sign and execute all pleadings, applications and affidavits on my behalf in connection with this OA.`)] }),
+    new Paragraph({ children: [smartTextRun(`I, ${dep.name}, ${dep.rel} ${dep.father}, aged ${dep.age} years, resident of ${dep.address}, Applicant No. ${applicantIdx + 1} in the present OA, hereby authorize ${auth?.name?.trim() || `[Applicant No. ${authIdx + 1}]`}, Applicant No. ${authIdx + 1} in this OA, to sign and execute all pleadings, applications and affidavits on my behalf in connection with this OA.`)] }),
     new Paragraph({ spacing: { before: 360 }, children: [] }),
     new Table({ width: { size: 100, type: WidthType.PERCENTAGE }, columnWidths: [5000, 5000], borders: NO_BORDERS, rows: [new TableRow({ children: [
       new TableCell({ children: [new Paragraph({ children: [smartTextRun("Date: ____________")] }), new Paragraph({ children: [smartTextRun("Place: ____________")] })], borders: NO_BORDERS, verticalAlign: VerticalAlign.TOP }),
@@ -805,28 +811,18 @@ function buildOaIndex(project: DraftoProject, pageRanges?: Record<string, string
     { key: "memo", text: "Memo of Parties" },
     { key: "synopsis", text: "Synopsis and List of Dates" },
   ];
-  const pts = project.oa.mas.filter((m) => m.kind === "pt");
-  const mas = project.oa.mas.filter((m) => m.kind !== "pt");
-  pts.forEach((pt, i) => {
-    items.push({ key: `pt:${i}`, text: `Petition for Transfer under ${maProvision(project, pt)}, with Affidavit` });
-    for (const e of oaMaAnnexureOrder(pt)) {
+  for (const m of project.oa.mas || []) {
+    const key = `ma:${m.id}`;
+    const docName = m.kind === "pt" ? "Petition for Transfer" : "Miscellaneous Application";
+    items.push({ key, text: `${docName} under ${maProvision(project, m)}, with Affidavit` });
+    for (const e of oaMaAnnexureOrder(m)) {
       const dated = e.annex.date?.trim() ? ` dated ${e.annex.date.trim()}` : "";
       items.push({
-        key: `pt:${i}:annex:${e.annex.id}`,
-        text: `${e.label}: A true copy of ${e.annex.title || "[description]"}${dated}`,
+        key: `${key}:annex:${e.annex.id}`,
+        text: `${e.label}: A true copy of ${cleanAnnexureTitle(e.annex.title, e.annex.date, { stripCopyPrefix: true }) || "[description]"}${dated}`,
       });
     }
-  });
-  mas.forEach((ma, i) => {
-    items.push({ key: `ma:${i}`, text: `Miscellaneous Application under ${maProvision(project, ma)}, with Affidavit` });
-    for (const e of oaMaAnnexureOrder(ma)) {
-      const dated = e.annex.date?.trim() ? ` dated ${e.annex.date.trim()}` : "";
-      items.push({
-        key: `ma:${i}:annex:${e.annex.id}`,
-        text: `${e.label}: A true copy of ${e.annex.title || "[description]"}${dated}`,
-      });
-    }
-  });
+  }
   items.push({ key: "oa", text: "Original Application under Section 19 of the Administrative Tribunals Act, 1985" });
   // The Last Page(s) are part of the Original Application, not a separate Index
   // entry — their pages simply extend the OA's page range.
@@ -838,7 +834,7 @@ function buildOaIndex(project: DraftoProject, pageRanges?: Record<string, string
     const dated = e.annex.date ? ` dated ${e.annex.date}` : "";
     items.push({
       key: `annex:${e.annex.id}`,
-      text: withAnnexureCustomText(`${label}: ${copy} ${e.annex.title || "[description]"}${dated}`, e.annex),
+      text: withAnnexureCustomText(`${label}: ${copy} ${cleanAnnexureTitle(e.annex.title, e.annex.date, { stripCopyPrefix: true }) || "[description]"}${dated}`, e.annex),
     });
   }
   const sgIdx = oaSigning(project);
@@ -892,8 +888,7 @@ export async function generateOaAll(project: DraftoProject) {
   add(buildOaIndex(project));
   add(buildOaMemo(project));
   add(buildOaSynopsisAndLod(project, numbering));
-  for (const ma of project.oa.mas.filter((m) => m.kind === "pt")) add(buildMaChildren(project, ma, numbering));
-  for (const ma of project.oa.mas.filter((m) => m.kind !== "pt")) add(buildMaChildren(project, ma, numbering));
+  for (const ma of project.oa.mas || []) add(buildMaChildren(project, ma, numbering));
   const mainRef = newRef();
   numbering.push(decimalDef(mainRef));
   add(buildOaBody(project, numbering, mainRef)); // Paras 1–9 (Last Pages follow)
@@ -977,10 +972,7 @@ export async function generateOaApplicationsDoc(project: DraftoProject) {
   initOaExportContext(project);
   const numbering: any[] = [];
   const children: Child[] = [];
-  const ordered = [
-    ...(project.oa.mas || []).filter((m) => m.kind === "pt"),
-    ...(project.oa.mas || []).filter((m) => m.kind !== "pt"),
-  ];
+  const ordered = project.oa.mas || [];
   for (const ma of ordered) {
     if (children.length) children.push(new Paragraph({ children: [new PageBreak()] }));
     children.push(...buildMaChildren(project, ma, numbering));
@@ -997,10 +989,7 @@ export async function generateOaSigningPagesDoc(project: DraftoProject) {
   const children: Child[] = [];
   const brk = () => { if (children.length) children.push(new Paragraph({ children: [new PageBreak()] })); };
   const sg = oaSigning(project);
-  const ordered = [
-    ...(project.oa.mas || []).filter((m) => m.kind === "pt"),
-    ...(project.oa.mas || []).filter((m) => m.kind !== "pt"),
-  ];
+  const ordered = project.oa.mas || [];
 
   // Grouped by Applicant, so each person's sheets can be handed over together.
   const bundleFor = (idx: number | null) => {

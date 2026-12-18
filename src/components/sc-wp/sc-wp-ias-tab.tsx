@@ -177,6 +177,8 @@ export function ScWpIasTab() {
   });
 
   const listOfDates = useWatch({ control: form.control, name: "listOfDates" });
+  const wpFactsRows = useWatch({ control: form.control, name: "wp.factsRows" as any });
+  const wpAnnexureMode = useWatch({ control: form.control, name: "wp.annexureMode" as any });
   const otActive = useWatch({ control: form.control, name: "standardIas.exemptionOfficialTranslation.active" });
   const otReason = useWatch({ control: form.control, name: "standardIas.exemptionOfficialTranslation.reason" });
   const otUserReason = useWatch({ control: form.control, name: "standardIas.exemptionOfficialTranslation.userReason" });
@@ -215,7 +217,7 @@ export function ScWpIasTab() {
     if (newReason !== form.getValues('standardIas.exemptionOfficialTranslation.reason')) {
       form.setValue('standardIas.exemptionOfficialTranslation.reason', newReason, { shouldDirty: true });
     }
-  }, [listOfDates, form]);
+  }, [listOfDates, wpFactsRows, wpAnnexureMode, form]);
 
   const handleRemoveCustomIa = (index: number) => {
     const fieldId = customIaFields[index]?.id;
@@ -333,7 +335,7 @@ export function ScWpIasTab() {
                   <StandardBlock startNum={3} paras={commonClosing} />
                   <div className="space-y-1">
                     <p className={STD_TEXT}>
-                      <span className="font-medium mr-1">4.</span>
+                      <span className="font-medium mr-1">5.</span>
                       {IA_PRAYER_LEAD}
                     </p>
                     <ol className="list-[lower-alpha] pl-6 space-y-0.5">
@@ -388,7 +390,7 @@ export function ScWpIasTab() {
                   <StandardBlock startNum={3} paras={[`The ${petLabel} ${multiPet ? "are" : "is"} approaching this Hon'ble Court on the following amongst other grounds:`]} />
                   <IaGroundTable name={`customIas.${index}.grounds`} />
                   <StandardBlock startNum={4} paras={commonClosing} />
-                  <StandardBlock startNum={5} paras={[IA_PRAYER_LEAD]} />
+                  <StandardBlock startNum={6} paras={[IA_PRAYER_LEAD]} />
                   <AamTable name={`customIas.${index}.prayers`} />
                 </div>
               ))}

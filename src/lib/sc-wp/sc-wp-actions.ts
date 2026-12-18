@@ -22,6 +22,7 @@ import {
   annexureRangeText,
 } from "@/lib/actions";
 import { injectIaAnnexurePageRanges } from "@/lib/wp/wp-facts";
+import { cleanAnnexureTitle } from "@/lib/annexure-details";
 
 // ── Supreme Court Writ Petition Settings Helpers ──────────────────────────────
 // Read settings from drafto-settings in localStorage, falling back to general/SLP settings.
@@ -884,6 +885,8 @@ export async function generateScWpSlodDocx(
   projectData: DraftoProject,
   annexurePageRanges?: Map<string, { start: number; end: number }>
 ) {
+  setDocxExportContext(buildDocxExportContext(projectData));
+  try {
   let allNumberingConfigs: any[] = [];
   const validLods = (projectData.listOfDates || []).filter(isLodRowNonEmpty);
   const effectiveLods = validLods.length > 0 ? validLods : (projectData.listOfDates?.length ? [projectData.listOfDates[0]] : []);
@@ -930,7 +933,7 @@ export async function generateScWpSlodDocx(
         children: [
           new Paragraph({ children: [smartTextRun({ text: "SYNOPSIS", bold: true })], alignment: AlignmentType.CENTER }),
           ...synopsisResult.paragraphs,
-          new Paragraph({ pageBreakBefore: Boolean(project.splitSynopsisAndLod), children: [smartTextRun({ text: "LIST OF DATES", bold: true })], alignment: AlignmentType.CENTER }),
+          new Paragraph({ pageBreakBefore: projectData.splitSynopsisAndLod !== false, children: [smartTextRun({ text: "LIST OF DATES", bold: true })], alignment: AlignmentType.CENTER }),
           new Table({
             width: { size: 100, type: WidthType.PERCENTAGE },
             columnWidths: [2000, 8000],
@@ -951,6 +954,9 @@ export async function generateScWpSlodDocx(
 
   const b64string = await Packer.toBase64String(doc);
   return { success: true, docx: b64string, fileName: "SLoD.docx" };
+  } finally {
+    setDocxExportContext(null);
+  }
 }
 
 export async function generateScWpPetitionDocx(
@@ -1438,7 +1444,7 @@ export async function generateScWpPetitionDocx(
   const filedByTableParagraphs = createFiledByTable(
     advocate?.filingDate as any,
     advocate?.aorName || "[AoR Name]",
-    { includeSignature, isScWp: true }
+    { includeSignature, isScWp: true, partyNoun: g.Pet, filingPlace: advocate?.filingPlace }
   );
 
   const uniqueNumberingConfigs = [
@@ -1669,7 +1675,7 @@ export async function generateScWpFilingMemoDocx(projectData: DraftoProject, inc
           ],
         }),
         new Paragraph(""),
-        ...createFiledByTable(projectData.advocate?.filingDate as any, projectData.advocate?.aorName || "[AoR Name]", { includeSignature, isScWp: true }),
+        ...createFiledByTable(projectData.advocate?.filingDate as any, projectData.advocate?.aorName || "[AoR Name]", { includeSignature, isScWp: true, partyNoun: g.Pet, filingPlace: projectData.advocate?.filingPlace }),
       ],
     }],
   });
@@ -1749,7 +1755,7 @@ export async function generateScWpIaDocx(
 
     const parts: (TextRun | string)[] = [
       smartTextRun({ text: `${annexureLabel} ${pageRangeText}`, bold: true }),
-      convertToSmartQuotes(` is a ${annex.title || "[Annexure Title]"}`),
+      convertToSmartQuotes(` is a ${cleanAnnexureTitle(annex.title, annex.date) || "[Annexure Title]"}`),
     ];
     if (annex.date) parts.push(convertToSmartQuotes(` dated ${annex.date}`));
     const lastPart = parts[parts.length - 1];
@@ -1792,7 +1798,9 @@ export async function generateScWpIaDocx(
 
     const otReason = (projectData.standardIas?.exemptionOfficialTranslation?.reason || "").trim();
     const otReasonClause = otReason ? ` ${otReason}` : ` ${translatedListText}`;
-    const customText = `This application seeks exemption from filing official translation of${otReasonClause}. It is respectfully submitted that true and correct translations of the said documents have been placed on record. The ${g.Pet} ${g.undertakes} to file official translations as and when directed by this Hon'ble Court.`;
+    const rawUserReason = (projectData.standardIas?.exemptionOfficialTranslation?.userReason || "").trim();
+    const otUserReason = rawUserReason ? (/[.!?]$/.test(rawUserReason) ? ` ${rawUserReason}` : ` ${rawUserReason}.`) : "";
+    const customText = `This application seeks exemption from filing official translation of${otReasonClause}.${otUserReason} It is respectfully submitted that true and correct translations of the said documents have been placed on record. The ${g.Pet} ${g.undertakes} to file official translations as and when directed by this Hon'ble Court.`;
 
     customTextParagraphs = [
       new Paragraph({
@@ -1955,7 +1963,7 @@ export async function generateScWpIaDocx(
           alignment: AlignmentType.RIGHT,
           children: [smartTextRun({ text: `And for this act of kindness, the humble ${g.Pet} shall ever pray.`, italics: true })],
         }),
-        ...createFiledByTable(advocate?.filingDate as any, advocate?.aorName || "[AoR Name]", { includeSignature, isScWp: true }),
+        ...createFiledByTable(advocate?.filingDate as any, advocate?.aorName || "[AoR Name]", { includeSignature, isScWp: true, partyNoun: g.Pet, filingPlace: advocate?.filingPlace }),
       ],
     }],
   });

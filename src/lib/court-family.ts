@@ -41,7 +41,7 @@ export function isAppeal(courtType?: ProjectCourtType | string): boolean {
  * additional documents last and keeps the impugned order out of the series.
  */
 export function annexurePrefix(courtType?: ProjectCourtType | string): string {
-  return isAppeal(courtType) ? "A" : "P";
+  return isAppeal(courtType) || courtType === "OriginalApplicationCAT" ? "A" : "P";
 }
 
 /** The PIL writ specifically — where it differs from the Article 32 writ. */
@@ -177,10 +177,18 @@ export function convertProjectCourtType(
   }
 
   // Case 2: Between SLP and Appeal
-  // 100% identical data structures; annexure prefix automatically updates.
+  // Data structures are shared; annexure prefix updates automatically. If converting
+  // from a Facts-mode Appeal to SLP (which keeps all annexures on List of Dates),
+  // carry Facts-mode annexures back onto listOfDates.
   if (isSlpFamily(currentCourtType) && isSlpFamily(targetCourtType)) {
     if (targetCourtType === "Appeal") {
       next.appeal = next.appeal || { provision: "", provisionCustom: "" };
+    } else if (targetCourtType === "SLP" && next.wp?.annexureMode === "facts") {
+      const fRows = next.wp.factsRows || [];
+      if (fRows.some((r) => (r.annexures || []).length > 0)) {
+        next.listOfDates = mergeFactsAnnexuresIntoDates(next.listOfDates || [], fRows);
+      }
+      next.wp.annexureMode = "lod";
     }
     return next;
   }
@@ -206,6 +214,13 @@ export function convertProjectCourtType(
     }
     if (targetCourtType === "Appeal") {
       next.appeal = next.appeal || { provision: "", provisionCustom: "" };
+    } else if (targetCourtType === "SLP" && next.wp?.annexureMode === "facts") {
+      // SLP uses List of Dates as its single annexure source; carry Facts-mode annexures back onto listOfDates
+      const fRows = next.wp.factsRows || [];
+      if (fRows.some((r) => (r.annexures || []).length > 0)) {
+        next.listOfDates = mergeFactsAnnexuresIntoDates(next.listOfDates || [], fRows);
+      }
+      next.wp.annexureMode = "lod";
     }
   }
 
@@ -266,10 +281,43 @@ export function unbundleCollyAnnexures(listOfDates: LodTableItem[]): LodTableIte
 }
 
 /**
+ * Merges annexures stored on Facts rows back into List of Dates rows so
+ * converting/forking/importing into modes without Facts-table annexures (e.g. SLP)
+ * preserves every attached document.
+ */
+function mergeFactsAnnexuresIntoDates(dates: LodTableItem[], factsRows: LodTableItem[]): LodTableItem[] {
+  const out = dates.map((d) => ({ ...d, annexures: [...(d.annexures || [])] }));
+  const byId = new Map(out.map((d) => [d.id, d]));
+
+  for (const row of factsRows || []) {
+    if (!row.annexures || row.annexures.length === 0) continue;
+    const matchKey = (row as any).sourceLodId || row.id;
+    const targetRow = matchKey ? byId.get(matchKey) : undefined;
+    if (targetRow) {
+      const seen = new Set(targetRow.annexures.map((a) => a.id));
+      for (const a of row.annexures) {
+        if (!seen.has(a.id)) {
+          targetRow.annexures.push(a);
+          seen.add(a.id);
+        }
+      }
+    } else {
+      out.push({
+        id: row.id || `lod_${Math.random().toString(36).slice(2, 9)}`,
+        date: row.date || "",
+        event: row.event || "",
+        annexures: [...row.annexures],
+      });
+    }
+  }
+  return out;
+}
+
+/**
  * Forks an existing project into a brand new draft for a DIFFERENT court.
  * - Does NOT modify or overwrite the source project.
  * - Preserves the neutral factual spine: Parties, Chronological List of Dates,
- *   all attached PDFs & disk paths, and Factual Narrative.
+ *   all attached PDFs & disk paths, Facts rows/mode, and Factual Narrative.
  * - Automatically unbundles Colly annexures if moving to Supreme Court or CAT.
  * - Initializes court-specific pleadings, prayers, and applications cleanly.
  */
@@ -282,6 +330,7 @@ export function forkProjectToCourt(
 
   // Initialize a fresh blank project of the target court type
   const target = newBlankProject(targetCourtType);
+  target.projectId = `proj_${Math.random().toString(36).slice(2, 10)}`;
 
   // Deeply clone source to avoid mutating any references or File objects
   let cleanSource: DraftoProject;
@@ -308,17 +357,39 @@ export function forkProjectToCourt(
   // 2. Case Type
   target.caseType = cleanSource.caseType || "Civil";
 
-  // 3. Chronology / List of Dates
+  // 3. Chronology / List of Dates & Facts rows
+  const shouldUnbundle = (targetForum === "SC" || targetForum === "CAT") && sourceForum === "DHC";
   let dates = cleanSource.listOfDates ? [...cleanSource.listOfDates] : [];
-  // Unbundle Colly if moving from Delhi HC to SC or CAT
-  if ((targetForum === "SC" || targetForum === "CAT") && sourceForum === "DHC") {
+  if (shouldUnbundle) {
     dates = unbundleCollyAnnexures(dates);
+  }
+
+  const rawSourceFactsRows: LodTableItem[] =
+    cleanSource.courtType === "OriginalApplicationCAT"
+      ? (cleanSource.oa?.factsRows || [])
+      : (cleanSource.wp?.factsRows || []);
+  const sourceMode =
+    cleanSource.courtType === "OriginalApplicationCAT"
+      ? cleanSource.oa?.annexureMode
+      : cleanSource.wp?.annexureMode;
+  const sourceFactsRows = shouldUnbundle
+    ? unbundleCollyAnnexures(rawSourceFactsRows)
+    : rawSourceFactsRows;
+
+  const targetSupportsFactsTable =
+    targetCourtType === "Appeal" ||
+    isScWpFamily(targetCourtType) ||
+    targetCourtType === "WritPetitionDHC" ||
+    targetCourtType === "OriginalApplicationCAT";
+
+  if (targetCourtType === "SLP" && sourceMode === "facts" && sourceFactsRows.some((r) => (r.annexures || []).length > 0)) {
+    dates = mergeFactsAnnexuresIntoDates(dates, sourceFactsRows);
   }
   if (dates.length > 0) {
     target.listOfDates = dates;
   }
 
-  // 4. Factual Narrative / Synopsis
+  // 4. Factual Narrative / Synopsis / Facts Table
   const narrative =
     cleanSource.synopsis ||
     cleanSource.wp?.facts ||
@@ -327,37 +398,32 @@ export function forkProjectToCourt(
 
   if (narrative) {
     target.synopsis = narrative;
-    if (isScWpFamily(targetCourtType) || targetCourtType === "WritPetitionDHC") {
-      target.wp = target.wp || ({} as any);
-      target.wp.facts = narrative;
-    } else if (targetCourtType === "OriginalApplicationCAT") {
-      target.oa = target.oa || ({} as any);
-      target.oa.facts = narrative;
+  }
+  if (targetCourtType === "OriginalApplicationCAT") {
+    target.oa = target.oa || ({} as any);
+    if (narrative) target.oa.facts = narrative;
+    if (sourceFactsRows.length > 0) {
+      target.oa.factsRows = sourceFactsRows;
+      if (sourceMode === "facts") target.oa.annexureMode = "facts";
+    }
+  } else if (targetSupportsFactsTable) {
+    target.wp = target.wp || ({} as any);
+    if (narrative) target.wp.facts = narrative;
+    if (sourceFactsRows.length > 0) {
+      target.wp.factsRows = sourceFactsRows;
+      if (sourceMode === "facts") target.wp.annexureMode = "facts";
     }
   }
 
-  // 5. Impugned Order slot
-  // When forking from High Court to Supreme Court, prepare an empty slot ready for the HC Judgment
-  if (targetForum === "SC") {
+  // 5. Impugned Order slot — only for SLP and Statutory Appeal where challenged orders live
+  if (isSlpFamily(targetCourtType)) {
     target.impugnedOrders = [
       {
         id: `io_${Math.random().toString(36).slice(2, 9)}`,
         type: "Final Judgment and Order",
         date: new Date(),
         caseNumber: "",
-        court: sourceForum === "DHC" ? "High Court of Delhi" : "",
-        customCourt: "",
-        effect: "",
-      },
-    ];
-  } else if (targetForum === "DHC") {
-    target.impugnedOrders = [
-      {
-        id: `io_${Math.random().toString(36).slice(2, 9)}`,
-        type: "Final Order",
-        date: new Date(),
-        caseNumber: "",
-        court: sourceForum === "CAT" ? "Central Administrative Tribunal" : "",
+        court: sourceForum === "DHC" ? "High Court of Delhi" : sourceForum === "CAT" ? "Central Administrative Tribunal" : "",
         customCourt: "",
         effect: "",
       },
@@ -377,7 +443,7 @@ export interface ImportDataOptions {
 
 /**
  * Merges selected data slices from a source project into the target project.
- * Supports Append/Replace for List of Dates and automatic Colly unbundling.
+ * Supports Append/Replace for List of Dates, Facts-mode annexures, and automatic Colly unbundling.
  */
 export function importProjectData(
   target: DraftoProject,
@@ -393,20 +459,35 @@ export function importProjectData(
 
   const targetForum = getForumForCourtType(next.courtType);
   const sourceForum = getForumForCourtType(source.courtType);
+  const shouldUnbundle = (targetForum === "SC" || targetForum === "CAT") && sourceForum === "DHC";
+
+  const rawSourceFactsRows: LodTableItem[] =
+    source.courtType === "OriginalApplicationCAT"
+      ? (source.oa?.factsRows || [])
+      : (source.wp?.factsRows || []);
+  const sourceMode =
+    source.courtType === "OriginalApplicationCAT"
+      ? source.oa?.annexureMode
+      : source.wp?.annexureMode;
+  const sourceFactsRows = shouldUnbundle
+    ? unbundleCollyAnnexures(rawSourceFactsRows)
+    : rawSourceFactsRows;
 
   // 1. List of Dates & Events
-  if (options.importDates && source.listOfDates && source.listOfDates.length > 0) {
-    let sourceDates = source.listOfDates;
+  if (options.importDates && ((source.listOfDates && source.listOfDates.length > 0) || (sourceMode === "facts" && sourceFactsRows.some((r) => (r.annexures || []).length > 0)))) {
+    const sourceDates = source.listOfDates || [];
     const populated = sourceDates.filter(
       (d) => d.date?.trim() || d.event?.trim() || (d.annexures && d.annexures.length > 0)
     );
     const toImport = populated.length > 0 ? populated : sourceDates;
 
     // Unbundle Colly if moving into Supreme Court or CAT
-    const processedDates =
-      (targetForum === "SC" || targetForum === "CAT") && sourceForum === "DHC"
-        ? unbundleCollyAnnexures(toImport)
-        : toImport;
+    let processedDates = shouldUnbundle ? unbundleCollyAnnexures(toImport) : toImport;
+
+    // Carry Facts-mode annexures onto imported LoD rows when target is SLP or facts aren't imported separately
+    if (sourceMode === "facts" && (!options.importFacts || next.courtType === "SLP")) {
+      processedDates = mergeFactsAnnexuresIntoDates(processedDates, sourceFactsRows);
+    }
 
     if (options.datesMode === "append") {
       const existingNonEmpty = (next.listOfDates || []).filter(
@@ -440,7 +521,7 @@ export function importProjectData(
     }
   }
 
-  // 3. Factual Narrative / Synopsis
+  // 3. Factual Narrative / Synopsis & Facts Table
   if (options.importFacts) {
     const narrative =
       source.synopsis ||
@@ -449,13 +530,27 @@ export function importProjectData(
       "";
     if (narrative) {
       next.synopsis = narrative;
-      if (isScWpFamily(next.courtType) || next.courtType === "WritPetitionDHC") {
-        next.wp = next.wp || ({} as any);
-        next.wp.facts = narrative;
-      } else if (next.courtType === "OriginalApplicationCAT") {
-        next.oa = next.oa || ({} as any);
-        next.oa.facts = narrative;
+    }
+    if (next.courtType === "OriginalApplicationCAT") {
+      next.oa = next.oa || ({} as any);
+      if (narrative) next.oa.facts = narrative;
+      if (sourceFactsRows.length > 0) {
+        next.oa.factsRows = sourceFactsRows;
+        if (sourceMode === "facts") next.oa.annexureMode = "facts";
       }
+    } else if (
+      next.courtType === "Appeal" ||
+      isScWpFamily(next.courtType) ||
+      next.courtType === "WritPetitionDHC"
+    ) {
+      next.wp = next.wp || ({} as any);
+      if (narrative) next.wp.facts = narrative;
+      if (sourceFactsRows.length > 0) {
+        next.wp.factsRows = sourceFactsRows;
+        if (sourceMode === "facts") next.wp.annexureMode = "facts";
+      }
+    } else if (sourceMode === "facts" && sourceFactsRows.some((r) => (r.annexures || []).length > 0)) {
+      next.listOfDates = mergeFactsAnnexuresIntoDates(next.listOfDates || [], sourceFactsRows);
     }
   }
 

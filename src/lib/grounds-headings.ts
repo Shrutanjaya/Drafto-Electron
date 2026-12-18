@@ -57,16 +57,24 @@ function getBaseHeadingDefault(): GroundsHeadingStyle {
   return DEFAULT_GROUNDS_HEADING_STYLE;
 }
 
+function mergeDefinedStyle(base: GroundsHeadingStyle, override: Record<string, any> | undefined): GroundsHeadingStyle {
+  const clean: Record<string, any> = {};
+  if (override && typeof override === "object") {
+    for (const [k, v] of Object.entries(override)) {
+      if (v !== undefined) clean[k] = v;
+    }
+  }
+  return { ...base, ...clean };
+}
+
 // The style/formatting is one choice for the whole Grounds section — a sequence
 // in mixed styles would be wrong, and it keeps the editor uncluttered.
 export function getGroundsHeadingStyle(project: Partial<DraftoProject> | undefined): GroundsHeadingStyle {
-  const s = (project as any)?.groundsHeadingStyle;
-  return { ...getBaseHeadingDefault(), ...(s || {}) };
+  return mergeDefinedStyle(getBaseHeadingDefault(), (project as any)?.groundsHeadingStyle);
 }
 
 export function getFactsHeadingStyle(project: Partial<DraftoProject> | undefined): GroundsHeadingStyle {
-  const s = (project as any)?.factsHeadingStyle;
-  return { ...getBaseHeadingDefault(), ...(s || {}) };
+  return mergeDefinedStyle(getBaseHeadingDefault(), (project as any)?.factsHeadingStyle);
 }
 
 export const HEADING_STYLE_OPTIONS: { value: EnumStyle; label: string }[] = [

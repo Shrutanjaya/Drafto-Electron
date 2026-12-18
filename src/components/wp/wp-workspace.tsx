@@ -31,6 +31,7 @@ import { UseFirstPartyButton } from "@/components/custom/use-first-party-button"
 import { getWpFiledBy } from "@/lib/wp/wp-settings";
 import { countParties, getPartyGrammar, adaptPartyText } from "@/lib/party-grammar";
 import { MayurButton } from "@/components/custom/mayur-button";
+import { FIND_REVEAL_EVENT, getPendingReveal } from "@/lib/find-reveal";
 
 // ── Header for modular pane in High Court Writ Petitions ────────────────────
 function WpPaneHeader({
@@ -225,8 +226,34 @@ export function WpWorkspace() {
       return next;
     });
   };
+  const [wpTab, setWpTab] = useState<"preliminary" | "petition" | "cms">("preliminary");
   const [prelim, setPrelim] = useState<"parties" | "details" | "disclosures" | "advocate" | "deponent">("parties");
   const [cmSection, setCmSection] = useState<"stay" | "lengthySynopsis" | "exemptionCopies" | "custom">(isIoWrit ? "stay" : "lengthySynopsis");
+
+  useEffect(() => {
+    const applyPending = () => {
+      const p = getPendingReveal();
+      if (!p) return;
+      if (p.tab === "preliminary" || p.tab === "petition" || p.tab === "cms") {
+        setWpTab(p.tab);
+      }
+      if (p.tab === "preliminary" && p.subSection) {
+        setPrelim(p.subSection as any);
+      } else if (p.tab === "cms" && p.subSection) {
+        setCmSection(p.subSection as any);
+      } else if (p.tab === "petition" && p.section) {
+        const sec = p.section as EditorSection;
+        setPaneSlots((prev) => {
+          if (prev.slice(0, paneCount).includes(sec)) return prev;
+          return [sec, prev[1], prev[2]];
+        });
+        setMaximizedPane(null);
+      }
+    };
+    window.addEventListener(FIND_REVEAL_EVENT, applyPending);
+    applyPending();
+    return () => window.removeEventListener(FIND_REVEAL_EVENT, applyPending);
+  }, [paneCount, setPaneSlots]);
 
   const annexureMode = useWatch({ control: form.control, name: "wp.annexureMode" as any }) || "lod";
 
@@ -1064,7 +1091,7 @@ export function WpWorkspace() {
   );
 
   return (
-    <Tabs defaultValue="preliminary" className="p-1">
+    <Tabs value={wpTab} onValueChange={(v) => setWpTab(v as any)} className="p-1">
       <TabsList className="grid w-full grid-cols-3">
         <TabsTrigger value="preliminary">Preliminary</TabsTrigger>
         <TabsTrigger value="petition">Petition</TabsTrigger>
