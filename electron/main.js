@@ -275,16 +275,16 @@ function createWindow() {
   }
 
   mainWindow.once("ready-to-show", () => mainWindow.show());
-  mainWindow.on("closed", () => { mainWindow = null; });
+  mainWindow.on("closed", () => {
+    mainWindow = null;
+    rendererReady = false;
+  });
 
-  // Send any pending file-open path once renderer has mounted
+  // Fallback flush if renderer-ready was already signaled before load settled
   mainWindow.webContents.once("did-finish-load", () => {
-    if (pendingOpenFilePath) {
-      // Small delay to let React mount
-      setTimeout(() => {
-        sendOpenFile(pendingOpenFilePath);
-        pendingOpenFilePath = null;
-      }, 1500);
+    if (pendingOpenFilePath && rendererReady) {
+      sendOpenFile(pendingOpenFilePath);
+      pendingOpenFilePath = null;
     }
   });
 
@@ -317,6 +317,19 @@ function createWindow() {
 app.on("open-url", (event, url) => {
   event.preventDefault();
   handleProtocolUrl(url);
+});
+
+// macOS: catch Finder double-click / "Open With" on .drafto/.dhcwp/.catoa/.scwp/.scpil/.scappeal files
+app.on("open-file", (event, filePath) => {
+  event.preventDefault();
+  if (!isProjectFile(filePath)) return;
+  if (app.isReady() && mainWindow && !mainWindow.isDestroyed() && rendererReady) {
+    sendOpenFile(filePath);
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.focus();
+  } else {
+    pendingOpenFilePath = filePath;
+  }
 });
 
 // Single-instance lock so Windows/Linux can receive the drafto:// callback
@@ -936,7 +949,7 @@ function getTesseractDir() {
   const local = process.env.LOCALAPPDATA || "";
   const candidates = [
     isDev
-      ? path.join(__dirname, "python", "tesseract", "tesseract.exe")
+      ? path.join(__dirname, "..", "python", "tesseract", "tesseract.exe")
       : path.join(process.resourcesPath, "python", "tesseract", "tesseract.exe"),
     "C:\\Program Files\\Tesseract-OCR\\tesseract.exe",
     "C:\\Program Files (x86)\\Tesseract-OCR\\tesseract.exe",
@@ -951,7 +964,7 @@ function getTesseractDir() {
 
 function getGhostscriptDir() {
   const bundled = isDev
-    ? path.join(__dirname, "python", "ghostscript", "bin", "gswin64c.exe")
+    ? path.join(__dirname, "..", "python", "ghostscript", "bin", "gswin64c.exe")
     : path.join(process.resourcesPath, "python", "ghostscript", "bin", "gswin64c.exe");
   if (fs.existsSync(bundled)) return path.dirname(bundled);
   const gsRoot = "C:\\Program Files\\gs";
@@ -965,6 +978,62 @@ function getGhostscriptDir() {
     } catch {}
   }
   return null;
+}
+
+// ── Atomic crash-safe file writes + rolling project backups ──────────────────
+// Writes to a sibling temp file, fsyncs, and atomically renames over targetPath
+// (with brief retry backoff for Windows OneDrive / antivirus transient locks).
+function writeFileAtomic(targetPath, content) {
+  const dir = path.dirname(targetPath);
+  fs.mkdirSync(dir, { recursive: true });
+  const tmpPath = `${targetPath}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
+  let fd = null;
+  try {
+    fd = fs.openSync(tmpPath, "w");
+    fs.writeFileSync(fd, content, "utf-8");
+    fs.fsyncSync(fd);
+    fs.closeSync(fd);
+    fd = null;
+
+    let lastErr = null;
+    for (let attempt = 0; attempt < 6; attempt++) {
+      try {
+        fs.renameSync(tmpPath, targetPath);
+        return;
+      } catch (err) {
+        lastErr = err;
+        const code = err && err.code;
+        if (code !== "EBUSY" && code !== "EPERM" && code !== "EACCES") break;
+        const waitUntil = Date.now() + 30 * Math.pow(2, attempt);
+        while (Date.now() < waitUntil) { /* brief backoff for OneDrive/AV lock */ }
+      }
+    }
+    throw lastErr;
+  } catch (err) {
+    if (fd !== null) { try { fs.closeSync(fd); } catch {} }
+    try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch {}
+    throw err;
+  }
+}
+
+// Keep the last 5 rolling backups of every saved project in userData/backups/<hash>/
+function saveRollingBackup(filePath, content) {
+  try {
+    const key = crypto.createHash("sha1").update(path.resolve(filePath).toLowerCase()).digest("hex").slice(0, 12);
+    const dir = path.join(app.getPath("userData"), "backups", key);
+    fs.mkdirSync(dir, { recursive: true });
+    const base = path.basename(filePath);
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+    const bakPath = path.join(dir, `${stamp}_${base}`);
+    fs.writeFileSync(bakPath, content, "utf-8");
+    const files = fs.readdirSync(dir).sort();
+    while (files.length > 5) {
+      const oldest = files.shift();
+      try { fs.unlinkSync(path.join(dir, oldest)); } catch {}
+    }
+  } catch (e) {
+    console.warn("[backup] rolling backup failed:", e);
+  }
 }
 
 // ── IPC: project file management ─────────────────────────────────────────────
@@ -990,20 +1059,31 @@ function addRecentFile(filePath) {
   let recent = loadRecentFilePaths().filter(p => p !== filePath);
   recent.unshift(filePath);
   if (recent.length > 20) recent = recent.slice(0, 20);
-  try { fs.writeFileSync(recentFilesPath(), JSON.stringify(recent), "utf-8"); } catch {}
+  try { writeFileAtomic(recentFilesPath(), JSON.stringify(recent)); } catch {}
 }
 
 function removeRecentFile(filePath) {
   const recent = loadRecentFilePaths().filter(p => p !== filePath);
-  try { fs.writeFileSync(recentFilesPath(), JSON.stringify(recent), "utf-8"); } catch {}
+  try { writeFileAtomic(recentFilesPath(), JSON.stringify(recent)); } catch {}
 }
 
 ipcMain.handle("remove-recent-file", (_event, filePath) => {
   if (filePath && typeof filePath === "string") removeRecentFile(filePath);
 });
 
-// Best-effort: read a .drafto and pull a short subtitle (parties + case number)
-// so the Load dialog can distinguish projects with similar names.
+// Infer courtType from file extension when the JSON predates the courtType field
+function courtTypeFromExt(filePath) {
+  const ext = path.extname(filePath).toLowerCase();
+  if (ext === ".scappeal") return "Appeal";
+  if (ext === ".scwp") return "WritPetitionSC";
+  if (ext === ".scpil") return "WritPetitionPIL";
+  if (ext === ".dhcwp") return "WritPetitionDHC";
+  if (ext === ".catoa") return "OriginalApplicationCAT";
+  return "SLP";
+}
+
+// Best-effort: read a project file and pull a short subtitle (parties + case number + courtType)
+// so the Welcome Hub and Load dialog can show badges and distinguish similar names.
 function draftoSubtitle(filePath) {
   try {
     const raw = JSON.parse(fs.readFileSync(filePath, "utf-8"));
@@ -1012,8 +1092,11 @@ function draftoSubtitle(filePath) {
     const res = Array.isArray(d.respondents) && d.respondents[0] && d.respondents[0].name ? d.respondents[0].name : "";
     const caseNo = Array.isArray(d.impugnedOrders) && d.impugnedOrders[0] && d.impugnedOrders[0].caseNumber ? d.impugnedOrders[0].caseNumber : "";
     const parties = (pet || res) ? `${pet || "—"} v. ${res || "—"}` : "";
-    return { parties: parties || undefined, caseNumber: caseNo || undefined };
-  } catch { return {}; }
+    const courtType = typeof d.courtType === "string" && d.courtType ? d.courtType : courtTypeFromExt(filePath);
+    return { parties: parties || undefined, caseNumber: caseNo || undefined, courtType };
+  } catch {
+    return { courtType: courtTypeFromExt(filePath) };
+  }
 }
 
 ipcMain.handle("get-recent-files", () => {
@@ -1023,7 +1106,16 @@ ipcMain.handle("get-recent-files", () => {
       try {
         const stats = fs.statSync(p);
         const sub = draftoSubtitle(p);
-        return { name: stripProjectExt(path.basename(p)), fileName: path.basename(p), path: p, modifiedDate: stats.mtime.toISOString(), size: stats.size, parties: sub.parties, caseNumber: sub.caseNumber };
+        return {
+          name: stripProjectExt(path.basename(p)),
+          fileName: path.basename(p),
+          path: p,
+          modifiedDate: stats.mtime.toISOString(),
+          size: stats.size,
+          parties: sub.parties,
+          caseNumber: sub.caseNumber,
+          courtType: sub.courtType,
+        };
       } catch { return null; }
     })
     .filter(Boolean)
@@ -1054,7 +1146,8 @@ ipcMain.handle("save-project", (_event, { petitionerName, content, extension }) 
   for (let n = 2; n < 1000 && fs.existsSync(filePath); n++) {
     filePath = path.join(dir, `${base} (${n}).${ext}`);
   }
-  fs.writeFileSync(filePath, content, "utf-8");
+  writeFileAtomic(filePath, content);
+  saveRollingBackup(filePath, content);
   addRecentFile(filePath);
   return filePath;
 });
@@ -1067,7 +1160,17 @@ ipcMain.handle("list-drafto-files", () => {
       .map(f => {
         const fp = path.join(dir, f);
         const stats = fs.statSync(fp);
-        return { name: stripProjectExt(f), fileName: f, path: fp, modifiedDate: stats.mtime.toISOString(), size: stats.size };
+        const sub = draftoSubtitle(fp);
+        return {
+          name: stripProjectExt(f),
+          fileName: f,
+          path: fp,
+          modifiedDate: stats.mtime.toISOString(),
+          size: stats.size,
+          parties: sub.parties,
+          caseNumber: sub.caseNumber,
+          courtType: sub.courtType,
+        };
       })
       .sort((a, b) => new Date(b.modifiedDate) - new Date(a.modifiedDate));
   } catch { return []; }
@@ -1137,7 +1240,17 @@ ipcMain.handle("list-drafto-files-from-path", (_event, folderPath) => {
       .map(f => {
         const fp = path.join(folderPath, f);
         const stats = fs.statSync(fp);
-        return { name: stripProjectExt(f), fileName: f, path: fp, modifiedDate: stats.mtime.toISOString(), size: stats.size };
+        const sub = draftoSubtitle(fp);
+        return {
+          name: stripProjectExt(f),
+          fileName: f,
+          path: fp,
+          modifiedDate: stats.mtime.toISOString(),
+          size: stats.size,
+          parties: sub.parties,
+          caseNumber: sub.caseNumber,
+          courtType: sub.courtType,
+        };
       })
       .sort((a, b) => new Date(b.modifiedDate) - new Date(a.modifiedDate));
   } catch { return []; }
@@ -1146,8 +1259,8 @@ ipcMain.handle("list-drafto-files-from-path", (_event, folderPath) => {
 // ── IPC: shared-path project save/load/lock ───────────────────────────────
 ipcMain.handle("save-project-to-path", (_event, { filePath, content }) => {
   if (!filePath || typeof filePath !== "string") throw new Error("Invalid path");
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  fs.writeFileSync(filePath, content, "utf-8");
+  writeFileAtomic(filePath, content);
+  saveRollingBackup(filePath, content);
   addRecentFile(filePath);
   return filePath;
 });
@@ -1283,16 +1396,27 @@ ipcMain.handle("rename-project-file", (_event, { filePath, newStem }) => {
   return { ok: true, path: target };
 });
 
-// Notify renderer to open a .drafto file by path (used on launch and second-instance)
+// Notify renderer to open a .drafto file by path (used on launch, macOS open-file, and second-instance)
+let rendererReady = false;
+let pendingOpenFilePath = null;
+
 function sendOpenFile(filePath) {
-  if (mainWindow && !mainWindow.isDestroyed() && isProjectFile(filePath)) {
-    // Wait for the renderer to finish mounting before sending
+  if (!isProjectFile(filePath)) return;
+  if (mainWindow && !mainWindow.isDestroyed() && rendererReady) {
     mainWindow.webContents.send("open-file-path", filePath);
+  } else {
+    pendingOpenFilePath = filePath;
   }
 }
 
-// Store path received before renderer is ready
-let pendingOpenFilePath = null;
+ipcMain.on("renderer-ready", () => {
+  rendererReady = true;
+  if (pendingOpenFilePath) {
+    const fp = pendingOpenFilePath;
+    pendingOpenFilePath = null;
+    sendOpenFile(fp);
+  }
+});
 
 // ── IPC: dialogs ─────────────────────────────────────────────────────────────
 ipcMain.handle("read-file-by-path", (_event, filePath) => {

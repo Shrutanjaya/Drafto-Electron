@@ -20,7 +20,6 @@ import { Input } from "../ui/input";
 import { PlusCircle, Trash2, Paperclip } from "lucide-react";
 import { Card, CardContent } from "../ui/card";
 import { cn } from "@/lib/utils";
-import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
 import { pickFile } from "@/lib/utils/pick-file";
 import {
   Tooltip,
@@ -167,31 +166,17 @@ export function IaAnnexureDialog({ groundIndex, nestingKey, children, annexureNu
                           )}
                         />
                         
-                        <AlertDialog>
-                          <AlertDialogTrigger asChild>
-                            <Button
-                                type="button"
-                                variant="ghost"
-                                size="icon"
-                                className="text-destructive hover:text-destructive h-6 w-6"
-                            >
-                                <Trash2 className="h-3.5 w-3.5" />
-                                <span className="sr-only">Remove Annexure</span>
-                            </Button>
-                          </AlertDialogTrigger>
-                          <AlertDialogContent>
-                            <AlertDialogHeader>
-                              <AlertDialogTitle>Are you sure?</AlertDialogTitle>
-                              <AlertDialogDescription>
-                                This action cannot be undone. This will permanently delete this annexure.
-                              </AlertDialogDescription>
-                            </AlertDialogHeader>
-                            <AlertDialogFooter>
-                              <AlertDialogCancel>Cancel</AlertDialogCancel>
-                              <AlertDialogAction onClick={() => removeAnnexure(index)}>Delete</AlertDialogAction>
-                            </AlertDialogFooter>
-                          </AlertDialogContent>
-                        </AlertDialog>
+                        <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            onClick={() => removeAnnexure(index)}
+                            className="text-destructive hover:text-destructive h-6 w-6"
+                            title="Remove annexure"
+                        >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            <span className="sr-only">Remove Annexure</span>
+                        </Button>
                       </div>
                     </CardContent>
                 </Card>

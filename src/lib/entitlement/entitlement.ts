@@ -14,6 +14,10 @@
 export const GRACE_DAYS = 7;
 export const OFFLINE_GRACE_DAYS = 7;
 const DAY = 86_400; // seconds
+// 48-hour buffer past currentPeriodEnd / trialEnd while status is still
+// 'active' or 'trialing', so minor Razorpay renewal webhook delays never lock
+// out a paying subscriber while truly expired records still lapse.
+const WEBHOOK_LAG_GRACE_SEC = 48 * 3600;
 
 export type RawStatus =
   | 'active'
@@ -168,6 +172,7 @@ export type EntitlementReason =
   | 'lapsed'                     // cancelled/expired past paid period
   | 'payment-failed'             // halted/paused past grace
   | 'no-subscription'            // no usable billing record
+  | 'offline-stale'              // offline cache exceeded OFFLINE_GRACE_DAYS
   | 'override';                  // manual override applied
 
 const PAYING = new Set(['active', 'authenticated', 'trialing']);
@@ -249,14 +254,26 @@ export function resolveEntitlement(b: UserBilling | null | undefined, nowSec: nu
 
   // 1) Manual override wins (legacy one-time users, comps, support fixes).
   if (b?.accessOverride && (b.overrideUntil == null || nowSec < b.overrideUntil)) {
-    if (b.accessOverride === 'none') return readonly(status, plan, 'override', baseForums);
+    if (b.accessOverride === 'none' || b.accessOverride === 'readonly') {
+      return readonly(status, plan, 'override', baseForums);
+    }
     return fullAccess(status, plan, 'override', overrideForums(b.overrideTier) ?? baseForums);
   }
 
   if (!status) return readonly(status, plan, 'no-subscription', baseForums);
 
-  // 2) Currently paying / in trial.
+  // 2) Currently paying / in trial (enforce period/trial expiry with webhook-lag buffer).
   if (PAYING.has(status)) {
+    if (status === 'trialing' && b?.trialEnd != null && nowSec >= b.trialEnd + WEBHOOK_LAG_GRACE_SEC) {
+      return readonly(status, plan, 'lapsed', baseForums);
+    }
+    if (
+      (status === 'active' || status === 'authenticated') &&
+      b?.currentPeriodEnd != null &&
+      nowSec >= b.currentPeriodEnd + WEBHOOK_LAG_GRACE_SEC
+    ) {
+      return readonly(status, plan, 'lapsed', baseForums);
+    }
     return fullAccess(status, plan, status === 'trialing' ? 'trial' : 'active', baseForums);
   }
 
@@ -291,6 +308,12 @@ export function entitlementMessage(e: Entitlement): string | null {
       return 'No active subscription is linked to this account. Editing and generation are disabled.';
     case 'cancelled-period-remaining':
       return 'Your subscription is set to end at the close of the current billing period.';
+    case 'offline-stale':
+      return `Could not verify your subscription for more than ${OFFLINE_GRACE_DAYS} days. Connect to the internet to restore full access — your work is view-only until then.`;
+    case 'override':
+      return e.access === 'readonly'
+        ? 'Your account is currently in view-only mode. Please contact support if you believe this is an error.'
+        : null;
     default:
       return null; // active / trial / override(full): no banner
   }

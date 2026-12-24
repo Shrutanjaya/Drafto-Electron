@@ -151,9 +151,16 @@ export async function heartbeatDevice(uid: string): Promise<void> {
  * Real-time subscription to the user's device list. Enables instant
  * enforcement: when this device's seat is removed remotely, `cb` fires with a
  * list that no longer contains it, and the caller force-logs-out.
+ * Passes `{ fromCache }` so callers never revoke a seat on stale offline cache.
  */
-export function subscribeDevices(uid: string, cb: (devices: DeviceRecord[]) => void): Unsubscribe {
+export function subscribeDevices(
+  uid: string,
+  cb: (devices: DeviceRecord[], meta: { fromCache: boolean }) => void,
+): Unsubscribe {
   return onSnapshot(sessionRef(uid), (snap) => {
-    cb(mapToList(snap.exists() ? (snap.data().devices as Record<string, any>) : undefined));
+    cb(
+      mapToList(snap.exists() ? (snap.data().devices as Record<string, any>) : undefined),
+      { fromCache: snap.metadata.fromCache },
+    );
   });
 }

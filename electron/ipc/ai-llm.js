@@ -159,8 +159,11 @@ async function fetchProviderModelsFromApi(provider, apiKey) {
 
   try {
     if (provider === "gemini") {
-      const url = `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(key)}&pageSize=100`;
-      const res = await fetch(url, { method: "GET" });
+      const url = "https://generativelanguage.googleapis.com/v1beta/models?pageSize=100";
+      const res = await fetch(url, {
+        method: "GET",
+        headers: { "x-goog-api-key": key },
+      });
       if (!res.ok) {
         const errText = await res.text();
         throw new Error(`Gemini API (${res.status}): ${extractApiError(errText)}`);
@@ -270,17 +273,27 @@ async function saveApiKey({ provider, apiKey }) {
     return { ok: true, hasKey: false, masked: "", models: DEFAULT_MODELS[provider] || [] };
   }
 
+  // Verify the key BEFORE persisting so an invalid key never overwrites a working one.
+  const modelRes = await fetchProviderModelsFromApi(provider, trimmed);
+  if (!modelRes.ok) {
+    const existing = getApiKey(provider);
+    return {
+      ok: false,
+      hasKey: Boolean(existing),
+      masked: existing ? maskKey(existing) : "",
+      models: modelRes.models,
+      error: modelRes.error,
+    };
+  }
+
   store[provider] = encryptString(trimmed);
   writeRawKeyStore(store);
 
-  // Verify the key and refresh live models immediately
-  const modelRes = await fetchProviderModelsFromApi(provider, trimmed);
   return {
-    ok: modelRes.ok,
+    ok: true,
     hasKey: true,
     masked: maskKey(trimmed),
     models: modelRes.models,
-    error: modelRes.ok ? undefined : modelRes.error,
   };
 }
 
@@ -727,7 +740,7 @@ async function consumeSseStream(response, onEventData) {
 
 async function streamGemini({ apiKey, model, systemPrompt, userPrompt, signal, onDelta, onThinking, onTruncated, onUsage }) {
   const cleanModel = String(model).replace(/^models\//, "");
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cleanModel)}:streamGenerateContent?alt=sse&key=${encodeURIComponent(apiKey)}`;
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cleanModel)}:streamGenerateContent?alt=sse`;
 
   // Set BLOCK_NONE across categories so factual legal documents (criminal complaints,
   // FIRs, offences, assault, matrimonial allegations) are not blocked by default filters.
@@ -765,7 +778,10 @@ async function streamGemini({ apiKey, model, systemPrompt, userPrompt, signal, o
 
   const res = await fetch(url, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: {
+      "Content-Type": "application/json",
+      "x-goog-api-key": apiKey,
+    },
     body: JSON.stringify(body),
     signal,
   });
@@ -837,7 +853,15 @@ async function streamGemini({ apiKey, model, systemPrompt, userPrompt, signal, o
 }
 
 async function streamAnthropic({ apiKey, model, systemPrompt, userPrompt, signal, onDelta, onThinking, onTruncated, onUsage }) {
-  const maxTokens = /opus|sonnet|3-7|3-5|4\./i.test(model) ? 64000 : 16384;
+  // Respect per-model output token limits to avoid HTTP 400 invalid_request_error
+  let maxTokens = 16384;
+  if (/claude-3-(opus|sonnet|haiku)-20240/i.test(model)) {
+    maxTokens = 4096;
+  } else if (/3-5/i.test(model)) {
+    maxTokens = 8192;
+  } else if (/3-7|sonnet-4|opus-4|haiku-4|claude-4|4\./i.test(model)) {
+    maxTokens = 64000;
+  }
   const body = {
     model,
     max_tokens: maxTokens,
@@ -901,6 +925,14 @@ async function streamOpenAI({ apiKey, model, systemPrompt, userPrompt, signal, o
   }
   messages.push({ role: "user", content: userPrompt });
 
+  // Respect per-model output caps (GPT-4-turbo = 4096, GPT-4o = 16384, GPT-4.1 = 32768)
+  let nonReasoningMaxTokens = 32768;
+  if (/gpt-4-turbo|gpt-4-\d/i.test(model)) {
+    nonReasoningMaxTokens = 4096;
+  } else if (/gpt-4o|chatgpt-4o/i.test(model)) {
+    nonReasoningMaxTokens = 16384;
+  }
+
   const body = {
     model,
     messages,
@@ -908,7 +940,7 @@ async function streamOpenAI({ apiKey, model, systemPrompt, userPrompt, signal, o
     stream_options: { include_usage: true },
     ...(isReasoningModel
       ? { max_completion_tokens: 65536 }
-      : { temperature: 0.2, max_tokens: 32768 }),
+      : { temperature: 0.2, max_tokens: nonReasoningMaxTokens }),
   };
 
   const res = await fetch("https://api.openai.com/v1/chat/completions", {

@@ -18,6 +18,8 @@ import { cn } from "@/lib/utils";
 interface ModeSelectDialogProps {
   open: boolean;
   onSelect: (courtType: DraftoProject["courtType"]) => void;
+  dismissible?: boolean;
+  onClose?: () => void;
 }
 
 interface ModeOption {
@@ -95,7 +97,7 @@ const BetaChip = () => (
 //
 // Document types outside the user's plan are SHOWN but locked, so people can
 // see what Drafto does and what it would cost to unlock — leaving a Niche subscriber with no idea High Court drafting exists.
-export function ModeSelectDialog({ open, onSelect }: ModeSelectDialogProps) {
+export function ModeSelectDialog({ open, onSelect, dismissible = false, onClose }: ModeSelectDialogProps) {
   const { openManageSubscription } = useEntitlement();
   const hasFreeSlot = useHasFreeForumSlot();
 
@@ -167,12 +169,12 @@ export function ModeSelectDialog({ open, onSelect }: ModeSelectDialogProps) {
   };
 
   return (
-    <Dialog open={open}>
-      <DialogContent className="sm:max-w-[540px] p-4 sm:p-5" showClose={false}>
+    <Dialog open={open} onOpenChange={(next) => { if (!next && dismissible) onClose?.(); }}>
+      <DialogContent className="sm:max-w-[540px] p-4 sm:p-5" showClose={dismissible}>
         <DialogHeader className="space-y-0.5">
           <DialogTitle className="text-base font-bold">What would you like to draft?</DialogTitle>
           <DialogDescription className="text-xs text-muted-foreground">
-            Choose a document type to begin. You can switch anytime via File → New Project.
+            Choose a document type to begin. You can switch anytime via Project → New Project.
           </DialogDescription>
         </DialogHeader>
 
@@ -214,6 +216,13 @@ export function ModeSelectDialog({ open, onSelect }: ModeSelectDialogProps) {
               </div>
             )}
           </div>
+          {dismissible && (
+            <div className="flex justify-end pt-1">
+              <Button type="button" variant="ghost" size="sm" onClick={() => onClose?.()}>
+                Cancel
+              </Button>
+            </div>
+          )}
         </div>
       </DialogContent>
     </Dialog>

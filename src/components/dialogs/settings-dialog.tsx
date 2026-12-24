@@ -151,6 +151,7 @@ interface SettingsData {
   exportHighlight: boolean;
   autosaveInterval: number;
   toastDuration: number;
+  startupBehavior?: 'welcome' | 'lastProject';
   slpTabView: SlpTabView;
   defaultPanes?: 2 | 3;
   quoteLineSpacing: QuoteLineSpacing;
@@ -411,6 +412,7 @@ const SHORTCUT_GROUPS: ShortcutGroup[] = [
     items: [
       { keys: [["Ctrl", "S"]], action: "Save project" },
       { keys: [["Ctrl", "F"]], action: "Open the Find & Replace bar" },
+      { keys: [["Ctrl", "H"]], action: "Open Find & Replace (focus Replace)" },
       { keys: [["Ctrl", "R"]], action: "Right-align text (inside a text field). Page reload is disabled so your work is never lost." },
     ],
   },
@@ -429,7 +431,7 @@ const SHORTCUT_GROUPS: ShortcutGroup[] = [
       { keys: [["Ctrl", "B"]], action: "Bold" },
       { keys: [["Ctrl", "I"]], action: "Italic" },
       { keys: [["Ctrl", "U"]], action: "Underline" },
-      { keys: [["Ctrl", "H"]], action: "Highlight (yellow)", note: "Always Ctrl, even on Mac" },
+      { keys: [["Ctrl", "Shift", "H"]], action: "Highlight (yellow)", note: "Always Ctrl, even on Mac" },
     ],
   },
   {
@@ -850,7 +852,8 @@ export function SettingsDialog({ children }: { children: React.ReactNode }) {
     lpMarginLeftInches: 1.5,
     exportHighlight: false,
     autosaveInterval: 60,
-    toastDuration: 1,
+    toastDuration: 5,
+    startupBehavior: 'welcome',
     slpTabView: 'splitter',
     quoteLineSpacing: 'default',
     quoteItalics: true,
@@ -1051,7 +1054,8 @@ export function SettingsDialog({ children }: { children: React.ReactNode }) {
           lpMarginLeftInches: parsed.lpMarginLeftInches ?? 1.5,
           exportHighlight: parsed.exportHighlight ?? false,
           autosaveInterval: parsed.autosaveInterval ?? 60,
-          toastDuration: parsed.toastDuration ?? 1,
+          toastDuration: parsed.toastDuration ?? 5,
+          startupBehavior: (parsed.startupBehavior === 'lastProject' ? 'lastProject' : 'welcome') as 'welcome' | 'lastProject',
           slpTabView: (parsed.slpTabView || 'splitter') as SlpTabView,
           quoteLineSpacing: (parsed.quoteLineSpacing || 'default') as QuoteLineSpacing,
           quoteItalics: parsed.quoteItalics !== false,
@@ -1736,21 +1740,19 @@ export function SettingsDialog({ children }: { children: React.ReactNode }) {
   };
 
   const handleInstall = () => {
-    // Save active draft to disk before restarting
-    window.dispatchEvent(
-      new CustomEvent("drafto-save-project", {
-        detail: {
-          callback: () => {
-            setTimeout(() => {
-              window.electron?.auInstall?.();
-            }, 300);
-          },
-        },
-      })
-    );
-    setTimeout(() => {
+    // Save active draft atomically before restarting (no blind kill timer)
+    const detail = {
+      handled: false,
+      callback: (savedOk = true) => {
+        if (savedOk) {
+          window.electron?.auInstall?.();
+        }
+      },
+    };
+    window.dispatchEvent(new CustomEvent("drafto-save-project", { detail }));
+    if (!detail.handled) {
       window.electron?.auInstall?.();
-    }, 2000);
+    }
   };
 
   // Load saved API key statuses and cached/default models from the main process
@@ -2136,6 +2138,20 @@ export function SettingsDialog({ children }: { children: React.ReactNode }) {
                     options={[
                       { value: '2', label: '2 Panes' },
                       { value: '3', label: '3 Panes' },
+                    ]}
+                  />
+                </SettingRow>
+
+                <SettingRow
+                  label="On Startup"
+                  info="Choose whether Drafto opens to the Welcome Hub (recent projects & new drafts) or automatically reopens your last active project."
+                >
+                  <SegGroup
+                    value={settings.startupBehavior || 'welcome'}
+                    onChange={(v) => setSettings((prev) => ({ ...prev, startupBehavior: v as 'welcome' | 'lastProject' }))}
+                    options={[
+                      { value: 'welcome', label: 'Welcome Hub' },
+                      { value: 'lastProject', label: 'Reopen Last' },
                     ]}
                   />
                 </SettingRow>
@@ -4977,7 +4993,8 @@ export function getSettings(): SettingsData {
     lpMarginLeftInches: 1.5,
     exportHighlight: false,
     autosaveInterval: 60,
-    toastDuration: 1,
+    toastDuration: 5,
+    startupBehavior: 'welcome' as 'welcome' | 'lastProject',
     slpTabView: 'splitter' as SlpTabView,
     defaultPanes: 3,
     quoteLineSpacing: 'default' as QuoteLineSpacing,
@@ -5179,7 +5196,8 @@ export function getSettings(): SettingsData {
         lpMarginLeftInches: parsed.lpMarginLeftInches ?? 1.5,
         exportHighlight: parsed.exportHighlight ?? false,
         autosaveInterval: parsed.autosaveInterval ?? 60,
-        toastDuration: parsed.toastDuration ?? 1,
+        toastDuration: parsed.toastDuration ?? 5,
+        startupBehavior: (parsed.startupBehavior === 'lastProject' ? 'lastProject' : 'welcome') as 'welcome' | 'lastProject',
         slpTabView: (parsed.slpTabView || 'splitter') as SlpTabView,
         defaultPanes: (parsed.defaultPanes === 2 ? 2 : 3) as 2 | 3,
         quoteLineSpacing: (parsed.quoteLineSpacing || 'default') as QuoteLineSpacing,

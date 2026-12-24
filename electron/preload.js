@@ -60,16 +60,36 @@ contextBridge.exposeInMainWorld("electron", {
     return () => ipcRenderer.removeListener("ai-stream", h);
   },
 
-  // Auto-update
+  // Auto-update (all listeners return an unsubscribe disposer)
   auCheck:    () => ipcRenderer.invoke("au-check"),
   auGetState: () => ipcRenderer.invoke("au-get-state"),
   auDownload: () => ipcRenderer.invoke("au-download"),
   auInstall:  () => ipcRenderer.invoke("au-install"),
-  onAuUpdateAvailable:    (cb) => ipcRenderer.on("au-update-available",     (_e, info) => cb(info)),
-  onAuUpdateNotAvailable: (cb) => ipcRenderer.on("au-update-not-available", (_e, info) => cb(info)),
-  onAuDownloadProgress:   (cb) => ipcRenderer.on("au-download-progress",    (_e, prog) => cb(prog)),
-  onAuUpdateDownloaded:   (cb) => ipcRenderer.on("au-update-downloaded",    (_e, info) => cb(info)),
-  onAuError:              (cb) => ipcRenderer.on("au-error",                 (_e, msg)  => cb(msg)),
+  onAuUpdateAvailable: (cb) => {
+    const h = (_e, info) => cb(info);
+    ipcRenderer.on("au-update-available", h);
+    return () => ipcRenderer.removeListener("au-update-available", h);
+  },
+  onAuUpdateNotAvailable: (cb) => {
+    const h = (_e, info) => cb(info);
+    ipcRenderer.on("au-update-not-available", h);
+    return () => ipcRenderer.removeListener("au-update-not-available", h);
+  },
+  onAuDownloadProgress: (cb) => {
+    const h = (_e, prog) => cb(prog);
+    ipcRenderer.on("au-download-progress", h);
+    return () => ipcRenderer.removeListener("au-download-progress", h);
+  },
+  onAuUpdateDownloaded: (cb) => {
+    const h = (_e, info) => cb(info);
+    ipcRenderer.on("au-update-downloaded", h);
+    return () => ipcRenderer.removeListener("au-update-downloaded", h);
+  },
+  onAuError: (cb) => {
+    const h = (_e, msg) => cb(msg);
+    ipcRenderer.on("au-error", h);
+    return () => ipcRenderer.removeListener("au-error", h);
+  },
 
   // OCR
   processOcr:          (pdfBase64) => ipcRenderer.invoke("process-ocr", pdfBase64),
@@ -77,8 +97,16 @@ contextBridge.exposeInMainWorld("electron", {
   getPythonDepsStatus: ()          => ipcRenderer.invoke("get-python-deps-status"),
 
   // Python deps setup notifications (main → renderer)
-  onPythonDepsLog:     (cb) => ipcRenderer.on("python-deps-log",   (_e, msg) => cb(msg)),
-  onPythonDepsReady:   (cb) => ipcRenderer.on("python-deps-ready", (_e, ok)  => cb(ok)),
+  onPythonDepsLog: (cb) => {
+    const h = (_e, msg) => cb(msg);
+    ipcRenderer.on("python-deps-log", h);
+    return () => ipcRenderer.removeListener("python-deps-log", h);
+  },
+  onPythonDepsReady: (cb) => {
+    const h = (_e, ok) => cb(ok);
+    ipcRenderer.on("python-deps-ready", h);
+    return () => ipcRenderer.removeListener("python-deps-ready", h);
+  },
 
   // Shared-folder project management
   saveProjectToPath:      (data)     => ipcRenderer.invoke("save-project-to-path", data),
@@ -89,6 +117,11 @@ contextBridge.exposeInMainWorld("electron", {
   writeLockFile:          (filePath) => ipcRenderer.invoke("write-lock-file", filePath),
   deleteLockFile:         (filePath) => ipcRenderer.invoke("delete-lock-file", filePath),
 
-  // File-open-via-OS (double-click / second-instance)
-  onOpenFilePath: (cb) => ipcRenderer.on("open-file-path", (_e, fp) => cb(fp)),
+  // File-open-via-OS (double-click / macOS open-file / second-instance)
+  signalRendererReady: () => ipcRenderer.send("renderer-ready"),
+  onOpenFilePath: (cb) => {
+    const h = (_e, fp) => cb(fp);
+    ipcRenderer.on("open-file-path", h);
+    return () => ipcRenderer.removeListener("open-file-path", h);
+  },
 });

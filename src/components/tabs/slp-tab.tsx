@@ -185,6 +185,7 @@ function PaneHeader({
         {mayurSec && <MayurButton section={mayurSec} />}
         <Button
           type="button"
+          data-ro-nav
           variant="ghost"
           size="icon"
           className="h-6 w-6 text-muted-foreground hover:text-foreground cursor-pointer"
@@ -449,6 +450,7 @@ export function SlpTab() {
         <div className="flex items-center gap-1.5 mb-1">
           {/* Panes Switch Button: 1-click toggle between 3 Panes and 2 Panes */}
           <Button
+            data-ro-nav
             variant="outline"
             size="sm"
             onClick={handleTogglePaneCount}
@@ -470,6 +472,7 @@ export function SlpTab() {
 
           {/* View Next Button */}
           <Button
+            data-ro-nav
             variant="outline"
             size="sm"
             onClick={handleViewNext}

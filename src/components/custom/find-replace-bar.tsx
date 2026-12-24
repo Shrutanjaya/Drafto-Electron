@@ -29,12 +29,12 @@ const EDGE_CASE_TOOLTIP =
   "• The symbols &, < and > are stored in a special way, so searching for them on their own may not find them.";
 
 // Word-style Find & Replace, scoped to the Petition project form. Opens with
-// Ctrl/Cmd+F. An empty group selection means "all sections". Matches are
-// navigated one-by-one with on-screen highlighting.
-export function FindReplaceBar() {
+// Ctrl/Cmd+F (Find) or Ctrl/Cmd+H (Replace). An empty group selection means
+// "all sections". Matches are navigated one-by-one with on-screen highlighting.
+export function FindReplaceBar({ readOnly = false }: { readOnly?: boolean }) {
   const form = useFormContext();
   const { toast } = useToast();
-  const canEdit = useCanEdit();
+  const canEdit = useCanEdit() && !readOnly;
   const fieldReveal = useFieldReveal();
 
   const [open, setOpen] = useState(false);
@@ -47,15 +47,28 @@ export function FindReplaceBar() {
   const [current, setCurrent] = useState(-1);
 
   const findInputRef = useRef<HTMLInputElement>(null);
+  const replaceInputRef = useRef<HTMLInputElement>(null);
   const scopeRef = useRef<HTMLDivElement>(null);
 
-  // Ctrl/Cmd+F opens (and focuses) the bar; Escape closes it.
+  // Ctrl/Cmd+F opens (and focuses Find); Ctrl/Cmd+H opens (and focuses Replace); Escape closes.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && (e.key === 'f' || e.key === 'F')) {
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && (e.key === 'f' || e.key === 'F')) {
         e.preventDefault();
         setOpen(true);
         setTimeout(() => { findInputRef.current?.focus(); findInputRef.current?.select(); }, 0);
+      } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && (e.key === 'h' || e.key === 'H')) {
+        e.preventDefault();
+        setOpen(true);
+        setTimeout(() => {
+          if (canEdit && replaceInputRef.current) {
+            replaceInputRef.current.focus();
+            replaceInputRef.current.select();
+          } else {
+            findInputRef.current?.focus();
+            findInputRef.current?.select();
+          }
+        }, 0);
       } else if (e.key === 'Escape' && open) {
         setOpen(false);
         setShowScope(false);
@@ -63,7 +76,7 @@ export function FindReplaceBar() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [open]);
+  }, [open, canEdit]);
 
   // Close the scope dropdown on outside click.
   useEffect(() => {
@@ -226,12 +239,15 @@ export function FindReplaceBar() {
       <div className="text-right text-[11px] tabular-nums text-muted-foreground h-3 -mt-1">{position}</div>
 
       {/* Replace */}
-      <input
-        value={replacement}
-        onChange={e => setReplacement(e.target.value)}
-        placeholder="Replace with"
-        className="h-7 w-full rounded-md border border-input bg-background px-2 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-      />
+      {canEdit && (
+        <input
+          ref={replaceInputRef}
+          value={replacement}
+          onChange={e => setReplacement(e.target.value)}
+          placeholder="Replace with"
+          className="h-7 w-full rounded-md border border-input bg-background px-2 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        />
+      )}
 
       {/* Options */}
       <div className="flex items-center gap-2">
@@ -267,16 +283,18 @@ export function FindReplaceBar() {
       </div>
 
       {/* Actions */}
-      <div className="flex items-center justify-end gap-2 pt-1">
-        <button type="button" onClick={handleReplaceCurrent} disabled={current < 0}
-          className="h-7 px-3 rounded-md border border-input text-xs hover:bg-muted disabled:opacity-40">
-          Replace
-        </button>
-        <button type="button" onClick={handleReplaceAll} disabled={!query}
-          className="h-7 px-3 rounded-md bg-primary text-primary-foreground text-xs hover:opacity-90 disabled:opacity-40">
-          Replace All
-        </button>
-      </div>
+      {canEdit && (
+        <div className="flex items-center justify-end gap-2 pt-1">
+          <button type="button" onClick={handleReplaceCurrent} disabled={current < 0}
+            className="h-7 px-3 rounded-md border border-input text-xs hover:bg-muted disabled:opacity-40">
+            Replace
+          </button>
+          <button type="button" onClick={handleReplaceAll} disabled={!query}
+            className="h-7 px-3 rounded-md bg-primary text-primary-foreground text-xs hover:opacity-90 disabled:opacity-40">
+            Replace All
+          </button>
+        </div>
+      )}
     </div>
   );
 }

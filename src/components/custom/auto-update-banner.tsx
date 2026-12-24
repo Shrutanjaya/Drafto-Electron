@@ -32,49 +32,58 @@ export function AutoUpdateBanner() {
       }
     });
 
-    window.electron.onAuUpdateAvailable?.((info: { version: string }) => {
+    const disposers: Array<(() => void) | void> = [];
+    disposers.push(window.electron.onAuUpdateAvailable?.((info: { version: string }) => {
       if (info?.version) setVersion(info.version);
       setStatus("downloading");
-    });
+    }));
 
-    window.electron.onAuDownloadProgress?.(() => {
+    disposers.push(window.electron.onAuDownloadProgress?.(() => {
       setStatus("downloading");
-    });
+    }));
 
-    window.electron.onAuUpdateDownloaded?.((info: any) => {
+    disposers.push(window.electron.onAuUpdateDownloaded?.((info: any) => {
       if (info?.version) setVersion(info.version);
       setStatus("downloaded");
-    });
+    }));
 
-    window.electron.onAuUpdateNotAvailable?.(() => {
+    disposers.push(window.electron.onAuUpdateNotAvailable?.(() => {
       setStatus("idle");
-    });
+    }));
 
-    window.electron.onAuError?.(() => {
+    disposers.push(window.electron.onAuError?.(() => {
       setStatus((prev) => (prev === "downloaded" ? "downloaded" : "error"));
-    });
+    }));
+
+    return () => {
+      for (const dispose of disposers) {
+        if (typeof dispose === "function") dispose();
+      }
+    };
   }, []);
 
   const handleRestartNow = () => {
     if (installing) return;
     setInstalling(true);
 
-    // Save active draft to disk before restarting
-    const saveEvent = new CustomEvent("drafto-save-project", {
-      detail: {
-        callback: () => {
-          setTimeout(() => {
-            window.electron?.auInstall?.();
-          }, 300);
-        },
+    // Save active draft atomically to disk before restarting (no blind kill timer)
+    const detail = {
+      handled: false,
+      callback: (savedOk = true) => {
+        if (savedOk) {
+          window.electron?.auInstall?.();
+        } else {
+          // Save failed — abort restart so user doesn't lose unsaved work
+          setInstalling(false);
+        }
       },
-    });
-    window.dispatchEvent(saveEvent);
+    };
+    window.dispatchEvent(new CustomEvent("drafto-save-project", { detail }));
 
-    // Fallback in case event is not caught
-    setTimeout(() => {
+    // If no workspace/Header is mounted (e.g. on /login), proceed immediately
+    if (!detail.handled) {
       window.electron?.auInstall?.();
-    }, 2000);
+    }
   };
 
   const handleRetry = async () => {

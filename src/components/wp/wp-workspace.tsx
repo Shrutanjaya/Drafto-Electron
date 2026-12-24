@@ -96,6 +96,7 @@ function WpPaneHeader({
       <div className="flex items-center gap-0.5 shrink-0">
         <Button
           type="button"
+          data-ro-nav
           variant="ghost"
           size="icon"
           className="h-6 w-6 text-muted-foreground hover:text-foreground cursor-pointer"
@@ -409,6 +410,7 @@ export function WpWorkspace() {
         <div className="mb-1 flex items-center gap-1.5">
           {/* Panes Switch Button: 1-click toggle between 3 Panes and 2 Panes */}
           <Button
+            data-ro-nav
             variant="outline"
             size="sm"
             onClick={handleTogglePaneCount}
@@ -430,6 +432,7 @@ export function WpWorkspace() {
 
           {/* View Next Button */}
           <Button
+            data-ro-nav
             variant="outline"
             size="sm"
             onClick={handleViewNext}

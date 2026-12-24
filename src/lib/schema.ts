@@ -68,7 +68,7 @@ export const iaAnnexureSchema = z.object({
 });
 
 export const iaSchema = z.object({
-  id: z.string().default(`ia_${Math.random()}`),
+  id: z.string().default(() => `ia_${Math.random().toString(36).slice(2, 10)}`),
   name: z.string().default(""),
   prayer: z.string().default(""),
 });
@@ -161,8 +161,8 @@ export const impugnedOrderSchema = z.object({
 export const commonOrderPartyGroupSchema = z.object({
   id: z.string().default(() => `copg_${Math.random()}`),
   caseNumber: z.string().default(""),
-  petitioners: z.array(vaadiTableItemSchema).default([vaadiTableItemSchema.parse({})]),
-  respondents: z.array(vaadiTableItemSchema).default([vaadiTableItemSchema.parse({})]),
+  petitioners: z.array(vaadiTableItemSchema).default(() => [vaadiTableItemSchema.parse({})]),
+  respondents: z.array(vaadiTableItemSchema).default(() => [vaadiTableItemSchema.parse({})]),
 });
 export type CommonOrderPartyGroup = z.infer<typeof commonOrderPartyGroupSchema>;
 
@@ -183,8 +183,8 @@ export const customIaSchema = z.object({
     // Para 2 free text, appended after "The present application is being filed
     // by the Petitioner(s)" in both the preview and the generated docx.
     para2: z.string().default(""),
-    grounds: z.array(iaGroundItemSchema).default([iaGroundItemSchema.parse({})]),
-    prayers: z.array(aamTableItemSchema).default([
+    grounds: z.array(iaGroundItemSchema).default(() => [iaGroundItemSchema.parse({})]),
+    prayers: z.array(aamTableItemSchema).default(() => [
         aamTableItemSchema.parse({}),
         aamTableItemSchema.parse({ particulars: "Pass any such other/further order(s) as this Hon'ble Court may deem fit in the facts and circumstances of this case." })
     ]),
@@ -206,8 +206,8 @@ export const draftoProjectSchema = z.object({
   // Stable per-draft identifier used to scope local caches (e.g. Briefing Note page cache)
   projectId: z.string().default(() => `proj_${Math.random().toString(36).slice(2, 10)}`),
   // Basic Tab
-  petitioners: z.array(vaadiTableItemSchema).default([vaadiTableItemSchema.parse({})]),
-  respondents: z.array(vaadiTableItemSchema).default([vaadiTableItemSchema.parse({})]),
+  petitioners: z.array(vaadiTableItemSchema).default(() => [vaadiTableItemSchema.parse({})]),
+  respondents: z.array(vaadiTableItemSchema).default(() => [vaadiTableItemSchema.parse({})]),
   caseType: z.enum(["Civil", "Criminal"]).default("Civil"),
   // Top-level document-type discriminator. Existing saved projects predate this
   // field, so it defaults to "SLP" — they parse and behave exactly as before.
@@ -219,7 +219,7 @@ export const draftoProjectSchema = z.object({
   courtType: z.enum(["SLP", "Appeal", "WritPetitionSC", "WritPetitionPIL", "WritPetitionDHC", "OriginalApplicationCAT"]).default("SLP"),
   isCommonOrder: z.boolean().default(false),
   commonOrderParties: z.array(commonOrderPartyGroupSchema).default([]),
-  impugnedOrders: z.array(impugnedOrderSchema).default([impugnedOrderSchema.parse({})]),
+  impugnedOrders: z.array(impugnedOrderSchema).default(() => [impugnedOrderSchema.parse({})]),
   intraCourtAppealStatus: z.enum(["", "no_appeal_lies", "appeal_lies_but"]).default(""),
   intraCourtAppealReason: z.string().default(""),
   para1BContent: z.string().default(""),
@@ -288,9 +288,9 @@ export const draftoProjectSchema = z.object({
 
   // The SLP Tab
   synopsis: z.string().default("").describe("Synopsis"),
-  listOfDates: z.array(lodTableItemSchema).default(Array(10).fill(null).map(() => lodTableItemSchema.parse({}))).describe("List of Dates & Events"),
-  questionsOfLaw: z.array(aamTableItemSchema).default(Array(10).fill(null).map(() => aamTableItemSchema.parse({}))).describe("Questions of Law"),
-  grounds: z.array(aamTableItemSchema).default(Array(10).fill(null).map(() => aamTableItemSchema.parse({}))).describe("Grounds"),
+  listOfDates: z.array(lodTableItemSchema).default(() => Array(10).fill(null).map(() => lodTableItemSchema.parse({}))).describe("List of Dates & Events"),
+  questionsOfLaw: z.array(aamTableItemSchema).default(() => Array(10).fill(null).map(() => aamTableItemSchema.parse({}))).describe("Questions of Law"),
+  grounds: z.array(aamTableItemSchema).default(() => Array(10).fill(null).map(() => aamTableItemSchema.parse({}))).describe("Grounds"),
   // How headings inside the Grounds are numbered and formatted. One choice for
   // the whole section, shared by all three tools (they share `grounds`).
   groundsHeadingStyle: z.object({
@@ -312,12 +312,12 @@ export const draftoProjectSchema = z.object({
   
   // Interim Relief
   wantsInterimRelief: z.boolean().default(false),
-  interimReliefGrounds: z.array(aamTableItemSchema).default([
+  interimReliefGrounds: z.array(aamTableItemSchema).default(() => [
       aamTableItemSchema.parse({ particulars: "The Petitioner(s) have a strong prima facie case for the grounds mentioned above." }),
       aamTableItemSchema.parse({ particulars: "The balance of convenience is in favour of the Petitioner(s). No inconvenience would be caused to the Respondent(s) if the interim reliefs were granted, whereas huge inconvenience and injury would be caused to the Petitioner(s) if the interim relief prayed for were not granted." }),
       aamTableItemSchema.parse({ particulars: "Irreparable injury would be caused to the Petitioner(s) if the interim relief prayed for were not granted." })
   ]),
-  interimReliefPrayers: z.array(aamTableItemSchema).default([
+  interimReliefPrayers: z.array(aamTableItemSchema).default(() => [
       aamTableItemSchema.parse({ particulars: "" }),
       aamTableItemSchema.parse({ particulars: "Pass any such other or further order(s) as this Hon'ble Court may deem fit in the facts and circumstances of this case." })
   ]),
@@ -353,15 +353,15 @@ export const draftoProjectSchema = z.object({
     condonationOfDelay: z.object({
       active: z.boolean().default(false),
       delayDays: z.number().default(0),
-      grounds: z.array(iaGroundItemSchema).default([iaGroundItemSchema.parse({})]),
+      grounds: z.array(iaGroundItemSchema).default(() => [iaGroundItemSchema.parse({})]),
     }).default({}),
     condonationOfDelayInRefiling: z.object({
       active: z.boolean().default(false),
       delayDays: z.union([z.number(), z.string()]).default(""),
-      grounds: z.array(iaGroundItemSchema).default([iaGroundItemSchema.parse({})]),
+      grounds: z.array(iaGroundItemSchema).default(() => [iaGroundItemSchema.parse({})]),
     }).default({}),
     additionalDocuments: z.boolean().default(false),
-    additionalDocumentsGrounds: z.array(aamTableItemSchema).default([aamTableItemSchema.parse({})]),
+    additionalDocumentsGrounds: z.array(aamTableItemSchema).default(() => [aamTableItemSchema.parse({})]),
     exemptionCertifiedCopy: z.object({
         active: z.boolean().default(true),
         hasApplied: z.enum(["yes", "no"]).default("yes"),
@@ -379,13 +379,13 @@ export const draftoProjectSchema = z.object({
     }).default({}),
     exemptionFromSurrendering: z.object({
       active: z.boolean().default(false),
-      grounds: z.array(iaGroundItemSchema).default([iaGroundItemSchema.parse({})]),
+      grounds: z.array(iaGroundItemSchema).default(() => [iaGroundItemSchema.parse({})]),
     }).default({}),
     // Criminal appeals only: suspension of the sentence pending the appeal,
     // under S.389 CrPC. Never offered for a civil appeal or for an SLP.
     suspensionOfSentence: z.object({
       active: z.boolean().default(false),
-      grounds: z.array(iaGroundItemSchema).default([iaGroundItemSchema.parse({})]),
+      grounds: z.array(iaGroundItemSchema).default(() => [iaGroundItemSchema.parse({})]),
     }).default({}),
   }).default({}),
   customIas: z.array(customIaSchema).default([]),
@@ -475,7 +475,7 @@ export const draftoProjectSchema = z.object({
     // Para 1 / Para 8 reliefs — single source of truth (the fixed residuary
     // "Pass such other/further orders…" is appended automatically in the doc,
     // so it is NOT stored here).
-    reliefs: z.array(aamTableItemSchema).default([aamTableItemSchema.parse({})]),
+    reliefs: z.array(aamTableItemSchema).default(() => [aamTableItemSchema.parse({})]),
     // Para 2 Jurisdiction — either/both declarations (each with optional custom
     // rider); when neither is set the Section-25 sentence prints and a Petition
     // for Transfer is triggered.
@@ -505,7 +505,7 @@ export const draftoProjectSchema = z.object({
     factsLodFingerprint: z.string().default(""),
     // Para 9 Interim Relief (NIL by default)
     interimNil: z.boolean().default(true),
-    interimReliefs: z.array(aamTableItemSchema).default([aamTableItemSchema.parse({})]),
+    interimReliefs: z.array(aamTableItemSchema).default(() => [aamTableItemSchema.parse({})]),
     // Para 11 postal orders for the Application Fee (custom; blank allowed)
     postalOrders: z.string().default(""),
     // Per-section sub-paragraph label styles. "decimal-sub" = 4.1/4.2 (parent
@@ -566,7 +566,7 @@ export const draftoProjectSchema = z.object({
     // Reliefs — single source of truth (lettered list), all user-authored
     // (including any quash relief; residuary prayer last). The full list prints
     // in the top reliefs block, Para 1 (inline) and the final Prayers.
-    reliefs: z.array(aamTableItemSchema).default([
+    reliefs: z.array(aamTableItemSchema).default(() => [
       aamTableItemSchema.parse({}),
       aamTableItemSchema.parse({ particulars: "Pass any such other order(s) as this Hon'ble Court may deem fit in the facts and circumstances of this case." }),
     ]),
@@ -593,7 +593,7 @@ export const draftoProjectSchema = z.object({
     factsLodFingerprint: z.string().default(""),
     // Assembly order of the reorderable front-matter components (Index stays
     // first, everything from the Synopsis & LoD onwards is fixed).
-    frontMatterOrder: z.array(z.enum(["notice", "urgency", "memo"])).default(["notice", "urgency", "memo"]),
+    frontMatterOrder: z.array(z.enum(["notice", "urgency", "memo"])).default(() => ["notice", "urgency", "memo"]),
     // Optionally split Synopsis and List of Dates onto separate pages.
     splitSynopsisAndLod: z.boolean().default(false),
     // "Filed by" advocate block (the High Court has no Advocate-on-Record).
@@ -647,10 +647,10 @@ export const draftoProjectSchema = z.object({
         signedAffidavit: collyDocumentSchema.pick({ file: true, filePath: true }).default({}),
         // Optional title override; empty = the standard title in wp-actions.ts.
         title: z.string().default(""),
-        body: z.array(aamTableItemSchema).default([
+        body: z.array(aamTableItemSchema).default(() => [
           aamTableItemSchema.parse({ particulars: "The Petitioner has a strong prima facie case and the balance of convenience lies in favour of the Petitioner. Irreparable injury would be caused to the Petitioner if the operation of the Impugned Order is not stayed during the pendency of the writ petition." }),
         ]),
-        prayers: z.array(aamTableItemSchema).default([
+        prayers: z.array(aamTableItemSchema).default(() => [
           aamTableItemSchema.parse({ particulars: "Stay the operation of the Impugned Order during the pendency of the present writ petition; and" }),
           aamTableItemSchema.parse({ particulars: "Pass any such other order(s) as this Hon’ble Court may deem fit in the facts and circumstances of this case." }),
         ]),
@@ -662,10 +662,10 @@ export const draftoProjectSchema = z.object({
         signedAffidavit: collyDocumentSchema.pick({ file: true, filePath: true }).default({}),
         // Optional title override; empty = the standard title in wp-actions.ts.
         title: z.string().default(""),
-        body: z.array(aamTableItemSchema).default([
+        body: z.array(aamTableItemSchema).default(() => [
           aamTableItemSchema.parse({ particulars: "Only those facts essential to the present Petition have been detailed in the Synopsis and List of Dates, which are nonetheless lengthy in view of the complex and intricate set of facts and circumstances of the present case." }),
         ]),
-        prayers: z.array(aamTableItemSchema).default([
+        prayers: z.array(aamTableItemSchema).default(() => [
           aamTableItemSchema.parse({ particulars: "Permit the Petitioner to file a lengthy Synopsis and List of Dates and exempt the Petitioner from complying with the applicable rules pertaining to filing a brief Synopsis and List of Dates; and" }),
           aamTableItemSchema.parse({ particulars: "Pass any such other order(s) as this Hon’ble Court may deem fit in the facts and circumstances of this case." }),
         ]),
@@ -677,10 +677,10 @@ export const draftoProjectSchema = z.object({
         signedAffidavit: collyDocumentSchema.pick({ file: true, filePath: true }).default({}),
         // Optional title override; empty = the standard title in wp-actions.ts.
         title: z.string().default(""),
-        body: z.array(aamTableItemSchema).default([
+        body: z.array(aamTableItemSchema).default(() => [
           aamTableItemSchema.parse({ particulars: "The annexures to the writ petition are being filed on an urgent basis; some may not be legible or clear, or available as certified or true typed copies with the prescribed margins and spacing. The Petitioner undertakes to furnish clear/typed copies of the same if so directed by this Hon’ble Court." }),
         ]),
-        prayers: z.array(aamTableItemSchema).default([
+        prayers: z.array(aamTableItemSchema).default(() => [
           aamTableItemSchema.parse({ particulars: "Exempt the Petitioner from filing legible/clear copies, certified copies or true typed copies of the annexures to the writ petition; and" }),
           aamTableItemSchema.parse({ particulars: "Pass any such other order(s) as this Hon’ble Court may deem fit in the facts and circumstances of this case." }),
         ]),

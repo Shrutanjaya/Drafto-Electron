@@ -1010,6 +1010,41 @@ function PdfGenerationDialogContent({ onClose, onGeneratingChange }: { onClose: 
             // ── Multi-volume result (separate PDFs) ────────────────────────────
             if (result.success && result.volumes && result.volumes.length > 0) {
                 setProgress(100);
+
+                // If OCR is enabled, run OCR on each volume before saving
+                if (enableOcr && window.electron?.processOcr) {
+                    setIsGenerating(false);
+                    setIsProcessingOcr(true);
+                    try {
+                        for (let i = 0; i < result.volumes.length; i++) {
+                            if (cancelledRef.current) return;
+                            const vol = result.volumes[i];
+                            try {
+                                const ocrResult = await window.electron.processOcr(vol.pdf);
+                                if (cancelledRef.current) return;
+                                if (!ocrResult.success) {
+                                    if (ocrResult.error === 'cancelled') return;
+                                    throw new Error(ocrResult.error || `OCR failed for ${vol.label}`);
+                                }
+                                vol.pdf = ocrResult.pdf;
+                            } catch (ocrError) {
+                                if (cancelledRef.current) return;
+                                console.error(`OCR processing failed for ${vol.label}:`, ocrError);
+                                const ocrMsg = ocrError instanceof Error ? ocrError.message : `OCR failed for ${vol.label}. Saving original PDF.`;
+                                toast({
+                                    title: `OCR Failed (${vol.label})`,
+                                    description: ocrMsg,
+                                    variant: "destructive",
+                                });
+                            }
+                        }
+                    } finally {
+                        setIsProcessingOcr(false);
+                    }
+                }
+
+                if (cancelledRef.current) return;
+
                 const _firstWords = (s: string, n: number) => s.trim().split(/\s+/).slice(0, n).join(' ');
                 const _pet = projectData.petitioners?.[0]?.name?.trim();
                 const _res = projectData.respondents?.[0]?.name?.trim();

@@ -206,7 +206,23 @@ function AamTableInner({ name, defaultRows = 10, disabled = false, labelMode = "
   const { fields, append, remove, move, insert, replace } = useFieldArray({
     control: form.control,
     name: name,
+    keyName: "_rhfId",
   })
+
+  // Stable React / dnd-kit keys based on each row's domain `id` (deduped with
+  // `_rhfId` fallback) so undo/redo and replace() never unmount/remount
+  // unchanged TipTap editors.
+  const rowKeys = React.useMemo(() => {
+    const seen = new Set<string>();
+    return fields.map((f: any) => {
+      const base = typeof f?.id === "string" && f.id ? f.id : f._rhfId;
+      if (!seen.has(base)) {
+        seen.add(base);
+        return base;
+      }
+      return f._rhfId;
+    });
+  }, [fields]);
 
   // Watch rows only when annexures are enabled on this table so we can number
   // annexures sequentially across all rows of this application.
@@ -381,9 +397,9 @@ function AamTableInner({ name, defaultRows = 10, disabled = false, labelMode = "
   const handleDragEnd = (event: DragEndEvent) => {
     const {active, over} = event;
 
-    if (active.id !== over?.id) {
-      const oldIndex = fields.findIndex(field => field.id === active.id);
-      const newIndex = fields.findIndex(field => field.id === over!.id);
+    if (over && active.id !== over.id) {
+      const oldIndex = rowKeys.indexOf(String(active.id));
+      const newIndex = rowKeys.indexOf(String(over.id));
       if (oldIndex < 0 || newIndex < 0) return;
 
       // Snapshot BEFORE the move, then re-assert the intended order afterwards.
@@ -426,16 +442,17 @@ function AamTableInner({ name, defaultRows = 10, disabled = false, labelMode = "
                 </TableRow>
               </TableHeader>
               <SortableContext
-                items={fields}
+                items={rowKeys}
                 strategy={verticalListSortingStrategy}
               >
                 <TableBody>
                     {fields.map((item, index) => {
+                      const rowKey = rowKeys[index];
                       const isHeading = allowHeadings && !!labelRows[index]?.isHeading;
                       return (
-                      <React.Fragment key={item.id}>
+                      <React.Fragment key={rowKey}>
                       {allowHeadings && <InsertHeadingStrip at={index} />}
-                      <SortableRow id={item.id}>
+                      <SortableRow id={rowKey}>
                         <TableCell className={cn("font-medium text-xs align-middle p-0 text-center", isHeading && "text-muted-foreground")}>
                           {isHeading ? headingLabelFor(labelRows, index, headingStyle) : rowLabel(index)}
                         </TableCell>

@@ -38,17 +38,6 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-  AlertDialogTrigger,
-} from "@/components/ui/alert-dialog";
 import { cn } from "@/lib/utils";
 import { isScWpFamily } from "@/lib/court-family";
 import { factsAnnexureSentenceParts } from "@/lib/wp/wp-facts";
@@ -567,31 +556,16 @@ function InlineAnnexureCard({
         </Button>
 
         {/* Delete Annexure Action */}
-        <AlertDialog>
-          <AlertDialogTrigger asChild>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              className="h-5 w-5 text-muted-foreground hover:text-destructive transition-colors"
-              title="Delete annexure"
-            >
-              <Trash2 className="h-3 w-3" />
-            </Button>
-          </AlertDialogTrigger>
-          <AlertDialogContent>
-            <AlertDialogHeader>
-              <AlertDialogTitle>Delete Annexure {annexPrefix}-{pNumber !== undefined ? pNumber : ""}?</AlertDialogTitle>
-              <AlertDialogDescription>
-                This will remove this annexure from the date entry. You can undo this action if needed.
-              </AlertDialogDescription>
-            </AlertDialogHeader>
-            <AlertDialogFooter>
-              <AlertDialogCancel>Cancel</AlertDialogCancel>
-              <AlertDialogAction onClick={onRemove}>Delete</AlertDialogAction>
-            </AlertDialogFooter>
-          </AlertDialogContent>
-        </AlertDialog>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          onClick={onRemove}
+          className="h-5 w-5 text-muted-foreground hover:text-destructive transition-colors"
+          title="Delete annexure"
+        >
+          <Trash2 className="h-3 w-3" />
+        </Button>
       </div>
 
       {/* Expandable Custom Rider Textarea */}

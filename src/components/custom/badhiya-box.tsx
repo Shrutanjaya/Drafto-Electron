@@ -246,7 +246,7 @@ const TabHandler = Extension.create({
         }
         return false;
       },
-      'Ctrl-h': ({ editor }) => {
+      'Ctrl-Shift-h': ({ editor }) => {
         editor.chain().focus().toggleHighlight({ color: '#fef08a' }).run();
         return true;
       },

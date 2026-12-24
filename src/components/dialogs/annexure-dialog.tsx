@@ -49,7 +49,6 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from "@/components/ui/tooltip"
-import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
 import { FIND_REVEAL_EVENT, getPendingReveal } from "@/lib/find-reveal";
 import { isScWpFamily } from "@/lib/court-family";
 
@@ -677,31 +676,17 @@ function AnnexureDialogInner({ lodIndex, children, annexureNumberingMap, rowsNam
                               </FormItem>
                             )}
                           />
-                          <AlertDialog>
-                            <AlertDialogTrigger asChild>
-                              <Button
-                                  type="button"
-                                  variant="ghost"
-                                  size="icon"
-                                  className="text-destructive hover:text-destructive h-6 w-6"
-                              >
-                                  <Trash2 className="h-3.5 w-3.5" />
-                                  <span className="sr-only">Remove Annexure</span>
-                              </Button>
-                            </AlertDialogTrigger>
-                            <AlertDialogContent>
-                              <AlertDialogHeader>
-                                <AlertDialogTitle>Are you sure?</AlertDialogTitle>
-                                <AlertDialogDescription>
-                                  This action cannot be undone. This will permanently delete this annexure.
-                                </AlertDialogDescription>
-                              </AlertDialogHeader>
-                              <AlertDialogFooter>
-                                <AlertDialogCancel>Cancel</AlertDialogCancel>
-                                <AlertDialogAction onClick={() => removeAnnex(index)}>Delete</AlertDialogAction>
-                              </AlertDialogFooter>
-                            </AlertDialogContent>
-                          </AlertDialog>
+                          <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon"
+                              onClick={() => removeAnnex(index)}
+                              className="text-destructive hover:text-destructive h-6 w-6"
+                              title="Remove annexure"
+                          >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              <span className="sr-only">Remove Annexure</span>
+                          </Button>
                         </div>
                         {isIoDoctype && currentAnnexure.isColly && (
                           <CollyConstituents lodIndex={lodIndex} annexIndex={index} rowsName={rowsName} />

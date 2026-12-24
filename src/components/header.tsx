@@ -19,6 +19,7 @@ import {
   GitFork,
   FileUp,
   Pencil,
+  Home,
 } from "lucide-react";
 import { saveAs } from "file-saver";
 
@@ -189,11 +190,13 @@ function ProjectNameField({
   name,
   chosen,
   filePath,
+  saveStatus,
   onCommit,
 }: {
   name: string;
   chosen: boolean;
   filePath: string | null;
+  saveStatus?: string;
   onCommit: (typed: string) => Promise<boolean>;
 }) {
   const [editing, setEditing] = useState(false);
@@ -246,7 +249,7 @@ function ProjectNameField({
   }
 
   return (
-    <div className="flex min-w-0 flex-1 justify-center px-3">
+    <div className="flex min-w-0 flex-1 items-center justify-center gap-2 px-3">
       <button
         type="button"
         onClick={() => { busyRef.current = false; setEditing(true); }}
@@ -260,8 +263,79 @@ function ProjectNameField({
         <span className="truncate">{name}</span>
         <Pencil className="h-2.5 w-2.5 shrink-0 opacity-0 transition-opacity group-hover:opacity-60" />
       </button>
+      {saveStatus && (
+        <span
+          title={
+            saveStatus === "Unsaved"
+              ? (() => {
+                  const interval = getSettings().autosaveInterval;
+                  return interval > 0
+                    ? `Unsaved changes — autosaves every ${interval}s (Ctrl+S to save now)`
+                    : "Unsaved changes — autosave is turned off in Settings (press Ctrl+S to save)";
+                })()
+              : "All changes saved"
+          }
+          className={cn(
+            "hidden sm:inline-flex shrink-0 items-center gap-1 text-[10px] select-none",
+            saveStatus === "Unsaved" ? "text-amber-600 dark:text-amber-400 font-medium" : "text-muted-foreground"
+          )}
+        >
+          {saveStatus === "Unsaved" && <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />}
+          {saveStatus}
+        </span>
+      )}
     </div>
   );
+}
+
+export type PendingOpenAction =
+  | { type: "path"; filePath: string }
+  | { type: "file"; file: File }
+  | null;
+
+function hasMeaningfulProjectContent(data: DraftoProject): boolean {
+  const hasText = (v: unknown) =>
+    typeof v === "string" &&
+    v.replace(/<[^>]*>/g, "").replace(/&nbsp;/g, " ").trim().length > 0;
+
+  if ((data.petitioners || []).some((p) => hasText(p?.name) || hasText(p?.address))) return true;
+  if ((data.respondents || []).some((r) => hasText(r?.name) || hasText(r?.address))) return true;
+  if (hasText(data.synopsis)) return true;
+  if (
+    (data.listOfDates || []).some(
+      (r) => hasText(r?.date) || hasText(r?.event) || hasText(r?.heading) || (r?.annexures && r.annexures.length > 0)
+    )
+  ) {
+    return true;
+  }
+  if ((data.questionsOfLaw || []).some((r) => hasText(r?.particulars))) return true;
+  if ((data.grounds || []).some((r) => hasText(r?.particulars) || hasText(r?.heading))) return true;
+  if ((data.impugnedOrders || []).some((io) => hasText(io?.caseNumber) || hasText(io?.court) || hasText(io?.customCourt))) return true;
+  if (hasText(data.wp?.facts)) return true;
+  if (
+    (data.wp?.factsRows || []).some(
+      (r) => hasText(r?.event) || hasText(r?.heading) || (r?.annexures && r.annexures.length > 0)
+    )
+  ) {
+    return true;
+  }
+  if (hasText(data.oa?.facts)) return true;
+  if (
+    (data.oa?.factsRows || []).some(
+      (r) => hasText(r?.event) || hasText(r?.heading) || (r?.annexures && r.annexures.length > 0)
+    )
+  ) {
+    return true;
+  }
+  if (
+    hasText(data.advocate?.aorName) ||
+    hasText(data.wp?.advocate?.name) ||
+    hasText(data.oa?.advocate?.name) ||
+    hasText(data.deponent?.name)
+  ) {
+    return true;
+  }
+  return false;
 }
 
 interface HeaderProps {
@@ -269,6 +343,9 @@ interface HeaderProps {
     redo: () => void;
     canUndo: boolean;
     canRedo: boolean;
+    pendingOpen?: PendingOpenAction;
+    onPendingOpenConsumed?: () => void;
+    onGoHome?: () => void;
 }
 
 type DocType = "ci" | "or" | "cior" | "lp" | "slod" | "slp" | "pdf" | "ia" | "filingMemo" | "appendix" | "vakalatnama" | "advocateChecklist";
@@ -298,7 +375,15 @@ const scWpDraftOptions = [
 
 type DraftSelection = Record<typeof draftOptions[number]['id'], boolean>;
 
-export function Header({ undo, redo, canUndo, canRedo }: HeaderProps) {
+export function Header({
+  undo,
+  redo,
+  canUndo,
+  canRedo,
+  pendingOpen,
+  onPendingOpenConsumed,
+  onGoHome,
+}: HeaderProps) {
   const form = useFormContext<DraftoProject>();
   const { toast } = useToast();
   const { user, signOut } = useAuthContext();
@@ -323,6 +408,10 @@ export function Header({ undo, redo, canUndo, canRedo }: HeaderProps) {
   // party-derived name is only a suggestion: the moment the user types their
   // own, `nameOverride` is set and nothing regenerates it.
   const [nameOverride, setNameOverride] = useState<string | null>(null);
+  const nameOverrideRef = useRef<string | null>(null);
+  useEffect(() => {
+    nameOverrideRef.current = nameOverride;
+  }, [nameOverride]);
   // A rename in flight must not be undone by an autosave firing a second later
   // and re-creating the file under its old name.
   const renamingRef = useRef(false);
@@ -344,15 +433,10 @@ export function Header({ undo, redo, canUndo, canRedo }: HeaderProps) {
   useEffect(() => {
     if (currentFilePath) pushRecentProject(currentFilePath);
   }, [currentFilePath]);
-  // Draft-type prompt (SLP vs Delhi HC writ petition). 'startup' fires once on
-  // launch; 'new' fires from the New Project action. null = closed.
+  // Draft-type prompt (SLP vs Delhi HC writ petition). Opened from Project → New Project.
   const [modeDialog, setModeDialog] = useState<null | "startup" | "new">(null);
 
-  // Prompt for the draft type on app launch — dev only. In production the WP
-  // mode is hidden, so there is no prompt and the app opens straight into the
-  // SLP interface (unchanged customer experience).
-  useEffect(() => { if (WP_ENABLED || OA_ENABLED) setModeDialog("startup"); }, []);
-
+  const hasMountedRef = useRef(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   
   // Ctrl+S keyboard shortcut for save
@@ -377,13 +461,62 @@ export function Header({ undo, redo, canUndo, canRedo }: HeaderProps) {
         setUpdateAvailable(true);
       }
     });
-    window.electron.onAuUpdateAvailable?.(() => {
+    const disposers: Array<(() => void) | void> = [];
+    disposers.push(window.electron.onAuUpdateAvailable?.(() => {
       setUpdateAvailable(true);
-    });
-    window.electron.onAuUpdateDownloaded?.(() => {
+    }));
+    disposers.push(window.electron.onAuUpdateDownloaded?.(() => {
       setUpdateAvailable(true);
-    });
+    }));
+    return () => {
+      for (const dispose of disposers) {
+        if (typeof dispose === "function") dispose();
+      }
+    };
   // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Track unsaved edits via a lightweight revision counter (avoids form.reset side-effects during autosave)
+  const dirtyRevRef = useRef(0);
+  const savedRevRef = useRef(0);
+  const dirtySinceRef = useRef<number | null>(null);
+  const suppressDirtyRef = useRef(false);
+  const saveInFlightRef = useRef(false);
+  const [saveStatusText, setSaveStatusText] = useState<string>("");
+
+  useEffect(() => {
+    const sub = form.watch(() => {
+      if (suppressDirtyRef.current) return;
+      if (dirtyRevRef.current <= savedRevRef.current || dirtySinceRef.current === null) {
+        dirtySinceRef.current = Date.now();
+      }
+      dirtyRevRef.current += 1;
+      setSaveStatusText("Unsaved");
+    });
+    return () => sub.unsubscribe();
+  }, [form]);
+
+  const markClean = (label = "") => {
+    savedRevRef.current = dirtyRevRef.current;
+    dirtySinceRef.current = null;
+    setSaveStatusText(label);
+  };
+
+  const confirmDiscardUnsaved = (): boolean => {
+    if (dirtyRevRef.current <= savedRevRef.current) return true;
+    return window.confirm("You have unsaved changes in the current project. Discard them and continue?");
+  };
+
+  // Warn before closing tab/window with unsaved edits
+  useEffect(() => {
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (dirtyRevRef.current > savedRevRef.current) {
+        e.preventDefault();
+        e.returnValue = "";
+      }
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
   }, []);
 
   // Keep a stable ref to currentFilePath so the lock-file cleanup doesn't re-register listeners
@@ -395,36 +528,55 @@ export function Header({ undo, redo, canUndo, canRedo }: HeaderProps) {
     (window as unknown as { __draftoProjectPath?: string | null }).__draftoProjectPath = currentFilePath;
   }, [currentFilePath]);
 
-  // Handle files opened via OS (double-click or second-instance) — register once on mount
+  // Release advisory lock on window close (OS file-open listener lives in DraftoClientInner)
   useEffect(() => {
-    if (!window.electron?.onOpenFilePath) return;
-    window.electron.onOpenFilePath((fp: string) => handleLoadFromPathRef.current(fp));
     const cleanup = () => {
       if (currentFilePathRef.current) window.electron?.deleteLockFile?.(currentFilePathRef.current);
     };
     window.addEventListener('beforeunload', cleanup);
-    return () => window.removeEventListener('beforeunload', cleanup);
-  // eslint-disable-next-line react-hooks/exhaustive-deps
+    return () => {
+      window.removeEventListener('beforeunload', cleanup);
+    };
   }, []);
 
   // Keep a ref to handleSave so the autosave interval always calls the latest version
-  // (initialized with a no-op; updated immediately via the effect below once handleSave is in scope)
-  const handleSaveRef = useRef<() => void>(() => {});
-  const handleLoadFromPathRef = useRef<(fp: string) => void>(() => {});
+  const handleSaveRef = useRef<(opts?: { silent?: boolean }) => Promise<boolean>>(async () => true);
+  const handleLoadFromPathRef = useRef<(fp: string, opts?: { skipConfirm?: boolean }) => void>(() => {});
+  const loadBrowserFileRef = useRef<(file: File, opts?: { skipConfirm?: boolean }) => void>(() => {});
 
-  // Autosave: fires every second and triggers a save once the configured interval elapses
+  // Dirty-only silent autosave using real wall-clock time (immune to Chromium
+  // background timer throttling) plus flush-on-blur when autosave is enabled.
+  // Never creates an empty "Untitled" file on disk before real content is drafted.
   useEffect(() => {
-    let elapsed = 0;
-    const tick = setInterval(() => {
-      elapsed += 1;
+    const tryAutosave = (force = false) => {
       const { autosaveInterval } = getSettings();
-      if (autosaveInterval > 0 && elapsed >= autosaveInterval) {
-        elapsed = 0;
-        handleSaveRef.current();
+      if (autosaveInterval <= 0) return;
+      if (dirtyRevRef.current <= savedRevRef.current) return;
+      if (saveInFlightRef.current || renamingRef.current) return;
+      if (
+        !currentFilePathRef.current &&
+        !nameOverrideRef.current &&
+        !hasMeaningfulProjectContent(form.getValues())
+      ) {
+        return;
       }
-    }, 1000);
-    return () => clearInterval(tick);
-  }, []);
+      const since = dirtySinceRef.current;
+      if (!force && (since === null || Date.now() - since < autosaveInterval * 1000)) return;
+      void handleSaveRef.current({ silent: true });
+    };
+
+    const tick = setInterval(() => tryAutosave(false), 1000);
+    const onBlur = () => tryAutosave(true);
+    const onVis = () => { if (document.hidden) tryAutosave(true); };
+
+    window.addEventListener("blur", onBlur);
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      clearInterval(tick);
+      window.removeEventListener("blur", onBlur);
+      document.removeEventListener("visibilitychange", onVis);
+    };
+  }, [form]);
   
   // Helper function to extract file paths from File objects for Electron
   // Reads the .path property that pickFile() attaches to every File object,
@@ -556,129 +708,177 @@ export function Header({ undo, redo, canUndo, canRedo }: HeaderProps) {
     }
   };
 
-  const handleSave = async () => {
-    // An autosave landing in the middle of a rename would write the file back
-    // under its old name and quietly undo it.
-    if (renamingRef.current) return;
-    const data = form.getValues();
-    const petitionerName = projectName;
+  const handleSave = async (opts?: { silent?: boolean }): Promise<boolean> => {
+    const silent = !!opts?.silent;
+    // An autosave landing in the middle of a rename or another save must wait/skip
+    if (renamingRef.current || saveInFlightRef.current) return false;
+    saveInFlightRef.current = true;
+    const targetRev = dirtyRevRef.current;
 
-    // Extract file paths and serialize (File objects are stripped; paths are preserved)
-    const dataWithPaths = extractFilePaths(data);
-    const jsonString = JSON.stringify(dataWithPaths, null, 2);
+    const finishSuccess = () => {
+      savedRevRef.current = Math.max(savedRevRef.current, targetRev);
+      const stillDirty = dirtyRevRef.current > savedRevRef.current;
+      dirtySinceRef.current = stillDirty ? Date.now() : null;
+      const timeStr = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+      setSaveStatusText(stillDirty ? "Unsaved" : `Saved ${timeStr}`);
+      if (!silent) toast({ variant: "success", title: "Saved" });
+    };
 
-    // Shared-path save (overwrite file in-place)
-    if (currentFilePath && window.electron?.saveProjectToPath) {
-      try {
-        await window.electron.saveProjectToPath({ filePath: currentFilePath, content: jsonString });
-        toast({ variant: "success", title: "Saved" });
-        return;
-      } catch (err) {
-        console.error("Shared path save failed:", err);
-        toast({ variant: "destructive", title: "Save Failed", description: String(err) });
-        return;
-      }
-    }
-
-    // If user has configured a default .drafto folder, save there on first save
-    const defaultDraftoPath = getSettings().defaultDraftoPath;
-    if (defaultDraftoPath && window.electron?.saveProjectToPath) {
-      try {
-        const { path: destPath, name: usedName } = await freeFilePath(defaultDraftoPath, petitionerName, projectExtensionFor(data));
-        await window.electron.saveProjectToPath({ filePath: destPath, content: jsonString });
-        setCurrentFilePath(destPath);
-        if (usedName !== petitionerName) {
-          toast({
-            title: "Saved under a different name",
-            description: `“${petitionerName}” was already taken in that folder, so this project is “${usedName}”. Rename it at the top if you'd rather.`,
-          });
-        }
-        if (window.electron.writeLockFile) await window.electron.writeLockFile(destPath);
-        toast({ variant: "success", title: "Saved" });
-        return;
-      } catch (err) {
-        console.error("Default drafto path save failed, falling back:", err);
-      }
-    }
-
-    // Local save (userData/projects/)
     try {
-      if (typeof window !== "undefined" && window.electron?.saveProject) {
-        const savedPath = await window.electron.saveProject({
-          petitionerName,
-          content: jsonString,
-          extension: projectExtensionFor(data),
-        });
-        if (savedPath) setCurrentFilePath(savedPath);
-        toast({ variant: "success", title: "Saved" });
-        return;
-      }
-    } catch (err) {
-      console.error("Electron save failed, falling back to download:", err);
-    }
+      const data = form.getValues();
+      const petitionerName = projectName;
 
-    const blob = new Blob([jsonString], { type: "application/json" });
-    saveAs(blob, `${petitionerName}.${projectExtensionFor(data)}`);
-    toast({ variant: "success", title: "Saved" });
+      // Extract file paths and serialize (File objects are stripped; paths are preserved)
+      const dataWithPaths = extractFilePaths(data);
+      const jsonString = JSON.stringify(dataWithPaths, null, 2);
+
+      // Shared-path save (overwrite file in-place atomically)
+      if (currentFilePath && window.electron?.saveProjectToPath) {
+        try {
+          await window.electron.saveProjectToPath({ filePath: currentFilePath, content: jsonString });
+          finishSuccess();
+          return true;
+        } catch (err) {
+          console.error("Shared path save failed:", err);
+          toast({ variant: "destructive", title: "Save Failed", description: String(err) });
+          return false;
+        }
+      }
+
+      // If user has configured a default .drafto folder, save there on first save
+      const defaultDraftoPath = getSettings().defaultDraftoPath;
+      if (defaultDraftoPath && window.electron?.saveProjectToPath) {
+        try {
+          const { path: destPath, name: usedName } = await freeFilePath(defaultDraftoPath, petitionerName, projectExtensionFor(data));
+          await window.electron.saveProjectToPath({ filePath: destPath, content: jsonString });
+          setCurrentFilePath(destPath);
+          if (usedName !== petitionerName) {
+            toast({
+              title: "Saved under a different name",
+              description: `“${petitionerName}” was already taken in that folder, so this project is “${usedName}”. Rename it at the top if you'd rather.`,
+            });
+          }
+          if (window.electron.writeLockFile) await window.electron.writeLockFile(destPath);
+          finishSuccess();
+          return true;
+        } catch (err) {
+          console.error("Default drafto path save failed, falling back:", err);
+        }
+      }
+
+      // Local save (userData/projects/)
+      try {
+        if (typeof window !== "undefined" && window.electron?.saveProject) {
+          const savedPath = await window.electron.saveProject({
+            petitionerName,
+            content: jsonString,
+            extension: projectExtensionFor(data),
+          });
+          if (savedPath) setCurrentFilePath(savedPath);
+          finishSuccess();
+          return true;
+        }
+      } catch (err) {
+        console.error("Electron save failed, falling back to download:", err);
+        if (silent) return false; // Never trigger a browser Save-As download popup on background autosave
+      }
+
+      if (silent) return false;
+      const blob = new Blob([jsonString], { type: "application/json" });
+      saveAs(blob, `${petitionerName}.${projectExtensionFor(data)}`);
+      finishSuccess();
+      return true;
+    } finally {
+      saveInFlightRef.current = false;
+    }
   };
 
   // Keep the ref current so the autosave interval always calls the latest handleSave closure
   useEffect(() => { handleSaveRef.current = handleSave; });
   // Keep the ref current so the OS file-open listener always calls the latest handleLoadFromPath
   useEffect(() => { handleLoadFromPathRef.current = handleLoadFromPath; });
+  useEffect(() => { loadBrowserFileRef.current = loadBrowserFile; });
+
+  // Consume any file-open action handed off from the Welcome Hub or OS double-click
+  // (declared after the ref-sync effects so handleLoadFromPathRef is ready on mount)
+  useEffect(() => {
+    const isInitialMount = !hasMountedRef.current;
+    hasMountedRef.current = true;
+    if (!pendingOpen) return;
+    const action = pendingOpen;
+    onPendingOpenConsumed?.();
+    if (action.type === "path") {
+      handleLoadFromPathRef.current(action.filePath, { skipConfirm: isInitialMount });
+    } else if (action.type === "file") {
+      loadBrowserFileRef.current(action.file, { skipConfirm: isInitialMount });
+    }
+  }, [pendingOpen, onPendingOpenConsumed]);
 
   // Listen for programmatic save requests (e.g. before app restart/update)
   useEffect(() => {
     const handleSaveRequest = async (e: Event) => {
-      const customEvent = e as CustomEvent<{ callback?: () => void }>;
+      const customEvent = e as CustomEvent<{ handled?: boolean; callback?: (ok: boolean) => void }>;
+      if (customEvent.detail) customEvent.detail.handled = true;
+      let ok = true;
       try {
-        await handleSaveRef.current();
+        if (dirtyRevRef.current > savedRevRef.current) {
+          ok = await handleSaveRef.current({ silent: true });
+        }
       } catch (err) {
         console.error("Save before restart failed:", err);
+        ok = false;
       } finally {
-        customEvent.detail?.callback?.();
+        customEvent.detail?.callback?.(ok);
       }
     };
     window.addEventListener("drafto-save-project", handleSaveRequest);
     return () => window.removeEventListener("drafto-save-project", handleSaveRequest);
   }, []);
 
+  const loadBrowserFile = (file: File, opts?: { skipConfirm?: boolean }) => {
+    if (!opts?.skipConfirm && !confirmDiscardUnsaved()) return;
+    const reader = new FileReader();
+    reader.onload = async (e) => {
+      try {
+        const content = e.target?.result as string;
+        const data = JSON.parse(content);
+        
+        // If running in Electron, restore File objects from saved paths
+        if (window.electron?.readFileByPath) {
+          await restoreFilesFromPaths(data);
+        }
+        
+        sanitizeLoadedProjectEnums(data);
+        const validatedData = draftoProjectSchema.parse(data);
+        bumpStaleAdvocateDates(validatedData);
+        suppressDirtyRef.current = true;
+        form.reset(validatedData);
+        suppressDirtyRef.current = false;
+        markClean();
+        window.dispatchEvent(new CustomEvent('drafto-reset-history'));
+        setCurrentFilePath(null);
+        setNameOverride(stemOf(file.name) || null);
+        noticeIfUncovered(validatedData);
+        toast({ title: "Project Loaded", description: "Your project has been loaded successfully." });
+      } catch (error) {
+        console.error("Load error:", error);
+        toast({ variant: "destructive", title: "Load Failed", description: "The selected file is not a valid .drafto project." });
+      }
+    };
+    reader.readAsText(file);
+  };
+
   const handleLoad = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     if (file) {
-      const reader = new FileReader();
-      reader.onload = async (e) => {
-        try {
-          const content = e.target?.result as string;
-          const data = JSON.parse(content);
-          
-          // If running in Electron, restore File objects from saved paths
-          if (window.electron?.readFileByPath) {
-            await restoreFilesFromPaths(data);
-          }
-          
-          sanitizeLoadedProjectEnums(data);
-          const validatedData = draftoProjectSchema.parse(data);
-          bumpStaleAdvocateDates(validatedData);
-          form.reset(validatedData);
-          window.dispatchEvent(new CustomEvent('drafto-reset-history'));
-          setCurrentFilePath(null);
-          setNameOverride(stemOf(file.name) || null);
-          noticeIfUncovered(validatedData);
-          toast({ title: "Project Loaded", description: "Your project has been loaded successfully." });
-        } catch (error) {
-          console.error("Load error:", error);
-          toast({ variant: "destructive", title: "Load Failed", description: "The selected file is not a valid .drafto project." });
-        } finally {
-          // allow reloading the same file again
-          if (event.target) event.target.value = "";
-        }
-      };
-      reader.readAsText(file);
+      loadBrowserFile(file);
+      // allow reloading the same file again
+      event.target.value = "";
     }
   };
 
   const handleLoadFromDialog = async (content: string) => {
+    if (!confirmDiscardUnsaved()) return;
     try {
       const data = JSON.parse(content);
       
@@ -690,7 +890,10 @@ export function Header({ undo, redo, canUndo, canRedo }: HeaderProps) {
       sanitizeLoadedProjectEnums(data);
       const validatedData = draftoProjectSchema.parse(data);
       bumpStaleAdvocateDates(validatedData);
+      suppressDirtyRef.current = true;
       form.reset(validatedData);
+      suppressDirtyRef.current = false;
+      markClean();
       window.dispatchEvent(new CustomEvent('drafto-reset-history'));
       // Release lock on any previously open file
       if (currentFilePath && window.electron?.deleteLockFile) {
@@ -710,8 +913,9 @@ export function Header({ undo, redo, canUndo, canRedo }: HeaderProps) {
    * Checks for an advisory lock, loads, restores File objects, resets the form,
    * writes our own lock, and tracks the current file path.
    */
-  const handleLoadFromPath = async (filePath: string) => {
+  const handleLoadFromPath = async (filePath: string, opts?: { skipConfirm?: boolean }) => {
     if (!window.electron) return;
+    if (!opts?.skipConfirm && !confirmDiscardUnsaved()) return;
     try {
       // Release lock on the previously open file before switching
       if (currentFilePath && currentFilePath !== filePath && window.electron.deleteLockFile) {
@@ -736,7 +940,10 @@ export function Header({ undo, redo, canUndo, canRedo }: HeaderProps) {
       sanitizeLoadedProjectEnums(data);
       const validatedData = draftoProjectSchema.parse(data);
       bumpStaleAdvocateDates(validatedData);
+      suppressDirtyRef.current = true;
       form.reset(validatedData);
+      suppressDirtyRef.current = false;
+      markClean();
       window.dispatchEvent(new CustomEvent('drafto-reset-history'));
       setCurrentFilePath(filePath);
       setNameOverride(null);
@@ -864,9 +1071,13 @@ export function Header({ undo, redo, canUndo, canRedo }: HeaderProps) {
 
   // New Project now asks the user which document type to start.
   const handleNew = () => {
+    if (!confirmDiscardUnsaved()) return;
     if (WP_ENABLED || OA_ENABLED) { setModeDialog("new"); return; }
     // Production (WP hidden): New Project creates a blank SLP directly.
+    suppressDirtyRef.current = true;
     form.reset(newBlankProject("SLP"));
+    suppressDirtyRef.current = false;
+    markClean();
     setCurrentFilePath(null);
     setNameOverride(null);
     const defaultView = getSettings().slpTabView ?? 'splitter';
@@ -881,7 +1092,10 @@ export function Header({ undo, redo, canUndo, canRedo }: HeaderProps) {
     const reason = modeDialog;
     setModeDialog(null);
     if (reason === "startup" && courtType === form.getValues("courtType")) return;
+    suppressDirtyRef.current = true;
     form.reset(newBlankProject(courtType));
+    suppressDirtyRef.current = false;
+    markClean();
     setCurrentFilePath(null);
     setNameOverride(null);
     const defaultView = getSettings().slpTabView ?? 'splitter';
@@ -1387,16 +1601,41 @@ export function Header({ undo, redo, canUndo, canRedo }: HeaderProps) {
     });
   };
 
+  const handleGoHome = async () => {
+    if (!onGoHome) return;
+    if (!confirmDiscardUnsaved()) return;
+    if (currentFilePath && window.electron?.deleteLockFile) {
+      await window.electron.deleteLockFile(currentFilePath).catch(() => {});
+    }
+    markClean();
+    setCurrentFilePath(null);
+    setNameOverride(null);
+    onGoHome();
+  };
+
   return (
     <header className="flex h-12 items-center justify-between border-b bg-card px-2">
       <div className="flex items-center gap-1">
         <img src="./drafto-logo.png" alt="Drafto Logo" className="h-7 w-auto translate-x-0.5" />
         <h1 className="text-base font-bold" style={{ fontFamily: "Arial, Helvetica, sans-serif" }}>Drafto</h1>
+        {onGoHome && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            onClick={handleGoHome}
+            title="Back to Welcome Hub"
+            className="ml-1 h-8 w-8 text-muted-foreground hover:text-foreground"
+          >
+            <Home className="h-4 w-4" />
+          </Button>
+        )}
       </div>
       <ProjectNameField
         name={projectName}
         chosen={nameIsChosen}
         filePath={currentFilePath}
+        saveStatus={saveStatusText}
         onCommit={commitProjectName}
       />
       <div className="flex items-center gap-1">
@@ -1668,7 +1907,12 @@ export function Header({ undo, redo, canUndo, canRedo }: HeaderProps) {
         currentTargetProject={form.getValues()}
         onImport={handleImportData}
       />
-      <ModeSelectDialog open={modeDialog !== null} onSelect={applyDraftMode} />
+      <ModeSelectDialog
+        open={modeDialog !== null}
+        onSelect={applyDraftMode}
+        dismissible={modeDialog === "new"}
+        onClose={() => setModeDialog(null)}
+      />
     </header>
   );
 }

@@ -99,13 +99,13 @@ export function buildSearchableFields(values: DraftoProject): FieldDescriptor[] 
   }
 
   if (isDhcWp) {
-    ['name', 'firm', 'address', 'enrolment', 'email', 'phone'].forEach((k) => push(`wp.advocate.${k}`, 'Basic Details'));
+    ['name', 'firm', 'address', 'enrolmentNo', 'email', 'phone'].forEach((k) => push(`wp.advocate.${k}`, 'Basic Details'));
     push('wp.urgencyGrounds', 'Basic Details', true);
     pushStringLeaves((values as any).wp?.indexDisclosures, 'wp.indexDisclosures', 'Basic Details');
   }
 
   if (isCatOa) {
-    ['name', 'firm', 'address', 'enrolment', 'email', 'phone'].forEach((k) => push(`oa.advocate.${k}`, 'Basic Details'));
+    ['name', 'firm', 'address', 'enrolmentNo', 'email', 'phone'].forEach((k) => push(`oa.advocate.${k}`, 'Basic Details'));
     ['jurisdictionPostedNote', 'jurisdictionCauseNote', 'limitationCustom', 'limitationNote', 'postalOrders']
       .forEach((k) => push(`oa.${k}`, 'Basic Details'));
   }

@@ -117,6 +117,7 @@ function IaListRow({
   return (
     <button
       type="button"
+      data-ro-nav
       onClick={onClick}
       className={cn(
         "w-full text-left px-2 py-1.5 rounded-md text-xs transition-colors flex items-center gap-2",
@@ -204,7 +205,7 @@ function CustomIaListRow({
       "flex items-center gap-1 rounded-md text-xs transition-colors group",
       selected ? "bg-primary text-primary-foreground dark:text-white" : "hover:bg-muted text-foreground"
     )}>
-      <button type="button" onClick={onClick} className="flex items-center gap-2 flex-1 min-w-0 px-2 py-1.5">
+      <button type="button" data-ro-nav onClick={onClick} className="flex items-center gap-2 flex-1 min-w-0 px-2 py-1.5">
         <span className={cn(
           "h-2 w-2 rounded-full flex-shrink-0",
           selected ? "bg-green-300" : "bg-green-500"

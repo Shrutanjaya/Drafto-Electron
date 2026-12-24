@@ -482,7 +482,7 @@ export const EditorToolbar = () => {
             size="icon"
             onMouseDown={(e) => e.preventDefault()}
             className={cn('h-6 w-6 p-1 relative', isHighlightActive ? 'bg-accent' : '')}
-            title="Highlight (Ctrl+H)"
+            title="Highlight (Ctrl+Shift+H)"
           >
             <Highlighter className="h-3.5 w-3.5" />
             <span

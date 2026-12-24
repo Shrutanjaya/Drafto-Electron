@@ -9,6 +9,7 @@ interface DraftoFileInfo {
   size: number;
   parties?: string;
   caseNumber?: string;
+  courtType?: string;
 }
 
 interface ElectronAPI {
@@ -48,8 +49,8 @@ interface ElectronAPI {
   processOcr: (pdfBase64: string) => Promise<{ success: boolean; pdf?: string; error?: string }>;
   cancelOcr: () => Promise<void>;
   getPythonDepsStatus: () => Promise<{ ready: boolean; log: string[]; pythonCommand: string | null }>;
-  onPythonDepsLog: (cb: (msg: string) => void) => void;
-  onPythonDepsReady: (cb: (ready: boolean) => void) => void;
+  onPythonDepsLog: (cb: (msg: string) => void) => (() => void) | void;
+  onPythonDepsReady: (cb: (ready: boolean) => void) => (() => void) | void;
 
   // Shared-folder collaboration
   saveProjectToPath: (data: { filePath: string; content: string }) => Promise<string>;
@@ -67,19 +68,20 @@ interface ElectronAPI {
   writeLockFile: (filePath: string) => Promise<{ locked: boolean; user?: string; since?: number } | null>;
   deleteLockFile: (filePath: string) => Promise<void>;
 
-  // File-open via OS (double-click / second-instance)
-  onOpenFilePath: (cb: (filePath: string) => void) => void;
+  // File-open via OS (double-click / macOS open-file / second-instance)
+  signalRendererReady?: () => void;
+  onOpenFilePath: (cb: (filePath: string) => void) => (() => void) | void;
 
   // Auto-update
   auCheck: () => Promise<{ status: string } | null>;
   auGetState: () => Promise<{ status: string; version: string | null } | null>;
   auDownload: () => Promise<void>;
   auInstall: () => Promise<void>;
-  onAuUpdateAvailable: (cb: (info: { version: string }) => void) => void;
-  onAuUpdateNotAvailable: (cb: (info: unknown) => void) => void;
-  onAuDownloadProgress: (cb: (prog: { percent: number }) => void) => void;
-  onAuUpdateDownloaded: (cb: (info: unknown) => void) => void;
-  onAuError: (cb: (msg: string) => void) => void;
+  onAuUpdateAvailable: (cb: (info: { version: string }) => void) => (() => void) | void;
+  onAuUpdateNotAvailable: (cb: (info: unknown) => void) => (() => void) | void;
+  onAuDownloadProgress: (cb: (prog: { percent: number }) => void) => (() => void) | void;
+  onAuUpdateDownloaded: (cb: (info: unknown) => void) => (() => void) | void;
+  onAuError: (cb: (msg: string) => void) => (() => void) | void;
 
   // Utilities
   openExternal: (url: string) => Promise<void>;

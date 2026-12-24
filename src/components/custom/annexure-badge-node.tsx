@@ -1,7 +1,7 @@
 import React from 'react';
 import { Node, mergeAttributes } from '@tiptap/core';
 import { ReactNodeViewRenderer, NodeViewWrapper, type NodeViewProps } from '@tiptap/react';
-import { useFormContext } from 'react-hook-form';
+import { useFormContext, useWatch, type UseFormReturn } from 'react-hook-form';
 import type { DraftoProject } from '@/lib/schema';
 import { annexureRowsOf } from '@/lib/wp/facts-mode';
 import { annexPrefixFor } from '@/lib/annex-prefix';
@@ -49,13 +49,14 @@ export function resolveAnnexureBadgeInfo(project: Partial<DraftoProject>, annexu
   return { label, details, exists: true };
 }
 
-const AnnexureBadgeComponent: React.FC<NodeViewProps> = ({ node, selected }) => {
-  const annexureId = node.attrs.annexureId || '';
-  const form = useFormContext<DraftoProject>();
-  const proj = form?.getValues() || {};
-
+function renderBadgePill(
+  proj: Partial<DraftoProject>,
+  annexureId: string,
+  fallbackLabel: string,
+  selected: boolean
+) {
   const info = resolveAnnexureBadgeInfo(proj, annexureId);
-  const displayLabel = info.exists ? info.label : (node.attrs.fallbackLabel || info.label);
+  const displayLabel = info.exists ? info.label : (fallbackLabel || info.label);
 
   return (
     <NodeViewWrapper as="span" className="inline-block align-baseline mx-0.5 select-none not-prose">
@@ -87,6 +88,46 @@ const AnnexureBadgeComponent: React.FC<NodeViewProps> = ({ node, selected }) => 
       </TooltipProvider>
     </NodeViewWrapper>
   );
+}
+
+const AnnexureBadgeLive: React.FC<{
+  form: UseFormReturn<DraftoProject>;
+  annexureId: string;
+  fallbackLabel: string;
+  selected: boolean;
+}> = ({ form, annexureId, fallbackLabel, selected }) => {
+  // Subscribe to annexure-bearing fields so reordering/editing/deleting an
+  // annexure updates the badge number & tooltip live in open editors.
+  useWatch({
+    control: form.control,
+    name: [
+      'courtType',
+      'listOfDates',
+      'wp.factsRows',
+      'wp.annexureMode',
+      'oa.factsRows',
+      'oa.annexureMode',
+    ] as any,
+  });
+  return renderBadgePill(form.getValues() || {}, annexureId, fallbackLabel, selected);
+};
+
+const AnnexureBadgeComponent: React.FC<NodeViewProps> = ({ node, selected }) => {
+  const annexureId = node.attrs.annexureId || '';
+  const fallbackLabel = node.attrs.fallbackLabel || '';
+  const form = useFormContext<DraftoProject>();
+
+  if (form) {
+    return (
+      <AnnexureBadgeLive
+        form={form}
+        annexureId={annexureId}
+        fallbackLabel={fallbackLabel}
+        selected={selected}
+      />
+    );
+  }
+  return renderBadgePill({}, annexureId, fallbackLabel, selected);
 };
 
 export const AnnexureBadge = Node.create({

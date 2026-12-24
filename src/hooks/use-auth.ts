@@ -17,7 +17,7 @@ import { useNavigate } from 'react-router-dom';
 
 const HEARTBEAT_MS = 10 * 60 * 1000;
 
-export type DeviceStatus = 'checking' | 'registered' | 'limit-reached';
+export type DeviceStatus = 'checking' | 'registered' | 'offline-grace' | 'limit-reached';
 
 export function useAuth() {
   const [user, setUser] = useState<User | null>(null);
@@ -120,33 +120,70 @@ export function useAuth() {
         setDeviceStatus(res.status);
         if (res.status === 'registered') startRegisteredLifecycle();
       } catch {
-        // Network/Firestore failure (e.g. offline in court): fail OPEN so a
-        // valid user is never stranded. Seat enforcement resumes once the
-        // real-time listener reconnects.
+        // Network/Firestore failure (e.g. offline in court): admit under
+        // 'offline-grace' so a valid user is never stranded. When Firestore
+        // reconnects, the live snapshot listener retries registration rather
+        // than treating a missing seat as a remote revocation.
         if (cancelled) return;
-        setDeviceStatus('registered');
+        setDeviceStatus('offline-grace');
         startRegisteredLifecycle();
       }
     };
 
     attempt();
 
-    // Real-time enforcement + auto-retry when a seat frees up.
-    const unsub = subscribeDevices(uid, (list) => {
+    // Best-effort silent save before signing out on remote seat revocation.
+    const saveBeforeSignOut = (): Promise<void> =>
+      new Promise((resolve) => {
+        let done = false;
+        const finish = () => {
+          if (!done) {
+            done = true;
+            clearTimeout(timer);
+            resolve();
+          }
+        };
+        const timer = setTimeout(finish, 3000);
+        const detail: { handled: boolean; callback?: (ok: boolean) => void } = {
+          handled: false,
+          callback: () => finish(),
+        };
+        window.dispatchEvent(new CustomEvent('drafto-save-project', { detail }));
+        if (!detail.handled) finish();
+      });
+
+    // Real-time enforcement + auto-retry when a seat frees up or connectivity returns.
+    const unsub = subscribeDevices(uid, (list, meta) => {
       if (cancelled) return;
       // Ignore real Firestore updates while a device scenario is simulated.
       if (SIM_ENABLED && getSim().device) return;
       setDevices(list);
+
+      // Never trigger remote revocation on stale local cache snapshots.
+      if (meta.fromCache) return;
+
       const mePresent = list.some((d) => d.deviceId === currentDeviceId());
 
-      // Our seat was revoked remotely → sign this device out immediately.
+      // We booted offline and just reconnected: promote if registered, else claim a seat.
+      if (statusRef.current === 'offline-grace') {
+        if (mePresent) {
+          setDeviceStatus('registered');
+        } else {
+          attempt();
+        }
+        return;
+      }
+
+      // Our seat was revoked remotely → save any dirty project, then sign out.
       if (statusRef.current === 'registered' && !mePresent) {
-        window.dispatchEvent(
-          new CustomEvent('force-logout', {
-            detail: { reason: 'This device was signed out from another device.' },
-          }),
-        );
-        authService.signOut();
+        saveBeforeSignOut().finally(() => {
+          window.dispatchEvent(
+            new CustomEvent('force-logout', {
+              detail: { reason: 'This device was signed out from another device.' },
+            }),
+          );
+          authService.signOut();
+        });
         return;
       }
 

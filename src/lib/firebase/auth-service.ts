@@ -331,36 +331,47 @@ export class AuthService {
   }
 
   /**
-   * Validate user token by forcing a refresh
-   * This checks if the user account is still enabled and valid
-   * @returns true if token is valid, false if user is disabled/deleted
+   * Validate user token by forcing a refresh.
+   * Only returns `{ valid: false }` on authoritative revocation/account-status
+   * errors so courtroom Wi-Fi drops, captive portals, or transient Firebase
+   * hiccups NEVER kick a paying lawyer out mid-draft.
    */
-  async validateToken(): Promise<{ valid: boolean; error?: string }> {
+  async validateToken(): Promise<{ valid: boolean; offline?: boolean; error?: string }> {
     try {
       const user = auth.currentUser;
       if (!user) {
         return { valid: false, error: 'No user logged in' };
       }
 
-      // Force token refresh - this will fail if user is disabled
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        return { valid: true, offline: true };
+      }
+
+      // Force token refresh - this will fail if user is disabled or deleted
       await user.getIdToken(true);
       
       return { valid: true };
     } catch (error: any) {
-      console.error('Token validation failed:', error);
-      
-      // Check specific error codes
-      if (error.code === 'auth/user-disabled') {
+      const code = String(error?.code || '');
+
+      // Authoritative revocation codes only:
+      if (code === 'auth/user-disabled') {
         return { valid: false, error: 'Your account has been disabled' };
-      } else if (error.code === 'auth/user-not-found') {
-        return { valid: false, error: 'Your account no longer exists' };
-      } else if (error.code === 'auth/network-request-failed') {
-        // Network error - assume valid for now (offline)
-        console.warn('Network error during token validation - allowing offline work');
-        return { valid: true };
       }
-      
-      return { valid: false, error: 'Authentication failed. Please log in again.' };
+      if (code === 'auth/user-not-found') {
+        return { valid: false, error: 'Your account no longer exists' };
+      }
+      if (
+        (code === 'auth/invalid-user-token' || code === 'auth/user-token-expired') &&
+        (typeof navigator === 'undefined' || navigator.onLine !== false)
+      ) {
+        return { valid: false, error: 'Your session has expired. Please log in again.' };
+      }
+
+      // Transient network, captive-portal, rate-limit, or unknown errors:
+      // fail OPEN so offline/courtroom drafting is never interrupted.
+      console.warn('[Auth] Transient error during token validation - allowing offline work:', code || error?.message);
+      return { valid: true, offline: true };
     }
   }
 
@@ -395,6 +406,30 @@ export class AuthService {
   }
 
   /**
+   * Best-effort silent save of any open dirty project before a forced sign-out.
+   */
+  private saveProjectBeforeLogout(): Promise<void> {
+    if (typeof window === 'undefined') return Promise.resolve();
+    return new Promise((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          resolve();
+        }
+      };
+      const timer = setTimeout(done, 3000);
+      const detail: { handled: boolean; callback?: (ok: boolean) => void } = {
+        handled: false,
+        callback: () => done(),
+      };
+      window.dispatchEvent(new CustomEvent('drafto-save-project', { detail }));
+      if (!detail.handled) done();
+    });
+  }
+
+  /**
    * Perform the actual validation check
    */
   private async performPeriodicValidation() {
@@ -402,7 +437,10 @@ export class AuthService {
     
     if (!result.valid && result.error !== 'No user logged in') {
       console.error('[Auth] Periodic validation failed:', result.error);
-      
+
+      // Protect any unsaved edits before terminating the session
+      await this.saveProjectBeforeLogout();
+
       // Force logout
       this.stopPeriodicValidation();
       this.stopHeartbeat();
@@ -412,7 +450,7 @@ export class AuthService {
       window.dispatchEvent(new CustomEvent('force-logout', {
         detail: { reason: result.error || 'Your session is no longer valid' }
       }));
-    } else if (result.valid) {
+    } else if (result.valid && !result.offline) {
       console.log('[Auth] Periodic validation passed');
     }
   }

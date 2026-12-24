@@ -123,7 +123,16 @@ export async function fetchEntitlement(): Promise<EntitlementResult> {
     }
     const ageMs = Date.now() - cached.fetchedAtMs;
     if (ageMs > OFFLINE_GRACE_DAYS * DAY_MS) {
-      return { ...lapsedNow(cached.billing), fromCache: true, staleOffline: true };
+      const base = resolveEntitlement(cached.billing, nowSec);
+      return {
+        ...base,
+        access: 'readonly',
+        canExport: false,
+        inGrace: false,
+        reason: 'offline-stale',
+        fromCache: true,
+        staleOffline: true,
+      };
     }
     return { ...resolveEntitlement(cached.billing, nowSec), fromCache: true, staleOffline: false };
   }
