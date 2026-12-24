@@ -17,6 +17,7 @@ import type { DraftoProject } from "@/lib/schema";
 import { getChecklistQueries, CHECKLIST_DECLARATION } from "@/lib/checklist-queries";
 import { isPil, isScWpFamily, isAppeal } from "@/lib/court-family";
 import { MayurButton } from "@/components/custom/mayur-button";
+import { SectionTunePopover } from "@/components/custom/section-tune-popover";
 
 type ChecklistKey = keyof DraftoProject['checklist'];
 type ChecklistValue = "Yes" | "No" | "NA";
@@ -91,6 +92,11 @@ export function AdvocateChecklistTab() {
             Mark Standard Yes
           </Button>
           <MayurButton section="checklist" />
+          <SectionTunePopover
+            preset="checklist"
+            court={isScWpFamily(courtType) ? "sc-wp" : "slp"}
+            title="Checklist formatting (font, spacing, margins)"
+          />
         </div>
       </div>
       {/* Attestation the advocate must tick before filing. */}

@@ -1,28 +1,133 @@
 #!/usr/bin/env python3
 """
-OCR Processing Script for Drafto
-Uses PyMuPDF + pytesseract to add OCR layer to PDF files.
-No Ghostscript dependency.
+OCR & E-Filing Optimization Script for Drafto
+- Smart Selective OCR: preserves native vector pages verbatim (>= 30 chars of
+  selectable text) and runs Tesseract OCR only on truly scanned image pages.
+- Multi-core parallel OCR via ThreadPoolExecutor (Tesseract runs out-of-process).
+- Streams machine-readable `OCR_PROGRESS:{...}` JSON lines for live UI progress.
+- Optional `--compress` / `--compress-only` mode downsamples bloated embedded
+  scans to crisp 150 DPI JPEG while keeping vector text & bookmarks intact.
 """
 
 import sys
 import os
 import io
+import json
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
-def process_ocr(input_pdf, output_pdf):
+
+def _emit_progress(done, scanned, total, skipped_vector, phase="ocr"):
+    payload = {
+        "phase": phase,
+        "done": done,
+        "scanned": scanned,
+        "total": total,
+        "skippedVector": skipped_vector,
+    }
+    print(f"OCR_PROGRESS:{json.dumps(payload)}", flush=True)
+
+
+def _find_tesseract():
+    explicit = os.environ.get("TESSERACT_EXE")
+    if explicit and os.path.isfile(explicit):
+        return explicit
+    for directory in os.environ.get("PATH", "").split(os.pathsep):
+        candidate = os.path.join(directory.strip(), "tesseract.exe")
+        if os.path.isfile(candidate):
+            return candidate
+    well_known = [
+        r"C:\Program Files\Tesseract-OCR\tesseract.exe",
+        r"C:\Program Files (x86)\Tesseract-OCR\tesseract.exe",
+        os.path.join(os.environ.get("LOCALAPPDATA", ""), "Programs", "Tesseract-OCR", "tesseract.exe"),
+    ]
+    for wk in well_known:
+        if os.path.isfile(wk):
+            return wk
+    return None
+
+
+def compress_pdf_in_place(pdf_path, target_dpi=150, jpeg_quality=78):
     """
-    Process a PDF file and add OCR layer using PyMuPDF + pytesseract.
-    No Ghostscript required.
+    Optimize a PDF for court e-filing portals:
+    - Downsample oversized raster images (> target_dpi + 20) to crisp JPEG.
+    - Keep all vector pleadings, selectable text, links, and bookmarks intact.
+    """
+    import fitz
+    from PIL import Image
 
-    Args:
-        input_pdf: Path to input PDF file
-        output_pdf: Path to output PDF file
+    doc = fitz.open(pdf_path)
+    total = len(doc)
+    _emit_progress(0, total, total, 0, phase="compress")
+    seen_xrefs = set()
+
+    for page_idx in range(total):
+        page = doc[page_idx]
+        for img_info in page.get_images(full=True):
+            xref = img_info[0]
+            if xref in seen_xrefs:
+                continue
+            seen_xrefs.add(xref)
+            try:
+                base = doc.extract_image(xref)
+                if not base or not base.get("image"):
+                    continue
+                w = base.get("width", 0)
+                h = base.get("height", 0)
+                raw_bytes = base["image"]
+                # Only re-encode large/high-res images (e.g. > 120 KB or > 1400px)
+                if len(raw_bytes) < 120 * 1024 and max(w, h) <= 1400:
+                    continue
+                # Skip images with transparency / masks to avoid visual artifacts
+                if base.get("smask", 0):
+                    continue
+
+                im = Image.open(io.BytesIO(raw_bytes))
+                if im.mode not in ("RGB", "L"):
+                    im = im.convert("RGB")
+
+                # Cap longest edge roughly to A4 @ target_dpi (~1750 px for 150 DPI)
+                max_dim = int(11.7 * target_dpi)
+                if max(im.width, im.height) > max_dim:
+                    im.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)
+
+                out_buf = io.BytesIO()
+                im.save(out_buf, format="JPEG", quality=jpeg_quality, optimize=True)
+                new_bytes = out_buf.getvalue()
+                if len(new_bytes) < len(raw_bytes) * 0.85:
+                    page.replace_image(xref, stream=new_bytes)
+            except Exception:
+                # Never risk corrupting an unusual embedded image
+                continue
+
+        if (page_idx + 1) % 10 == 0 or (page_idx + 1) == total:
+            _emit_progress(page_idx + 1, total, total, 0, phase="compress")
+
+    tmp_out = pdf_path + ".opt.pdf"
+    doc.save(tmp_out, garbage=4, deflate=True, deflate_images=True)
+    doc.close()
+    os.replace(tmp_out, pdf_path)
+
+
+def process_ocr(input_pdf, output_pdf, compress=False, compress_only=False):
+    """
+    Smart Selective Parallel OCR using PyMuPDF + pytesseract + pikepdf.
     """
     try:
         import fitz  # PyMuPDF
     except ImportError:
         print("ERROR: pymupdf not found. Run: pip install pymupdf", file=sys.stderr)
         sys.exit(1)
+
+    if not os.path.exists(input_pdf):
+        print(f"ERROR: Input file not found: {input_pdf}", file=sys.stderr)
+        sys.exit(1)
+
+    if compress_only:
+        import shutil
+        shutil.copyfile(input_pdf, output_pdf)
+        compress_pdf_in_place(output_pdf)
+        print("Compression completed successfully", flush=True)
+        return
 
     try:
         import pytesseract
@@ -31,34 +136,12 @@ def process_ocr(input_pdf, output_pdf):
         print("ERROR: pytesseract/Pillow not found. Run: pip install pytesseract pillow", file=sys.stderr)
         sys.exit(1)
 
-    # Locate tesseract.exe explicitly (pytesseract doesn't reliably pick up PATH on Windows)
-    def _find_tesseract():
-        # 1. Honour an explicit env var set by the Electron host
-        explicit = os.environ.get('TESSERACT_EXE')
-        if explicit and os.path.isfile(explicit):
-            return explicit
-        # 2. Search every directory on the current PATH
-        for directory in os.environ.get('PATH', '').split(os.pathsep):
-            candidate = os.path.join(directory.strip(), 'tesseract.exe')
-            if os.path.isfile(candidate):
-                return candidate
-        # 3. Well-known Windows install locations
-        well_known = [
-            r'C:\Program Files\Tesseract-OCR\tesseract.exe',
-            r'C:\Program Files (x86)\Tesseract-OCR\tesseract.exe',
-            os.path.join(os.environ.get('LOCALAPPDATA', ''), 'Programs', 'Tesseract-OCR', 'tesseract.exe'),
-        ]
-        for wk in well_known:
-            if os.path.isfile(wk):
-                return wk
-        return None
-
     tess_exe = _find_tesseract()
     if not tess_exe:
         print("ERROR: tesseract.exe not found. Install Tesseract OCR and ensure it is on PATH.", file=sys.stderr)
         sys.exit(1)
     pytesseract.pytesseract.tesseract_cmd = tess_exe
-    print(f"Using Tesseract: {tess_exe}")
+    print(f"Using Tesseract: {tess_exe}", flush=True)
 
     try:
         import pikepdf
@@ -67,99 +150,151 @@ def process_ocr(input_pdf, output_pdf):
         sys.exit(1)
 
     try:
-        # Check if input file exists
-        if not os.path.exists(input_pdf):
-            print(f"ERROR: Input file not found: {input_pdf}", file=sys.stderr)
-            sys.exit(1)
-
-        print(f"Processing OCR for: {input_pdf}")
-
-        # Open PDF with PyMuPDF
+        print(f"Processing Smart Selective OCR for: {input_pdf}", flush=True)
         doc = fitz.open(input_pdf)
         total_pages = len(doc)
-        print(f"Total pages: {total_pages}", flush=True)
 
-        # Preserve bookmarks before processing (uses page numbers, so survives rebuild)
+        # Preserve outline/bookmarks & page links from the original PDF
         toc = doc.get_toc(simple=False)
-        if toc:
-            print(f"Found {len(toc)} bookmark entries to preserve", flush=True)
+        page_links = {}
+        for pno in range(total_pages):
+            links = doc[pno].get_links()
+            if links:
+                page_links[pno] = links
 
-        # Also open the source with pikepdf for per-page fallback
-        src_pikepdf = pikepdf.Pdf.open(input_pdf)
+        # Classify pages: native vector pages (>= 30 chars of text) vs scanned pages
+        scanned_indices = []
+        for pno in range(total_pages):
+            txt = doc[pno].get_text("text").strip()
+            if len(txt) < 30:
+                scanned_indices.append(pno)
 
-        # Merge pages incrementally into pikepdf to avoid holding all in memory
-        merged = pikepdf.Pdf.new()
-        skipped = []
+        skipped_vector = total_pages - len(scanned_indices)
+        scanned_count = len(scanned_indices)
+        print(
+            f"Total pages: {total_pages} | Scanned pages to OCR: {scanned_count} | Native vector pages kept verbatim: {skipped_vector}",
+            flush=True,
+        )
+        _emit_progress(0, scanned_count, total_pages, skipped_vector, phase="ocr")
 
-        for page_num in range(total_pages):
-            page = doc[page_num]
+        # Fast path: if every page already has native text, copy verbatim!
+        if scanned_count == 0:
+            doc.close()
+            import shutil
+            shutil.copyfile(input_pdf, output_pdf)
+            if compress:
+                compress_pdf_in_place(output_pdf)
+            print("All pages already contain selectable text — kept sharp verbatim.", flush=True)
+            return
 
-            try:
-                # Render at 200 DPI — good enough for OCR, significantly faster than 300
-                mat = fitz.Matrix(200 / 72, 200 / 72)
-                pix = page.get_pixmap(matrix=mat, colorspace=fitz.csRGB)
-                img = Image.open(io.BytesIO(pix.tobytes("png")))
+        # Pre-render PNG bytes for scanned pages on the main thread (PyMuPDF Doc
+        # is not thread-safe across threads), then run Tesseract in parallel!
+        mat = fitz.Matrix(200 / 72, 200 / 72)
 
-                # pytesseract creates a searchable single-page PDF (image + invisible text)
-                pdf_bytes = pytesseract.image_to_pdf_or_hocr(img, extension='pdf', lang='eng')
+        def _ocr_single_page(pno, png_bytes):
+            img = Image.open(io.BytesIO(png_bytes))
+            pdf_bytes = pytesseract.image_to_pdf_or_hocr(img, extension="pdf", lang="eng")
+            return pno, pdf_bytes
 
-                src = pikepdf.Pdf.open(io.BytesIO(pdf_bytes))
-                merged.pages.extend(src.pages)
-                src.close()
+        ocr_results = {}
+        failed_pages = []
+        max_workers = max(1, min(4, (os.cpu_count() or 2)))
 
-            except Exception as page_err:
-                # Tesseract failed on this page — fall back to original page without OCR
-                print(f"  Warning: OCR failed on page {page_num + 1}, using original: {page_err}", flush=True)
-                skipped.append(page_num + 1)
-                tmp_single = pikepdf.Pdf.new()
-                tmp_single.pages.append(src_pikepdf.pages[page_num])
-                buf = io.BytesIO()
-                tmp_single.save(buf)
-                buf.seek(0)
-                fallback = pikepdf.Pdf.open(buf)
-                merged.pages.extend(fallback.pages)
-                fallback.close()
-                tmp_single.close()
+        # Process scanned pages in bounded batches to cap RAM on 500+ page paperbooks
+        batch_size = max_workers * 3
+        done_count = 0
 
-            if (page_num + 1) % 10 == 0 or (page_num + 1) == total_pages:
-                print(f"  Processed {page_num + 1}/{total_pages} pages", flush=True)
+        for start in range(0, scanned_count, batch_size):
+            batch = scanned_indices[start : start + batch_size]
+            rendered = []
+            for pno in batch:
+                try:
+                    pix = doc[pno].get_pixmap(matrix=mat, colorspace=fitz.csRGB)
+                    rendered.append((pno, pix.tobytes("png")))
+                except Exception as render_err:
+                    print(f"  Warning: Render failed on page {pno + 1}: {render_err}", flush=True)
+                    failed_pages.append(pno + 1)
+                    done_count += 1
+                    _emit_progress(done_count, scanned_count, total_pages, skipped_vector, phase="ocr")
+
+            with ThreadPoolExecutor(max_workers=max_workers) as pool:
+                futures = {pool.submit(_ocr_single_page, pno, png): pno for pno, png in rendered}
+                for fut in as_completed(futures):
+                    pno = futures[fut]
+                    try:
+                        idx, pdf_bytes = fut.result()
+                        ocr_results[idx] = pdf_bytes
+                    except Exception as page_err:
+                        print(f"  Warning: OCR failed on page {pno + 1}, keeping original: {page_err}", flush=True)
+                        failed_pages.append(pno + 1)
+                    done_count += 1
+                    _emit_progress(done_count, scanned_count, total_pages, skipped_vector, phase="ocr")
 
         doc.close()
-        src_pikepdf.close()
 
-        if skipped:
-            print(f"  Note: {len(skipped)} page(s) kept without OCR text: {skipped[:10]}", flush=True)
+        # Assemble final PDF preserving native vector pages verbatim and inserting
+        # OCR-layered pages for scanned pages
+        src_pikepdf = pikepdf.Pdf.open(input_pdf)
+        merged = pikepdf.Pdf.new()
+
+        for pno in range(total_pages):
+            if pno in ocr_results:
+                ocr_single = pikepdf.Pdf.open(io.BytesIO(ocr_results[pno]))
+                merged.pages.extend(ocr_single.pages)
+                ocr_single.close()
+                # Free bytes immediately
+                del ocr_results[pno]
+            else:
+                merged.pages.append(src_pikepdf.pages[pno])
+
         merged.save(output_pdf)
         merged.close()
+        src_pikepdf.close()
 
-        # Re-apply bookmarks to the output PDF using PyMuPDF
-        # (pikepdf page rebuild strips the outline; PyMuPDF set_toc restores it)
-        if toc:
+        if failed_pages:
+            print(f"  Note: {len(failed_pages)} page(s) kept without OCR text: {failed_pages[:10]}", flush=True)
+
+        # Restore bookmarks & internal GoTo links via PyMuPDF
+        if toc or page_links:
             try:
                 out_doc = fitz.open(output_pdf)
-                out_doc.set_toc(toc)
-                # Save to a temp file then replace (saveIncr can fail on rebuilt PDFs)
+                if toc:
+                    out_doc.set_toc(toc)
+                for pno, links in page_links.items():
+                    if pno < len(out_doc):
+                        # Only re-add if pikepdf stripped links on that page
+                        if not out_doc[pno].get_links():
+                            for lnk in links:
+                                try:
+                                    out_doc[pno].insert_link(lnk)
+                                except Exception:
+                                    pass
                 tmp_output = output_pdf + ".tmp.pdf"
-                out_doc.save(tmp_output)
+                out_doc.save(tmp_output, garbage=3, deflate=True)
                 out_doc.close()
                 os.replace(tmp_output, output_pdf)
                 print(f"Bookmarks restored ({len(toc)} entries)", flush=True)
             except Exception as bm_err:
-                print(f"Warning: Could not restore bookmarks: {bm_err}", flush=True)
+                print(f"Warning: Could not restore bookmarks/links: {bm_err}", flush=True)
 
-        print(f"OCR processing completed successfully")
-        print(f"Output saved to: {output_pdf}")
+        if compress:
+            compress_pdf_in_place(output_pdf)
+
+        print("OCR processing completed successfully", flush=True)
+        print(f"Output saved to: {output_pdf}", flush=True)
 
     except Exception as e:
         print(f"ERROR during OCR processing: {str(e)}", file=sys.stderr)
         sys.exit(1)
 
-if __name__ == '__main__':
-    if len(sys.argv) != 3:
-        print("Usage: python process_ocr.py <input_pdf> <output_pdf>", file=sys.stderr)
+
+if __name__ == "__main__":
+    args = sys.argv[1:]
+    compress = "--compress" in args
+    compress_only = "--compress-only" in args
+    positional = [a for a in args if not a.startswith("--")]
+    if len(positional) != 2:
+        print("Usage: python process_ocr.py [--compress|--compress-only] <input_pdf> <output_pdf>", file=sys.stderr)
         sys.exit(1)
-    
-    input_pdf = sys.argv[1]
-    output_pdf = sys.argv[2]
-    
-    process_ocr(input_pdf, output_pdf)
+
+    process_ocr(positional[0], positional[1], compress=compress, compress_only=compress_only)

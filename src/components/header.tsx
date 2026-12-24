@@ -52,6 +52,8 @@ import { useToast } from "@/hooks/use-toast";
 import { draftoProjectSchema } from "@/lib/schema";
 import { PdfGenerationDialog } from "./dialogs/pdf-generation-dialog";
 import { ImportChangesDialog } from "./dialogs/import-changes-dialog";
+import { AnnexureDrawer } from "./dialogs/annexure-drawer";
+import { PdfBundleSplitterDialog } from "./dialogs/pdf-bundle-splitter-dialog";
 import { LoadProjectDialog } from "./dialogs/load-project-dialog";
 import { ConvertProjectDialog } from "./dialogs/convert-project-dialog";
 import { ForkProjectDialog } from "./dialogs/fork-project-dialog";
@@ -407,6 +409,8 @@ export function Header({
   const [showConvertDialog, setShowConvertDialog] = useState(false);
   const [showForkDialog, setShowForkDialog] = useState(false);
   const [showImportDialog, setShowImportDialog] = useState(false);
+  const [showAnnexureDrawer, setShowAnnexureDrawer] = useState(false);
+  const [showPdfSplitter, setShowPdfSplitter] = useState(false);
   const [updateAvailable, setUpdateAvailable] = useState(false);
   const [currentFilePath, setCurrentFilePath] = useState<string | null>(null);
   // ── The project's name ────────────────────────────────────────────────────
@@ -526,11 +530,17 @@ export function Header({
   useEffect(() => {
     const handleGoHomeEvent = () => goHomeHandlerRef.current();
     const handleTrackedEvent = () => setImportOpen(true);
+    const handleOpenDrawer = () => setShowAnnexureDrawer(true);
+    const handleOpenSplitter = () => setShowPdfSplitter(true);
     window.addEventListener("drafto-go-home", handleGoHomeEvent);
     window.addEventListener("drafto-open-tracked-changes", handleTrackedEvent);
+    window.addEventListener("drafto-open-annexure-drawer", handleOpenDrawer);
+    window.addEventListener("drafto-open-pdf-splitter", handleOpenSplitter);
     return () => {
       window.removeEventListener("drafto-go-home", handleGoHomeEvent);
       window.removeEventListener("drafto-open-tracked-changes", handleTrackedEvent);
+      window.removeEventListener("drafto-open-annexure-drawer", handleOpenDrawer);
+      window.removeEventListener("drafto-open-pdf-splitter", handleOpenSplitter);
     };
   }, []);
 
@@ -1852,6 +1862,16 @@ export function Header({
 
         {/* Controlled: opened from the DOCX menu above (no standalone button). */}
         <ImportChangesDialog open={importOpen} onOpenChange={setImportOpen} />
+        <AnnexureDrawer
+          open={showAnnexureDrawer}
+          onOpenChange={setShowAnnexureDrawer}
+          onOpenSplitter={() => setShowPdfSplitter(true)}
+        />
+        <PdfBundleSplitterDialog
+          open={showPdfSplitter}
+          onOpenChange={setShowPdfSplitter}
+          projectFilePath={currentFilePath}
+        />
 
         {(() => {
           const pdfBtnClass =

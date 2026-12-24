@@ -18,6 +18,7 @@ import type { DraftoProject } from "@/lib/schema";
 import { getPaperbookFileName } from "@/lib/project-name";
 import { vakalatnamaIndexTitle } from "@/lib/vakalatnama";
 import { shortAnnexureTitle, findLodPageOffset, findHeadingPageOffset } from "@/lib/short-bookmarks";
+import { addIndexPageLinks } from "@/lib/pdf-index-links";
 import { wpAnnexureOrder, cmAnnexLabel, cmAnnexIndexText } from "./wp-annexures";
 import { pageRotation } from "@/lib/pdf-rotation";
 import {
@@ -586,45 +587,66 @@ export async function generateWpPdf(
       stampVisualText(page, font, s.text, st.annexureLabelSizePt, aRight, aUp, st.stampBackground);
     }
 
-    // True Copy mark (small advocate signature above the words "True Copy") at
-    // the visual bottom-left/centre of EVERY annexure page.
-    if (st.trueCopy && st.signaturePngBase64 && st.signatureAspect > 0 && trueCopyPages.length) {
-      let sigImage;
-      try { sigImage = await merged.embedPng(b64ToBytes(st.signaturePngBase64)); } catch { sigImage = null; }
-      if (sigImage) {
-        const tcSize = 9;
-        const gap = 3;
-        const tcText = "True Copy";
-        const tcTw = font.widthOfTextAtSize(tcText, tcSize);
-        const imgW = st.signatureHalfWidthPt;
-        const imgH = imgW * st.signatureAspect;
-        for (const pageIndex of trueCopyPages) {
-          const page = merged.getPage(pageIndex);
-          const f = visualFrame(page);
-          const isCentre = st.trueCopyPosition === "center";
-          const textRightOff = isCentre ? (f.visualWidth - tcTw) / 2 : st.trueCopyMarginXPt;
-          const imgRightOff = isCentre ? (f.visualWidth - imgW) / 2 : st.trueCopyMarginXPt;
-          const textUpOff = st.trueCopyMarginBottomPt;
-          const imgUpOff = st.trueCopyMarginBottomPt + tcSize + gap;
-          if (st.trueCopyBackground) {
-            const pad = 3;
-            const rMin = Math.min(textRightOff, imgRightOff) - pad;
-            const rMax = Math.max(textRightOff + tcTw, imgRightOff + imgW) + pad;
-            const upMin = textUpOff - tcSize * 0.25 - pad;
-            const upMax = imgUpOff + imgH + pad;
-            const a = f.toXY(rMin, upMin);
-            page.drawRectangle({ x: a.x, y: a.y, width: rMax - rMin, height: upMax - upMin, color: rgb(1, 1, 1), rotate: degrees(f.rotation) });
-          }
-          const imgA = f.toXY(imgRightOff, imgUpOff);
-          const textA = f.toXY(textRightOff, textUpOff);
-          page.drawImage(sigImage, { x: imgA.x, y: imgA.y, width: imgW, height: imgH, rotate: degrees(f.rotation) });
-          page.drawText(tcText, { x: textA.x, y: textA.y, size: tcSize, font, color: rgb(0, 0, 0), rotate: degrees(f.rotation) });
+    // True Copy mark ("True Copy" text, with small advocate signature above it
+    // when uploaded) at the visual bottom-left/centre of EVERY annexure page.
+    // Decoupled from signature PNG so advocates without an uploaded signature
+    // still get "True Copy" stamped cleanly.
+    if (st.trueCopy && trueCopyPages.length) {
+      let sigImage = null;
+      if (st.signaturePngBase64 && st.signatureAspect > 0) {
+        try { sigImage = await merged.embedPng(b64ToBytes(st.signaturePngBase64)); } catch { sigImage = null; }
+      }
+      const tcSize = 9;
+      const gap = 3;
+      const tcText = "True Copy";
+      const tcTw = font.widthOfTextAtSize(tcText, tcSize);
+      const imgW = sigImage ? st.signatureHalfWidthPt : 0;
+      const imgH = sigImage ? imgW * st.signatureAspect : 0;
+      for (const pageIndex of trueCopyPages) {
+        const page = merged.getPage(pageIndex);
+        const f = visualFrame(page);
+        const isCentre = st.trueCopyPosition === "center";
+        const textRightOff = isCentre ? (f.visualWidth - tcTw) / 2 : st.trueCopyMarginXPt;
+        const imgRightOff = isCentre ? (f.visualWidth - imgW) / 2 : st.trueCopyMarginXPt;
+        const textUpOff = st.trueCopyMarginBottomPt;
+        const imgUpOff = st.trueCopyMarginBottomPt + tcSize + gap;
+        if (st.trueCopyBackground) {
+          const pad = 3;
+          const rMin = (sigImage ? Math.min(textRightOff, imgRightOff) : textRightOff) - pad;
+          const rMax = (sigImage ? Math.max(textRightOff + tcTw, imgRightOff + imgW) : textRightOff + tcTw) + pad;
+          const upMin = textUpOff - tcSize * 0.25 - pad;
+          const upMax = (sigImage ? imgUpOff + imgH : textUpOff + tcSize) + pad;
+          const a = f.toXY(rMin, upMin);
+          page.drawRectangle({ x: a.x, y: a.y, width: rMax - rMin, height: upMax - upMin, color: rgb(1, 1, 1), rotate: degrees(f.rotation) });
         }
+        if (sigImage) {
+          const imgA = f.toXY(imgRightOff, imgUpOff);
+          page.drawImage(sigImage, { x: imgA.x, y: imgA.y, width: imgW, height: imgH, rotate: degrees(f.rotation) });
+        }
+        const textA = f.toXY(textRightOff, textUpOff);
+        page.drawText(tcText, { x: textA.x, y: textA.y, size: tcSize, font, color: rgb(0, 0, 0), rotate: degrees(f.rotation) });
       }
     }
 
-    onProgress?.("Adding bookmarks…");
+    onProgress?.("Adding bookmarks & clickable Index…");
     applyWpBookmarks(merged, bookmarks);
+
+    // Add clickable GoTo link annotations on the Index pages so judges can tap
+    // any Index row to jump straight to that pleading or annexure.
+    const indexRange = rangeByKey["index"];
+    if (indexRange) {
+      const idxPages: number[] = [];
+      for (let p = indexRange.s - 1; p <= indexRange.e - 1; p++) idxPages.push(p);
+      await addIndexPageLinks(
+        merged,
+        idxPages,
+        bookmarks.map((b) => ({
+          label: b.title,
+          pageIndex: b.pageIndex,
+          pageLabel: b.startPage,
+        }))
+      );
+    }
 
     let wpLodOffset = -1;
     const slodItem = items.find((it) => it.key === "slod");

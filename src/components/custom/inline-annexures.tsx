@@ -11,7 +11,10 @@ import {
   Check,
   Pencil,
   ChevronDown,
+  Eye,
+  X,
 } from "lucide-react";
+import { PdfPreviewModal, type PdfPreviewTarget } from "@/components/dialogs/pdf-preview-modal";
 import type { DraftoProject, Annexure } from "@/lib/schema";
 import { annexureSchema, collyDocumentSchema } from "@/lib/schema";
 import { pickFile } from "@/lib/utils/pick-file";
@@ -268,6 +271,28 @@ function InlineAnnexureCard({
     }
   };
 
+  const [isDraggingPdf, setIsDraggingPdf] = useState(false);
+  const [previewTarget, setPreviewTarget] = useState<PdfPreviewTarget | null>(null);
+
+  const handleDropPdf = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDraggingPdf(false);
+    const file = e.dataTransfer.files?.[0];
+    if (file && file.name.toLowerCase().endsWith(".pdf")) {
+      form.setValue(`${basePath}.file` as any, file, { shouldDirty: true, shouldTouch: true });
+      if ((file as any).path) {
+        form.setValue(`${basePath}.filePath` as any, (file as any).path, { shouldDirty: true });
+      }
+    }
+  };
+
+  const handleDetachMain = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    form.setValue(`${basePath}.file` as any, undefined, { shouldDirty: true });
+    form.setValue(`${basePath}.filePath` as any, undefined, { shouldDirty: true });
+  };
+
   // Render the formatted sentence parts for the collapsed preview card
   const sentenceParts = pNumber !== undefined
     ? factsAnnexureSentenceParts(pNumber, annex, annexPrefix)
@@ -276,10 +301,19 @@ function InlineAnnexureCard({
   // ── 1. ULTRA-COMPACT COLLAPSED CARD ─────────────────────────────────────────
   if (!isEditing) {
     return (
+      <>
       <div
         onClick={() => setIsEditing(true)}
-        className="group/annex-preview relative flex items-start justify-between px-1 py-0.5 rounded bg-muted/30 hover:bg-muted/60 border border-border/40 hover:border-border/70 transition-colors text-[11px] leading-snug select-text cursor-pointer"
-        title="Click to edit this annexure"
+        onDragOver={(e) => { e.preventDefault(); setIsDraggingPdf(true); }}
+        onDragLeave={() => setIsDraggingPdf(false)}
+        onDrop={handleDropPdf}
+        className={cn(
+          "group/annex-preview relative flex items-start justify-between px-1 py-0.5 rounded border transition-colors text-[11px] leading-snug select-text cursor-pointer",
+          isDraggingPdf
+            ? "border-primary bg-primary/10 ring-1 ring-primary"
+            : "bg-muted/30 hover:bg-muted/60 border-border/40 hover:border-border/70"
+        )}
+        title="Click to edit, or drop a PDF here to attach"
       >
         <div className="flex-1 min-w-0 text-[11px] leading-snug">
           <span className="font-semibold text-primary">
@@ -290,21 +324,45 @@ function InlineAnnexureCard({
           </span>
 
           {/* Micro PDF Attachment Indicator */}
-          {hasMainFile && (
-            <TooltipProvider delayDuration={200}>
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <span className="inline-flex items-center gap-0.5 text-[9px] text-green-700 dark:text-green-300 font-medium bg-green-500/10 px-1 py-0 rounded border border-green-500/20 max-w-[100px] truncate ml-1.5 align-middle">
-                    <Paperclip className="h-2.5 w-2.5 shrink-0" />
-                    <span className="truncate">{mainFileName}</span>
-                  </span>
-                </TooltipTrigger>
-                <TooltipContent side="top">
-                  <p>Attached PDF: {mainFileName}</p>
-                </TooltipContent>
-              </Tooltip>
-            </TooltipProvider>
-          )}
+          {hasMainFile ? (
+            <span className="inline-flex items-center gap-0.5 ml-1.5 align-middle">
+              <TooltipProvider delayDuration={200}>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <span className="inline-flex items-center gap-0.5 text-[9px] text-green-700 dark:text-green-300 font-medium bg-green-500/10 px-1 py-0 rounded border border-green-500/20 max-w-[100px] truncate">
+                      <Paperclip className="h-2.5 w-2.5 shrink-0" />
+                      <span className="truncate">{mainFileName}</span>
+                    </span>
+                  </TooltipTrigger>
+                  <TooltipContent side="top">
+                    <p>Attached PDF: {mainFileName}</p>
+                  </TooltipContent>
+                </Tooltip>
+              </TooltipProvider>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setPreviewTarget({
+                    title: `${sentenceParts.label} — ${annex.title || mainFileName}`,
+                    file: fileVal instanceof File ? fileVal : null,
+                    filePath: filePathVal || null,
+                  });
+                }}
+                title="Quick-preview PDF"
+                className="inline-flex items-center justify-center rounded p-0.5 text-muted-foreground hover:text-primary hover:bg-muted cursor-pointer"
+              >
+                <Eye className="h-2.5 w-2.5" />
+              </button>
+            </span>
+          ) : !annex.isColly ? (
+            <span
+              className="inline-flex items-center text-[9px] font-medium text-amber-700 dark:text-amber-400 bg-amber-500/10 px-1 py-0 rounded border border-amber-500/25 ml-1.5 align-middle"
+              title="No PDF attached — click to edit or drop a PDF here"
+            >
+              No PDF
+            </span>
+          ) : null}
 
           {/* Micro AD / IO Badges */}
           {annex.isAdditionalDocument && (
@@ -319,12 +377,23 @@ function InlineAnnexureCard({
           )}
         </div>
       </div>
+      <PdfPreviewModal target={previewTarget} onClose={() => setPreviewTarget(null)} />
+      </>
     );
   }
 
   // ── 2. ULTRA-COMPACT EDITABLE CARD ──────────────────────────────────────────
   return (
-    <div className="group/annex relative rounded border border-primary/40 bg-card px-1.5 py-1 shadow-xs transition-all focus-within:border-primary/60">
+    <>
+    <div
+      onDragOver={(e) => { e.preventDefault(); setIsDraggingPdf(true); }}
+      onDragLeave={() => setIsDraggingPdf(false)}
+      onDrop={handleDropPdf}
+      className={cn(
+        "group/annex relative rounded border bg-card px-1.5 py-1 shadow-xs transition-all focus-within:border-primary/60",
+        isDraggingPdf ? "border-primary bg-primary/5 ring-1 ring-primary" : "border-primary/40"
+      )}
+    >
       <input
         type="file"
         accept=".pdf"
@@ -454,10 +523,37 @@ function InlineAnnexureCard({
               </button>
             </TooltipTrigger>
             <TooltipContent side="top">
-              <p>{hasMainFile ? `Attached: ${mainFileName}` : "Attach PDF file"}</p>
+              <p>{hasMainFile ? `Attached: ${mainFileName}` : "Attach PDF file (or drag & drop)"}</p>
             </TooltipContent>
           </Tooltip>
         </TooltipProvider>
+
+        {hasMainFile && (
+          <>
+            <button
+              type="button"
+              onClick={() =>
+                setPreviewTarget({
+                  title: `${sentenceParts.label} — ${annex.title || mainFileName}`,
+                  file: fileVal instanceof File ? fileVal : null,
+                  filePath: filePathVal || null,
+                })
+              }
+              title="Preview PDF inside Drafto"
+              className="p-0.5 rounded border border-border/60 text-muted-foreground hover:text-primary hover:bg-muted cursor-pointer"
+            >
+              <Eye className="h-3 w-3" />
+            </button>
+            <button
+              type="button"
+              onClick={handleDetachMain}
+              title="Detach PDF"
+              className="p-0.5 rounded border border-border/60 text-muted-foreground hover:text-destructive hover:bg-destructive/10 cursor-pointer"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          </>
+        )}
 
         {/* Typed / Translated PDF Attachment */}
         {showTypedUpload && (
@@ -584,6 +680,8 @@ function InlineAnnexureCard({
         <CollyConstituentsInline lodIndex={lodIndex} annexIndex={annexIndex} rowsName={rowsName} />
       )}
     </div>
+    <PdfPreviewModal target={previewTarget} onClose={() => setPreviewTarget(null)} />
+    </>
   );
 }
 

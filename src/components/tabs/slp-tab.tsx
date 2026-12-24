@@ -22,6 +22,7 @@ import { QuestionsOfLawDialog } from "@/components/dialogs/questions-of-law-dial
 import { SectionDialog } from "@/components/custom/section-dialog";
 import { EditorToolbar } from "../custom/editor-toolbar";
 import { SectionPillStrip } from "@/components/custom/section-pill-strip";
+import { SectionTunePopover } from "@/components/custom/section-tune-popover";
 import { EditorProvider } from "@/components/custom/editor-provider";
 import { BadhiyaBox } from "../custom/badhiya-box";
 import { FormControl, FormField, FormItem } from "../ui/form";
@@ -183,8 +184,14 @@ function PaneHeader({
         </SelectContent>
       </Select>
 
-      <div className="flex items-center gap-1">
+      <div className="flex items-center gap-0.5 shrink-0">
         {mayurSec && <MayurButton section={mayurSec} />}
+        {(section === "synopsis" || section === "grounds" || section === "facts") && (
+          <SectionTunePopover preset="quotes" court="slp" title="Quote & heading formatting" />
+        )}
+        {section === "listOfDates" && (
+          <SectionTunePopover preset="lod" court="slp" title="List of Dates & copies settings" />
+        )}
         <Button
           type="button"
           data-ro-nav

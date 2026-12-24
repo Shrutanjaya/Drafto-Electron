@@ -47,9 +47,11 @@ interface ElectronAPI {
   saveDocx: (data: { fileName: string; content: string; defaultPath?: string; projectFolder?: string }) => Promise<string | null>;
   savePdf: (data: { fileName: string; content: string | ArrayBuffer; defaultPath?: string; projectFolder?: string }) => Promise<string | null>;
 
-  // OCR
-  processOcr: (pdfBase64: string) => Promise<{ success: boolean; pdf?: string; error?: string }>;
+  // OCR & E-Filing Compression
+  processOcr: (pdfBase64: string, opts?: { compress?: boolean }) => Promise<{ success: boolean; pdf?: string; error?: string }>;
+  compressPdf?: (pdfBase64: string) => Promise<{ success: boolean; pdf?: string; error?: string }>;
   cancelOcr: () => Promise<void>;
+  onOcrProgress?: (cb: (payload: { phase: "ocr" | "compress"; done: number; scanned: number; total: number; skippedVector: number }) => void) => (() => void) | void;
   getPythonDepsStatus: () => Promise<{ ready: boolean; log: string[]; pythonCommand: string | null }>;
   onPythonDepsLog: (cb: (msg: string) => void) => (() => void) | void;
   onPythonDepsReady: (cb: (ready: boolean) => void) => (() => void) | void;

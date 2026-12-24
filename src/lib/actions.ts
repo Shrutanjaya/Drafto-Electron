@@ -12,6 +12,7 @@ import { parseHtml, setDocxExportContext, buildDocxExportContext } from "@/lib/h
 import { getChecklistQueries, CHECKLIST_DECLARATION } from "@/lib/checklist-queries";
 import { PDFDocument, rgb, StandardFonts, PDFName, PDFDict, PDFArray, PDFRef, PDFHexString, PDFNumber, PDFRawStream, decodePDFRawStream, degrees } from 'pdf-lib';
 import { embedStampFont } from "@/lib/pdf-stamp-fonts";
+import { addIndexPageLinks } from "@/lib/pdf-index-links";
 import { convertDocxToPdf as ipcConvertDocxToPdf } from "@/lib/ipc/pdf";
 import { pageRotation } from "@/lib/pdf-rotation";
 import {
@@ -3929,22 +3930,24 @@ export async function generatePdf(formData: FormData, signal?: AbortSignal, onPr
         );
     };
 
-    // Stamp the "True Copy" mark (small AoR signature above the words "True Copy")
-    // at the visual bottom-left of EVERY page of an annexure PDF. Rotation-aware:
-    // anchors are derived from the page's visual frame so the stamp reads correctly
-    // regardless of how a scanned annexure is rotated. (Beta feature.)
+    // Stamp the "True Copy" mark ("True Copy" text, with small AoR signature above it
+    // when uploaded) at the visual bottom-left/centre of EVERY page of an annexure PDF.
+    // Decoupled from signature PNG so "True Copy" still stamps cleanly without one.
     const addTrueCopyStamp = async (pdf: PDFDocument) => {
         const s = settings as any;
-        if (!s.placeTrueCopyText || !s.aorSignaturePng || !s.aorSignatureW || !s.aorSignatureH) return;
+        if (!s.placeTrueCopyText) return;
         const pageCount = pdf.getPageCount();
         if (pageCount === 0) return;
 
-        let sigImage;
-        try {
-            const base64 = String(s.aorSignaturePng).split(',').pop() || '';
-            sigImage = await pdf.embedPng(base64ToBuffer(base64));
-        } catch {
-            return; // not a valid PNG — skip silently
+        let sigImage = null;
+        const hasSig = !!(s.aorSignaturePng && s.aorSignatureW && s.aorSignatureH);
+        if (hasSig) {
+            try {
+                const base64 = String(s.aorSignaturePng).split(',').pop() || '';
+                sigImage = await pdf.embedPng(base64ToBuffer(base64));
+            } catch {
+                sigImage = null;
+            }
         }
         const font = await embedStampFont(pdf, settings.stampFont);
 
@@ -3955,8 +3958,8 @@ export async function generatePdf(formData: FormData, signal?: AbortSignal, onPr
         const text = 'True Copy';
         const textWidth = font.widthOfTextAtSize(text, fontSize);
         // "very small": half the configured Filed-by width, converted px -> pt (×0.75)
-        const imgW = (s.signatureSizePx ?? 120) * 0.5 * 0.75;
-        const imgH = imgW * (s.aorSignatureH / s.aorSignatureW);
+        const imgW = sigImage ? (s.signatureSizePx ?? 120) * 0.5 * 0.75 : 0;
+        const imgH = sigImage ? imgW * (s.aorSignatureH / s.aorSignatureW) : 0;
         const isCentre = s.trueCopyPosition === 'center';
         const wantsBg = !!s.trueCopyBackground;
 
@@ -3985,12 +3988,10 @@ export async function generatePdf(formData: FormData, signal?: AbortSignal, onPr
             const visualWidth = (rotation === 90 || rotation === 270) ? height : width;
 
             // Offsets along the visual right axis (left edge of each element).
-            // Left mode: hug the margin. Centre mode: centre each element on the page.
             const textRightOff = isCentre ? (visualWidth - textWidth) / 2 : marginX;
             const imgRightOff  = isCentre ? (visualWidth - imgW) / 2      : marginX;
-            // Offsets along the visual up axis (distance above the bottom edge).
-            const textUpOff = marginBottom;                       // text baseline
-            const imgUpOff  = marginBottom + fontSize + gap;       // image sits above the text
+            const textUpOff = marginBottom;
+            const imgUpOff  = marginBottom + fontSize + gap;
 
             // Convert (alongRight, alongUp) in the visual frame to mediabox (x,y).
             const toXY = (aRight: number, aUp: number) => ({
@@ -3998,13 +3999,12 @@ export async function generatePdf(formData: FormData, signal?: AbortSignal, onPr
                 y: cy + aRight * ry + aUp * uy,
             });
 
-            // White background behind the whole stamp (mirrors annexure label / page number behaviour)
             if (wantsBg) {
                 const pad = 3;
-                const rOffMin = Math.min(textRightOff, imgRightOff) - pad;
-                const rOffMax = Math.max(textRightOff + textWidth, imgRightOff + imgW) + pad;
-                const upMin = textUpOff - fontSize * 0.25 - pad;            // just below the baseline
-                const upMax = imgUpOff + imgH + pad;                        // top of the image
+                const rOffMin = (sigImage ? Math.min(textRightOff, imgRightOff) : textRightOff) - pad;
+                const rOffMax = (sigImage ? Math.max(textRightOff + textWidth, imgRightOff + imgW) : textRightOff + textWidth) + pad;
+                const upMin = textUpOff - fontSize * 0.25 - pad;
+                const upMax = (sigImage ? imgUpOff + imgH : textUpOff + fontSize) + pad;
                 const rectAnchor = toXY(rOffMin, upMin);
                 page.drawRectangle({
                     x: rectAnchor.x,
@@ -4017,9 +4017,10 @@ export async function generatePdf(formData: FormData, signal?: AbortSignal, onPr
             }
 
             const textAnchor = toXY(textRightOff, textUpOff);
-            const imgAnchor = toXY(imgRightOff, imgUpOff);
-
-            page.drawImage(sigImage, { x: imgAnchor.x, y: imgAnchor.y, width: imgW, height: imgH, rotate: degrees(rotation) });
+            if (sigImage) {
+                const imgAnchor = toXY(imgRightOff, imgUpOff);
+                page.drawImage(sigImage, { x: imgAnchor.x, y: imgAnchor.y, width: imgW, height: imgH, rotate: degrees(rotation) });
+            }
             page.drawText(text, { x: textAnchor.x, y: textAnchor.y, size: fontSize, font, color: rgb(0, 0, 0), rotate: degrees(rotation) });
         }
     };
@@ -5289,6 +5290,35 @@ export async function generatePdf(formData: FormData, signal?: AbortSignal, onPr
         } catch (bookmarkError) {
             console.warn('[PDF GEN] Failed to create bookmarks:', bookmarkError);
             // Continue without bookmarks rather than failing
+        }
+
+        // Add clickable GoTo link annotations onto the Index pages so judges
+        // can tap any Index row in the paperbook to jump straight to that item.
+        try {
+            const indexBmIdx = bookmarks.findIndex((b) => /\bindex\b/i.test(b.title));
+            if (indexBmIdx >= 0) {
+                const startIdx = bookmarks[indexBmIdx].pageIndex;
+                const nextIdx = bookmarks[indexBmIdx + 1]?.pageIndex ?? Math.min(startIdx + 4, mergedPdf.getPageCount());
+                const indexPageIndices: number[] = [];
+                for (let p = startIdx; p < nextIdx && p < mergedPdf.getPageCount(); p++) {
+                    indexPageIndices.push(p);
+                }
+                await addIndexPageLinks(
+                    mergedPdf,
+                    indexPageIndices,
+                    bookmarks.map((b) => ({
+                        label: b.title,
+                        pageIndex: b.pageIndex,
+                        pageLabel: b.isAlphabetical && b.startPageNum !== undefined
+                            ? numberToAlphabet(b.startPageNum)
+                            : b.isAPrefixed && b.startPageNum !== undefined
+                                ? `A${b.startPageNum}`
+                                : b.startPageNum,
+                    }))
+                );
+            }
+        } catch (linkErr) {
+            console.warn('[PDF GEN] Clickable Index links skipped:', linkErr);
         }
     }
 

@@ -99,9 +99,15 @@ contextBridge.exposeInMainWorld("electron", {
     return () => ipcRenderer.removeListener("au-error", h);
   },
 
-  // OCR
-  processOcr:          (pdfBase64) => ipcRenderer.invoke("process-ocr", pdfBase64),
-  cancelOcr:           ()          => ipcRenderer.invoke("cancel-ocr"),
+  // OCR & E-Filing Compression
+  processOcr:          (pdfBase64, opts) => ipcRenderer.invoke("process-ocr", pdfBase64, opts),
+  compressPdf:         (pdfBase64)       => ipcRenderer.invoke("compress-pdf", pdfBase64),
+  cancelOcr:           ()                => ipcRenderer.invoke("cancel-ocr"),
+  onOcrProgress: (cb) => {
+    const h = (_e, payload) => cb(payload);
+    ipcRenderer.on("ocr-progress", h);
+    return () => ipcRenderer.removeListener("ocr-progress", h);
+  },
   getPythonDepsStatus: ()          => ipcRenderer.invoke("get-python-deps-status"),
 
   // Python deps setup notifications (main → renderer)

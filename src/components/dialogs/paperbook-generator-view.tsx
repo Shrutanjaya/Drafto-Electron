@@ -63,6 +63,7 @@ export interface PaperbookItem {
   tooltip?: React.ReactNode;
   status: PaperbookItemStatus;
   fileName?: string;
+  fileSize?: number;
   lockedTooltip?: string;
   onUpload?: () => void;
   onRemove?: () => void;
@@ -88,7 +89,13 @@ export interface PaperbookGeneratorViewProps {
     tail: PaperbookItem[];
   };
   customOptions?: React.ReactNode;
+  stampsControl?: React.ReactNode;
   ocr?: {
+    checked: boolean;
+    onChange: (checked: boolean) => void;
+    disabled?: boolean;
+  };
+  compress?: {
     checked: boolean;
     onChange: (checked: boolean) => void;
     disabled?: boolean;
@@ -174,7 +181,17 @@ function ItemInfoTooltip({ item }: { item: PaperbookItem }) {
   );
 }
 
+function formatFileSizeBadge(bytes?: number): { label: string; isLarge: boolean } | null {
+  if (!bytes || bytes <= 0) return null;
+  const mb = bytes / (1024 * 1024);
+  if (mb >= 1) {
+    return { label: `${mb.toFixed(1)} MB`, isLarge: mb >= 15 };
+  }
+  return { label: `${Math.max(1, Math.round(bytes / 1024))} KB`, isLarge: false };
+}
+
 function ActionPill({ item }: { item: PaperbookItem }) {
+  const sizeBadge = formatFileSizeBadge(item.fileSize);
   switch (item.status) {
     case "mandatory_missing":
       return (
@@ -184,7 +201,7 @@ function ActionPill({ item }: { item: PaperbookItem }) {
               <button
                 type="button"
                 onClick={item.onUpload}
-                className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium transition-colors border leading-tight select-none cursor-pointer border-red-500/40 bg-red-500/10 text-red-600 dark:text-red-400 hover:bg-red-500/20"
+                className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium transition-colors border leading-tight select-none whitespace-nowrap shrink-0 cursor-pointer border-red-500/40 bg-red-500/10 text-red-600 dark:text-red-400 hover:bg-red-500/20"
               >
                 <AlertCircle className="h-2.5 w-2.5 shrink-0" />
                 <span>Upload</span>
@@ -205,7 +222,7 @@ function ActionPill({ item }: { item: PaperbookItem }) {
               <button
                 type="button"
                 onClick={item.onUpload}
-                className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium transition-colors border leading-tight select-none cursor-pointer border-yellow-500/40 bg-yellow-500/10 text-yellow-600 dark:text-yellow-400 hover:bg-yellow-500/20"
+                className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium transition-colors border leading-tight select-none whitespace-nowrap shrink-0 cursor-pointer border-yellow-500/40 bg-yellow-500/10 text-yellow-600 dark:text-yellow-400 hover:bg-yellow-500/20"
               >
                 <AlertCircle className="h-2.5 w-2.5 shrink-0" />
                 <span>Upload</span>
@@ -221,14 +238,27 @@ function ActionPill({ item }: { item: PaperbookItem }) {
     case "user_uploaded":
     case "auto_ready":
       return (
-        <div className="inline-flex items-center gap-0.5">
+        <div className="inline-flex items-center gap-1 whitespace-nowrap shrink-0">
+          {sizeBadge && (
+            <span
+              className={cn(
+                "rounded px-1.5 py-0.5 text-[10px] font-medium border",
+                sizeBadge.isLarge
+                  ? "border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-400"
+                  : "border-border/60 bg-muted/40 text-muted-foreground"
+              )}
+              title={sizeBadge.isLarge ? "Large PDF — enable Optimize for E-Filing below" : undefined}
+            >
+              {sizeBadge.label}{sizeBadge.isLarge ? " · Large" : ""}
+            </span>
+          )}
           <TooltipProvider delayDuration={200}>
             <Tooltip>
               <TooltipTrigger asChild>
                 <button
                   type="button"
                   onClick={item.onUpload}
-                  className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium transition-colors border leading-tight select-none cursor-pointer border-green-500/40 bg-green-500/10 text-green-700 dark:text-green-400 hover:bg-green-500/20"
+                  className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium transition-colors border leading-tight select-none whitespace-nowrap shrink-0 cursor-pointer border-green-500/40 bg-green-500/10 text-green-700 dark:text-green-400 hover:bg-green-500/20"
                 >
                   <CheckCircle2 className="h-2.5 w-2.5 shrink-0" />
                   <span>Ready</span>
@@ -247,7 +277,7 @@ function ActionPill({ item }: { item: PaperbookItem }) {
               onClick={item.onRemove}
               title="Remove attached file"
               aria-label="Remove attached file"
-              className="h-4 w-4 rounded-full inline-flex items-center justify-center text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors cursor-pointer"
+              className="h-4 w-4 rounded-full inline-flex items-center justify-center text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors cursor-pointer shrink-0"
             >
               <X className="h-2.5 w-2.5" />
             </button>
@@ -261,7 +291,7 @@ function ActionPill({ item }: { item: PaperbookItem }) {
         <TooltipProvider delayDuration={200}>
           <Tooltip>
             <TooltipTrigger asChild>
-              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium border leading-tight select-none border-green-500/40 bg-green-500/10 text-green-700 dark:text-green-400 opacity-90 cursor-default">
+              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium border leading-tight select-none whitespace-nowrap shrink-0 border-green-500/40 bg-green-500/10 text-green-700 dark:text-green-400 opacity-90 cursor-default">
                 <Lock className="h-2.5 w-2.5 shrink-0" />
                 <span>Ready</span>
               </span>
@@ -283,7 +313,9 @@ export function PaperbookGeneratorView({
   description = "Review all components and upload annexures/affidavits. The final PDF will be merged in the order below.",
   sections,
   customOptions,
+  stampsControl,
   ocr,
+  compress,
   isGenerating = false,
   progressPercent = null,
   progressLabel = null,
@@ -656,29 +688,47 @@ export function PaperbookGeneratorView({
           <div className="mt-3 border-t pt-2 space-y-2 shrink-0">
             {customOptions}
 
-            {ocr && (
-              <div className="flex items-center space-x-2">
-                <Checkbox
-                  id="paperbook-enable-ocr"
-                  checked={ocr.checked}
-                  onCheckedChange={(checked) => ocr.onChange(checked as boolean)}
-                  disabled={ocr.disabled || isGenerating}
-                />
-                <label
-                  htmlFor="paperbook-enable-ocr"
-                  className="text-xs font-medium cursor-pointer peer-disabled:cursor-not-allowed peer-disabled:opacity-70"
-                >
-                  Run OCR on the merged PDF (makes scanned pages text-searchable; takes longer)
-                </label>
+            {(ocr || compress) && (
+              <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5">
+                {ocr && (
+                  <div className="flex items-center space-x-2">
+                    <Checkbox
+                      id="paperbook-enable-ocr"
+                      checked={ocr.checked}
+                      onCheckedChange={(checked) => ocr.onChange(checked as boolean)}
+                      disabled={ocr.disabled || isGenerating}
+                    />
+                    <label
+                      htmlFor="paperbook-enable-ocr"
+                      className="text-xs font-medium cursor-pointer peer-disabled:cursor-not-allowed peer-disabled:opacity-70"
+                    >
+                      Smart OCR (scanned pages only; keeps typed pleadings sharp)
+                    </label>
+                  </div>
+                )}
+                {compress && (
+                  <div className="flex items-center space-x-2">
+                    <Checkbox
+                      id="paperbook-enable-compress"
+                      checked={compress.checked}
+                      onCheckedChange={(checked) => compress.onChange(checked as boolean)}
+                      disabled={compress.disabled || isGenerating}
+                    />
+                    <label
+                      htmlFor="paperbook-enable-compress"
+                      className="text-xs font-medium cursor-pointer peer-disabled:cursor-not-allowed peer-disabled:opacity-70"
+                    >
+                      Optimize for E-Filing (shrink bloated scans)
+                    </label>
+                  </div>
+                )}
               </div>
             )}
 
             {(isGenerating || isProcessingOcr) && (
               <p className="text-[11px] text-muted-foreground flex items-center gap-1.5">
                 <Loader2 className="h-3 w-3 animate-spin" />{" "}
-                {isProcessingOcr
-                  ? "Running OCR…"
-                  : progressLabel || (progressPercent !== null ? `Generating ${progressPercent}%…` : "Generating…")}
+                {progressLabel || (isProcessingOcr ? "Processing PDF…" : progressPercent !== null ? `Generating ${progressPercent}%…` : "Generating…")}
               </p>
             )}
 
@@ -691,10 +741,13 @@ export function PaperbookGeneratorView({
 
           {/* Dialog Footer */}
           <DialogFooter className="flex items-center justify-between sm:justify-between w-full pt-2 shrink-0 border-t">
-            <div className="text-[11px] text-muted-foreground">
-              {overallStatus === "ready" && "All set — ready to generate."}
-              {overallStatus === "mandatory" && `${mandatoryMissing.length} required file(s) missing`}
-              {overallStatus === "optional" && `${optionalMissing.length} optional file(s) unattached`}
+            <div className="flex items-center gap-2.5 text-[11px] text-muted-foreground">
+              {stampsControl}
+              <span>
+                {overallStatus === "ready" && "All set — ready to generate."}
+                {overallStatus === "mandatory" && `${mandatoryMissing.length} required file(s) missing`}
+                {overallStatus === "optional" && `${optionalMissing.length} optional file(s) unattached`}
+              </span>
             </div>
             <div className="flex items-center gap-2">
               <Button
@@ -704,7 +757,7 @@ export function PaperbookGeneratorView({
                 onClick={handleCloseAttempt}
                 className="text-xs h-8 cursor-pointer"
               >
-                Back
+                Close
               </Button>
 
               <Button

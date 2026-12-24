@@ -20,7 +20,7 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
-import { PlusCircle, Trash2, FileText, GripVertical, Info, FileUp, Plus, Heading, Paperclip } from "lucide-react"
+import { PlusCircle, Trash2, FileText, GripVertical, Info, FileUp, Plus, Heading, Paperclip, Scissors, FolderKanban } from "lucide-react"
 import { InlineAnnexuresStrip, AddAnnexureButton } from "./inline-annexures"
 import { BadhiyaBox } from "./badhiya-box"
 import { annexureNumbering } from "@/lib/annexure-numbering"
@@ -711,12 +711,34 @@ function LoDTableInner({
            type="button"
            variant="ghost"
            size="sm"
-           className="h-7 text-xs text-muted-foreground hover:text-foreground gap-1.5 px-2"
+           className="h-7 text-xs text-muted-foreground hover:text-foreground gap-1.5 px-2 cursor-pointer"
            title="Borrow dates and annexures from another project"
            onClick={() => window.dispatchEvent(new CustomEvent("drafto-open-import-dialog"))}
          >
            <FileUp className="h-3.5 w-3.5" />
            Borrow List of Dates
+         </Button>
+         <Button
+           type="button"
+           variant="ghost"
+           size="sm"
+           className="h-7 text-xs text-muted-foreground hover:text-foreground gap-1.5 px-2 cursor-pointer"
+           title="View all annexures, missing PDFs, preview and drag-drop attach"
+           onClick={() => window.dispatchEvent(new CustomEvent("drafto-open-annexure-drawer"))}
+         >
+           <FolderKanban className="h-3.5 w-3.5" />
+           Annexures
+         </Button>
+         <Button
+           type="button"
+           variant="ghost"
+           size="sm"
+           className="h-7 text-xs text-muted-foreground hover:text-foreground gap-1.5 px-2 cursor-pointer"
+           title="Split a single combined PDF bundle into separate annexures"
+           onClick={() => window.dispatchEvent(new CustomEvent("drafto-open-pdf-splitter"))}
+         >
+           <Scissors className="h-3.5 w-3.5" />
+           Split PDF Bundle
          </Button>
        </div>
     </div>

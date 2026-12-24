@@ -275,7 +275,7 @@ export function getWpStampSettings(): WpStampSettings {
       annexureLabelMarginPt: num(s.wpAnnexureLabelMarginPt, d.annexureLabelMarginPt, 0, 216),
       annexureLabelPosition: s.wpAnnexureLabelPosition === "right" ? "right" : "center",
       stampBackground: !!s.wpStampBackground,
-      trueCopy: !!s.wpPlaceTrueCopyText && hasSig,
+      trueCopy: !!s.wpPlaceTrueCopyText,
       trueCopyPosition: s.wpTrueCopyPosition === "center" ? "center" : "left",
       trueCopyBackground: !!s.wpTrueCopyBackground,
       trueCopyMarginXPt: num(s.wpTrueCopyMarginXPt, d.trueCopyMarginXPt, 0, 216),

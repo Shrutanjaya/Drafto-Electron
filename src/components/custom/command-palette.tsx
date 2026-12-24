@@ -15,6 +15,8 @@ import {
   Sparkles,
   Keyboard,
   FolderOpen,
+  Paperclip,
+  Scissors,
 } from "lucide-react";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import type { DraftoProject } from "@/lib/schema";
@@ -186,6 +188,22 @@ export function CommandPalette({
           shortcut: "Ctrl+F",
           icon: <Search className="h-3.5 w-3.5" />,
           run: () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "f", ctrlKey: true, bubbles: true })),
+        },
+        {
+          id: "act-annexure-drawer",
+          group: "Actions",
+          label: "Open Master Annexure Manager",
+          keywords: "annexures pdf attach preview missing drawer",
+          icon: <Paperclip className="h-3.5 w-3.5" />,
+          run: () => window.dispatchEvent(new CustomEvent("drafto-open-annexure-drawer")),
+        },
+        {
+          id: "act-pdf-splitter",
+          group: "Actions",
+          label: "Split PDF Bundle into Annexures",
+          keywords: "slice bundle whatsapp pdf split annexures",
+          icon: <Scissors className="h-3.5 w-3.5" />,
+          run: () => window.dispatchEvent(new CustomEvent("drafto-open-pdf-splitter")),
         },
         {
           id: "act-borrow",

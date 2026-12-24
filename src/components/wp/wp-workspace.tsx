@@ -34,6 +34,7 @@ import { UseFirstPartyButton } from "@/components/custom/use-first-party-button"
 import { getWpFiledBy } from "@/lib/wp/wp-settings";
 import { countParties, getPartyGrammar, adaptPartyText } from "@/lib/party-grammar";
 import { MayurButton } from "@/components/custom/mayur-button";
+import { SectionTunePopover } from "@/components/custom/section-tune-popover";
 import { FIND_REVEAL_EVENT, getPendingReveal } from "@/lib/find-reveal";
 
 // ── Header for modular pane in High Court Writ Petitions ────────────────────
@@ -97,6 +98,15 @@ function WpPaneHeader({
       </div>
 
       <div className="flex items-center gap-0.5 shrink-0">
+        {section === "reliefs" && (
+          <SectionTunePopover preset="reliefs-wp" court="wp" title="Writ Title & Reliefs style" />
+        )}
+        {(section === "synopsis" || section === "grounds" || section === "facts") && (
+          <SectionTunePopover preset="quotes" court="wp" title="Quote & spacing settings" />
+        )}
+        {section === "listOfDates" && (
+          <SectionTunePopover preset="lod" court="wp" title="List of Dates settings" />
+        )}
         <Button
           type="button"
           data-ro-nav

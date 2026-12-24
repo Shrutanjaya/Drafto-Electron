@@ -19,6 +19,7 @@ import { saveAs } from "file-saver";
 import { incrementGenerationCount } from "@/lib/firebase/usage-service";
 import { vakalatnamaIndexTitle } from "@/lib/vakalatnama";
 import { VakalatnamaExtrasControl } from "./vakalatnama-extras-control";
+import { SectionTunePopover } from "@/components/custom/section-tune-popover";
 import {
   PaperbookGeneratorView,
   type PaperbookItem,
@@ -44,6 +45,7 @@ export function WpPdfGenerationDialog({
   const { toast } = useToast();
   const [open, setOpen] = useState(false);
   const [ocr, setOcr] = useState(false);
+  const [compress, setCompress] = useState(false);
   const [isGenerating, setIsGenerating] = useState(false);
   const [progress, setProgress] = useState(0);
   const [progressLabel, setProgressLabel] = useState("");
@@ -65,6 +67,23 @@ export function WpPdfGenerationDialog({
       }
     };
   }, []);
+
+  // Stream live OCR & compression progress from Electron main process
+  useEffect(() => {
+    if (!isProcessingOcr || !window.electron?.onOcrProgress) return;
+    const off = window.electron.onOcrProgress((p) => {
+      if (p.phase === "compress") {
+        setProgressLabel(`Optimizing for E-Filing: page ${p.done} of ${p.total}…`);
+      } else if (p.scanned === 0) {
+        setProgressLabel(`All ${p.total} pages already have selectable text — keeping sharp…`);
+      } else {
+        setProgressLabel(
+          `Smart OCR: ${p.done} / ${p.scanned} scanned page${p.scanned === 1 ? "" : "s"} (${p.skippedVector} vector kept sharp)`
+        );
+      }
+    });
+    return () => { if (typeof off === "function") off(); };
+  }, [isProcessingOcr]);
 
   // Prevent closing window while generating
   useEffect(() => {
@@ -655,8 +674,9 @@ export function WpPdfGenerationDialog({
       if (ocr && window.electron?.processOcr) {
         setIsGenerating(false);
         setIsProcessingOcr(true);
+        setProgressLabel("Starting Smart Selective OCR…");
         try {
-          const ocrRes = await window.electron.processOcr(finalPdf);
+          const ocrRes = await window.electron.processOcr(finalPdf, { compress });
           if (cancelledRef.current) return;
           if (ocrRes.success && ocrRes.pdf) {
             finalPdf = ocrRes.pdf;
@@ -669,6 +689,28 @@ export function WpPdfGenerationDialog({
             variant: "destructive",
             title: "OCR Failed",
             description: `${e?.message || e} — saving original PDF.`,
+          });
+        } finally {
+          setIsProcessingOcr(false);
+        }
+      } else if (compress && window.electron?.compressPdf) {
+        setIsGenerating(false);
+        setIsProcessingOcr(true);
+        setProgressLabel("Optimizing PDF for E-Filing…");
+        try {
+          const compRes = await window.electron.compressPdf(finalPdf);
+          if (cancelledRef.current) return;
+          if (compRes.success && compRes.pdf) {
+            finalPdf = compRes.pdf;
+          } else if (compRes.error !== "cancelled") {
+            throw new Error(compRes.error || "Compression failed");
+          }
+        } catch (e: any) {
+          if (cancelledRef.current) return;
+          toast({
+            variant: "destructive",
+            title: "Compression Failed",
+            description: `${e?.message || e} — saving uncompressed PDF.`,
           });
         } finally {
           setIsProcessingOcr(false);
@@ -746,9 +788,23 @@ export function WpPdfGenerationDialog({
         tail: tailItems,
       }}
       customOptions={customOptions}
+      stampsControl={
+        <SectionTunePopover
+          preset="paperbook"
+          court="wp"
+          buttonLabel="Stamps"
+          title="Adjust page number, annexure label, and True Copy stamps"
+          align="start"
+        />
+      }
       ocr={{
         checked: ocr,
         onChange: setOcr,
+        disabled: isGenerating || isProcessingOcr,
+      }}
+      compress={{
+        checked: compress,
+        onChange: setCompress,
         disabled: isGenerating || isProcessingOcr,
       }}
       isGenerating={isGenerating}

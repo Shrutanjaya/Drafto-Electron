@@ -31,6 +31,7 @@ import { FactsSection } from "@/components/custom/facts-section";
 import { oaBench } from "@/lib/oa/oa-benches";
 import { oaMaSchema } from "@/lib/schema";
 import { MayurButton } from "@/components/custom/mayur-button";
+import { SectionTunePopover } from "@/components/custom/section-tune-popover";
 import { FIND_REVEAL_EVENT, getPendingReveal } from "@/lib/find-reveal";
 import { DateInput } from "@/components/custom/date-input";
 import { getOaFiledBy } from "@/lib/oa/oa-settings";
@@ -124,6 +125,12 @@ function OaPaneHeader({
       </div>
 
       <div className="flex items-center gap-0.5 shrink-0">
+        {(section === "synopsis" || section === "grounds" || section === "facts") && (
+          <SectionTunePopover preset="quotes" court="oa" title="Quote & spacing settings" />
+        )}
+        {section === "listOfDates" && (
+          <SectionTunePopover preset="lod" court="oa" title="List of Dates settings" />
+        )}
         <Button
           type="button"
           data-ro-nav
@@ -198,6 +205,8 @@ function Field({ label, hint, children }: { label: string; hint?: string; childr
 // Central Administrative Tribunal — Original Application interface.
 export function OaWorkspace() {
   const form = useFormContext<DraftoProject>();
+  const [benchTick, setBenchTick] = useState(0);
+  void benchTick;
   const bench = oaBench(getSettings().oaBench);
 
   // Modular 2-pane / 3-pane state for Original Application (CAT)
@@ -482,9 +491,18 @@ export function OaWorkspace() {
   // ── Preliminary Contents (Parties, Jurisdiction, Limitation) ───────────────
   const prelimPartiesContent = (
     <div className="space-y-4 max-w-4xl">
-      <p className="text-xs text-muted-foreground">
-        Before the Central Administrative Tribunal, <span className="font-medium">{bench.header}</span>. Change the Bench in Settings &rarr; Formatting &rarr; Original Application.
-      </p>
+      <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+        <span>
+          Before the Central Administrative Tribunal, <span className="font-medium text-foreground">{bench.header}</span>.
+        </span>
+        <SectionTunePopover
+          preset="oa-bench"
+          court="oa"
+          title="Change CAT Bench"
+          align="start"
+          onChanged={() => setBenchTick((t) => t + 1)}
+        />
+      </div>
       <FormField control={form.control} name="oa.legalAid" render={({ field }) => (
         <div className="flex items-center gap-2"><Checkbox id="oa-legal-aid" checked={field.value} onCheckedChange={field.onChange} />
           <label htmlFor="oa-legal-aid" className="text-xs">Legal-aid case assigned by the Delhi State Legal Services Authority</label></div>

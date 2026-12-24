@@ -99,7 +99,7 @@ export function getOaStampSettings(): WpStampSettings {
       annexureLabelMarginPt: num(s.oaAnnexureLabelMarginPt, d.annexureLabelMarginPt, 0, 216),
       annexureLabelPosition: s.oaAnnexureLabelPosition === "right" ? "right" : "center",
       stampBackground: !!s.oaStampBackground,
-      trueCopy: !!s.oaPlaceTrueCopyText && hasSig,
+      trueCopy: !!s.oaPlaceTrueCopyText,
       trueCopyPosition: s.oaTrueCopyPosition === "center" ? "center" : "left",
       trueCopyBackground: !!s.oaTrueCopyBackground,
       trueCopyMarginXPt: num(s.oaTrueCopyMarginXPt, d.trueCopyMarginXPt, 0, 216),

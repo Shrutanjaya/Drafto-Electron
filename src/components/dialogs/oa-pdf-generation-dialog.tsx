@@ -23,6 +23,7 @@ import {
   type PaperbookItem,
   type PaperbookNote,
 } from "./paperbook-generator-view";
+import { SectionTunePopover } from "@/components/custom/section-tune-popover";
 
 /**
  * Pre-flight + upload slots for the CAT Original Application paper-book.
@@ -37,6 +38,7 @@ export function OaPdfGenerationDialog({
   const { toast } = useToast();
   const [open, setOpen] = useState(false);
   const [ocr, setOcr] = useState(false);
+  const [compress, setCompress] = useState(false);
   const [isGenerating, setIsGenerating] = useState(false);
   const [progress, setProgress] = useState(0);
   const [progressLabel, setProgressLabel] = useState("");
@@ -513,8 +515,9 @@ export function OaPdfGenerationDialog({
       if (ocr && window.electron?.processOcr) {
         setIsGenerating(false);
         setIsProcessingOcr(true);
+        setProgressLabel("Starting Smart Selective OCR…");
         try {
-          const ocrRes = await window.electron.processOcr(finalPdf);
+          const ocrRes = await window.electron.processOcr(finalPdf, { compress });
           if (cancelledRef.current) return;
           if (ocrRes.success && ocrRes.pdf) {
             finalPdf = ocrRes.pdf;
@@ -527,6 +530,28 @@ export function OaPdfGenerationDialog({
             variant: "destructive",
             title: "OCR Failed",
             description: `${e?.message || e} — saving original PDF.`,
+          });
+        } finally {
+          setIsProcessingOcr(false);
+        }
+      } else if (compress && window.electron?.compressPdf) {
+        setIsGenerating(false);
+        setIsProcessingOcr(true);
+        setProgressLabel("Optimizing PDF for E-Filing…");
+        try {
+          const compRes = await window.electron.compressPdf(finalPdf);
+          if (cancelledRef.current) return;
+          if (compRes.success && compRes.pdf) {
+            finalPdf = compRes.pdf;
+          } else if (compRes.error !== "cancelled") {
+            throw new Error(compRes.error || "Compression failed");
+          }
+        } catch (e: any) {
+          if (cancelledRef.current) return;
+          toast({
+            variant: "destructive",
+            title: "Compression Failed",
+            description: `${e?.message || e} — saving uncompressed PDF.`,
           });
         } finally {
           setIsProcessingOcr(false);
@@ -603,9 +628,23 @@ export function OaPdfGenerationDialog({
         annexures: annexureItems,
         tail: tailItems,
       }}
+      stampsControl={
+        <SectionTunePopover
+          preset="paperbook"
+          court="oa"
+          buttonLabel="Stamps"
+          title="Adjust page number, annexure label, and True Copy stamps"
+          align="start"
+        />
+      }
       ocr={{
         checked: ocr,
         onChange: setOcr,
+        disabled: isGenerating || isProcessingOcr,
+      }}
+      compress={{
+        checked: compress,
+        onChange: setCompress,
         disabled: isGenerating || isProcessingOcr,
       }}
       isGenerating={isGenerating}

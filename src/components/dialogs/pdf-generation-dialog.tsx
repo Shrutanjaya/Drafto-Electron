@@ -43,6 +43,7 @@ import { getScWpIaList } from "@/lib/sc-wp/sc-wp-actions";
 import { wpAnnexureOrderFromLods } from "@/lib/wp/wp-annexures";
 import { annexureRowsOf, annexureModeOf, factsRowsOf, factsRowsPath } from "@/lib/wp/facts-mode";
 import { getPartyGrammar } from "@/lib/party-grammar";
+import { SectionTunePopover } from "@/components/custom/section-tune-popover";
 import { VakalatnamaExtrasControl } from "./vakalatnama-extras-control";
 import { useToast } from "@/hooks/use-toast";
 import { ToastAction } from "@/components/ui/toast";
@@ -123,7 +124,8 @@ function validateProjectForPdf(data: DraftoProject): ValidationResult {
     if (!isScWp) {
         if (!(data.questionsOfLaw || []).some(r => String(r?.particulars ?? "").trim())) slpIssues.push('Questions of Law table is empty');
     } else {
-        if (!String(data.wp?.facts ?? "").trim()) slpIssues.push('Facts section is empty (click "Generate from List of Dates")');
+        const hasFacts = factsRowsOf(data).some((r: any) => String(r?.event ?? "").replace(/<[^>]+>/g, "").trim()) || !!String(data.wp?.facts ?? "").trim();
+        if (!hasFacts) slpIssues.push('Facts section is empty (click "Populate from List of Dates")');
         if (!(data.wp?.reliefs || []).some(r => String(r?.particulars ?? "").trim())) slpIssues.push('Relief(s) table is empty');
     }
     if (!(data.grounds || []).some(r => String(r?.particulars ?? "").trim())) slpIssues.push('Grounds table is empty');
@@ -377,6 +379,7 @@ function PdfGenerationDialogContent({ onClose, onGeneratingChange }: { onClose: 
     const abortControllerRef = useRef<AbortController | null>(null);
     const [isProcessingOcr, setIsProcessingOcr] = useState(false);
     const [enableOcr, setEnableOcr] = useState(false);
+    const [enableCompress, setEnableCompress] = useState(false);
     // Refiling: the paper-book is going back to the registry after defects were
     // cured, so it opens with a declaration to that effect.
     const [isRefiling, setIsRefiling] = useState(false);
@@ -725,6 +728,23 @@ function PdfGenerationDialogContent({ onClose, onGeneratingChange }: { onClose: 
         };
     }, []);
 
+    // Stream live Smart OCR & E-Filing compression progress from Electron
+    useEffect(() => {
+        if (!isProcessingOcr || !window.electron?.onOcrProgress) return;
+        const off = window.electron.onOcrProgress((p) => {
+            if (p.phase === "compress") {
+                setProgressLabel(`Optimizing for E-Filing: page ${p.done} of ${p.total}…`);
+            } else if (p.scanned === 0) {
+                setProgressLabel(`All ${p.total} pages already have selectable text — keeping sharp…`);
+            } else {
+                setProgressLabel(
+                    `Smart OCR: ${p.done} / ${p.scanned} scanned page${p.scanned === 1 ? "" : "s"} (${p.skippedVector} vector kept sharp)`
+                );
+            }
+        });
+        return () => { if (typeof off === "function") off(); };
+    }, [isProcessingOcr]);
+
     // Notify parent of generating state; block Electron window close while generating
     useEffect(() => {
         onGeneratingChange?.(isGenerating);
@@ -1011,28 +1031,33 @@ function PdfGenerationDialogContent({ onClose, onGeneratingChange }: { onClose: 
             if (result.success && result.volumes && result.volumes.length > 0) {
                 setProgress(100);
 
-                // If OCR is enabled, run OCR on each volume before saving
-                if (enableOcr && window.electron?.processOcr) {
+                // If OCR or E-Filing Compression is enabled, process each volume before saving
+                if ((enableOcr || enableCompress) && window.electron) {
                     setIsGenerating(false);
                     setIsProcessingOcr(true);
                     try {
                         for (let i = 0; i < result.volumes.length; i++) {
                             if (cancelledRef.current) return;
                             const vol = result.volumes[i];
+                            setProgressLabel(`${enableOcr ? "Smart OCR" : "Optimizing"} (${vol.label})…`);
                             try {
-                                const ocrResult = await window.electron.processOcr(vol.pdf);
+                                const res = enableOcr && window.electron.processOcr
+                                    ? await window.electron.processOcr(vol.pdf, { compress: enableCompress })
+                                    : window.electron.compressPdf
+                                        ? await window.electron.compressPdf(vol.pdf)
+                                        : { success: true, pdf: vol.pdf };
                                 if (cancelledRef.current) return;
-                                if (!ocrResult.success) {
-                                    if (ocrResult.error === 'cancelled') return;
-                                    throw new Error(ocrResult.error || `OCR failed for ${vol.label}`);
+                                if (!res.success) {
+                                    if (res.error === 'cancelled') return;
+                                    throw new Error(res.error || `Processing failed for ${vol.label}`);
                                 }
-                                vol.pdf = ocrResult.pdf;
+                                if (res.pdf) vol.pdf = res.pdf;
                             } catch (ocrError) {
                                 if (cancelledRef.current) return;
-                                console.error(`OCR processing failed for ${vol.label}:`, ocrError);
-                                const ocrMsg = ocrError instanceof Error ? ocrError.message : `OCR failed for ${vol.label}. Saving original PDF.`;
+                                console.error(`PDF processing failed for ${vol.label}:`, ocrError);
+                                const ocrMsg = ocrError instanceof Error ? ocrError.message : `Processing failed for ${vol.label}. Saving original PDF.`;
                                 toast({
-                                    title: `OCR Failed (${vol.label})`,
+                                    title: `PDF Processing Failed (${vol.label})`,
                                     description: ocrMsg,
                                     variant: "destructive",
                                 });
@@ -1078,6 +1103,13 @@ function PdfGenerationDialogContent({ onClose, onGeneratingChange }: { onClose: 
                 }
                 incrementGenerationCount('paperbook');
                 toast({ title: 'PDF Generated', description: `${result.volumes.length} volumes saved.` });
+                window.dispatchEvent(new CustomEvent("drafto-offer-briefing", {
+                    detail: {
+                        pageByAnnexId: (result as any).annexureFirstPages || {},
+                        shortBookmarksPdf: (result as any).shortPdf,
+                        shortBookmarksFileName: (result as any).shortBookmarksFileName,
+                    }
+                }));
                 onClose();
                 return;
             }
@@ -1095,26 +1127,29 @@ function PdfGenerationDialogContent({ onClose, onGeneratingChange }: { onClose: 
                     }
                 }));
 
-                // If OCR is enabled, process it
-                if (enableOcr && window.electron) {
+                // If OCR or E-Filing compression is enabled, process it
+                if ((enableOcr || enableCompress) && window.electron) {
                     setIsGenerating(false);
                     setIsProcessingOcr(true);
+                    setProgressLabel(enableOcr ? "Starting Smart Selective OCR…" : "Optimizing PDF for E-Filing…");
                     try {
-                        const ocrResult = await window.electron.processOcr(result.pdf);
-                        // Abort if user cancelled during OCR
+                        const res = enableOcr && window.electron.processOcr
+                            ? await window.electron.processOcr(result.pdf, { compress: enableCompress })
+                            : window.electron.compressPdf
+                                ? await window.electron.compressPdf(result.pdf)
+                                : { success: true, pdf: result.pdf };
                         if (cancelledRef.current) return;
-                        if (!ocrResult.success) {
-                            if (ocrResult.error === 'cancelled') return;
-                            throw new Error(ocrResult.error || 'OCR processing failed');
+                        if (!res.success) {
+                            if (res.error === 'cancelled') return;
+                            throw new Error(res.error || 'PDF post-processing failed');
                         }
-                        // Use OCR-processed PDF
-                        result.pdf = ocrResult.pdf;
+                        if (res.pdf) result.pdf = res.pdf;
                     } catch (ocrError) {
                         if (cancelledRef.current) return;
-                        console.error('OCR processing failed:', ocrError);
-                        const ocrMsg = ocrError instanceof Error ? ocrError.message : 'OCR processing failed. Saving original PDF.';
+                        console.error('PDF post-processing failed:', ocrError);
+                        const ocrMsg = ocrError instanceof Error ? ocrError.message : 'PDF post-processing failed. Saving original PDF.';
                         toast({ 
-                            title: "OCR Failed", 
+                            title: enableOcr ? "OCR Failed" : "Compression Failed", 
                             description: ocrMsg,
                             variant: "destructive"
                         });
@@ -1226,7 +1261,7 @@ function PdfGenerationDialogContent({ onClose, onGeneratingChange }: { onClose: 
     const getMissingUploads = () => {
         if (!watchedItems || watchedItems.length === 0) return [];
     
-        const allAnnexures = mainForm.getValues('listOfDates').flatMap(lod => lod.annexures || []);
+        const allAnnexures = annexureRowsOf(mainForm.getValues()).flatMap((lod: any) => lod.annexures || []);
     
         const missing = watchedItems
             .filter(item => {
@@ -1368,7 +1403,7 @@ function PdfGenerationDialogContent({ onClose, onGeneratingChange }: { onClose: 
             const isTyped = withoutPrefix.endsWith('_typed');
             const annexureId = isTyped ? withoutPrefix.substring(0, withoutPrefix.length - '_typed'.length) : withoutPrefix;
             
-            const annex = mainForm.getValues('listOfDates').flatMap(l => l.annexures || []).find(a => a.id === annexureId);
+            const annex = annexureRowsOf(mainForm.getValues()).flatMap((l: any) => l.annexures || []).find((a: any) => a.id === annexureId);
             if (!annex) return "Upload Required";
             
             const fileToCheck = isTyped ? annex.typedOrTranslatedFile : annex.file;
@@ -2044,45 +2079,67 @@ function PdfGenerationDialogContent({ onClose, onGeneratingChange }: { onClose: 
                     </div>
                 )}
                 <div className="mt-4 border-t pt-3 space-y-1.5">
-                    <div className="flex items-center space-x-2">
-                        <Checkbox
-                            id="is-refiling"
-                            checked={isRefiling}
-                            onCheckedChange={(checked) => setIsRefiling(checked as boolean)}
-                            disabled={isGenerating}
-                        />
-                        <label htmlFor="is-refiling" className="text-xs font-medium cursor-pointer peer-disabled:cursor-not-allowed peer-disabled:opacity-70">
-                            Include Re-filing Declaration
-                        </label>
-                    </div>
-                    <div className="flex items-center space-x-2">
-                        <Checkbox
-                            id="enable-ocr"
-                            checked={enableOcr}
-                            onCheckedChange={(checked) => setEnableOcr(checked as boolean)}
-                            disabled={isGenerating || isMac}
-                        />
-                        <label htmlFor="enable-ocr" className="text-xs font-medium cursor-pointer peer-disabled:cursor-not-allowed peer-disabled:opacity-70">
-                            OCR (Windows-only, takes longer)
-                        </label>
+                    <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5">
+                        <div className="flex items-center space-x-2">
+                            <Checkbox
+                                id="is-refiling"
+                                checked={isRefiling}
+                                onCheckedChange={(checked) => setIsRefiling(checked as boolean)}
+                                disabled={isGenerating}
+                            />
+                            <label htmlFor="is-refiling" className="text-xs font-medium cursor-pointer peer-disabled:cursor-not-allowed peer-disabled:opacity-70">
+                                Include Re-filing Declaration
+                            </label>
+                        </div>
+                        <div className="flex items-center space-x-2">
+                            <Checkbox
+                                id="enable-ocr"
+                                checked={enableOcr}
+                                onCheckedChange={(checked) => setEnableOcr(checked as boolean)}
+                                disabled={isGenerating || isMac}
+                            />
+                            <label htmlFor="enable-ocr" className="text-xs font-medium cursor-pointer peer-disabled:cursor-not-allowed peer-disabled:opacity-70">
+                                Smart OCR (scanned pages only)
+                            </label>
+                        </div>
+                        <div className="flex items-center space-x-2">
+                            <Checkbox
+                                id="enable-compress"
+                                checked={enableCompress}
+                                onCheckedChange={(checked) => setEnableCompress(checked as boolean)}
+                                disabled={isGenerating}
+                            />
+                            <label htmlFor="enable-compress" className="text-xs font-medium cursor-pointer peer-disabled:cursor-not-allowed peer-disabled:opacity-70">
+                                Optimize for E-Filing (shrink bloated scans)
+                            </label>
+                        </div>
                     </div>
                     {(isGenerating || isProcessingOcr) && (progressLabel || isProcessingOcr) && (
                         <p className="text-[11px] text-muted-foreground flex items-center gap-1.5">
-                            <Loader2 className="h-3 w-3 animate-spin" /> {isProcessingOcr ? "Running OCR…" : progressLabel}
+                            <Loader2 className="h-3 w-3 animate-spin" /> {progressLabel || "Processing PDF…"}
                         </p>
                     )}
                 </div>
             </FormProvider>
-            <DialogFooter>
-                <Button type="button" variant="secondary" onClick={handleBack} disabled={isGenerating}>
-                    Back
-                </Button>
-                <GoButtonWrapper>
-                    <Button type="submit" form="pdf-upload-form" disabled={isGoButtonDisabled}>
-                        {(isGenerating || isProcessingOcr) && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-                        {isProcessingOcr ? "Processing OCR..." : isGenerating ? `Generating ${progress}%` : "Go"}
+            <DialogFooter className="flex items-center justify-between sm:justify-between w-full">
+                <SectionTunePopover
+                    preset="paperbook"
+                    court={isScWpFamily((mainFormValues as Partial<DraftoProject>).courtType) ? "sc-wp" : "slp"}
+                    buttonLabel="Stamps & Volumes"
+                    title="Adjust page numbers, annexure labels, True Copy stamp, and volume split"
+                    align="start"
+                />
+                <div className="flex items-center gap-2">
+                    <Button type="button" variant="outline" size="sm" className="h-8 text-xs cursor-pointer" onClick={handleBack} disabled={isGenerating}>
+                        Close
                     </Button>
-                </GoButtonWrapper>
+                    <GoButtonWrapper>
+                        <Button type="submit" form="pdf-upload-form" size="sm" className="h-8 text-xs cursor-pointer" disabled={isGoButtonDisabled}>
+                            {(isGenerating || isProcessingOcr) && <Loader2 className="mr-2 h-3.5 w-3.5 animate-spin" />}
+                            {isProcessingOcr ? "Processing..." : isGenerating ? `Generating ${progress}%` : "Generate PDF Paperbook"}
+                        </Button>
+                    </GoButtonWrapper>
+                </div>
             </DialogFooter>
             {/* Warning for missing mandatory documents (generate with placeholders) */}
             <AlertDialog open={showIncompleteWarning} onOpenChange={setShowIncompleteWarning}>

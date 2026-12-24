@@ -28,6 +28,7 @@ import { Button } from "@/components/ui/button";
 import { FactsSection } from "@/components/custom/facts-section";
 import { isPil } from "@/lib/court-family";
 import { MayurButton } from "@/components/custom/mayur-button";
+import { SectionTunePopover } from "@/components/custom/section-tune-popover";
 import { FIND_REVEAL_EVENT, getPendingReveal } from "@/lib/find-reveal";
 
 type ScWpPetitionSection = 'synopsis' | 'listOfDates' | 'reliefs' | 'facts' | 'grounds' | 'appendix';
@@ -96,6 +97,12 @@ function ScWpPaneHeader({
       </div>
 
       <div className="flex items-center gap-0.5 shrink-0">
+        {(section === "synopsis" || section === "grounds" || section === "facts") && (
+          <SectionTunePopover preset="quotes" court="sc-wp" title="Quote & heading formatting" />
+        )}
+        {section === "listOfDates" && (
+          <SectionTunePopover preset="lod" court="sc-wp" title="List of Dates & copies settings" />
+        )}
         <Button
           type="button"
           data-ro-nav

@@ -911,20 +911,60 @@ ipcMain.handle("google-auth-start", (_event, { clientId }) => {
   });
 });
 
-// ── IPC: PDF conversion ──────────────────────────────────────────────────────
+// ── IPC: PDF conversion (with session SHA-256 content-hash cache) ────────────
 // All heavy document operations run here in the main process.
-// The renderer calls window.electron.invoke("convert-docx-to-pdf", ...)
+// Defect-curing rebuilds reuse unchanged DOCX→PDF outputs in ~5 ms instead of
+// invoking LibreOffice again.
 const { convertWithDocx2Pdf } = require("./ipc/pdf-converter");
+const PDF_CACHE_MAX = 80;
+
+function getDocxPdfCacheDir() {
+  const dir = path.join(app.getPath("temp"), "drafto-pdf-cache");
+  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+function pruneDocxPdfCache(dir) {
+  try {
+    const entries = fs.readdirSync(dir)
+      .filter((f) => f.endsWith(".pdf"))
+      .map((f) => {
+        const full = path.join(dir, f);
+        return { full, mtime: fs.statSync(full).mtimeMs };
+      })
+      .sort((a, b) => b.mtime - a.mtime);
+    for (const stale of entries.slice(PDF_CACHE_MAX)) {
+      fs.unlink(stale.full, () => {});
+    }
+  } catch { /* non-critical */ }
+}
+
 ipcMain.handle("convert-docx-to-pdf", async (_event, { docxBase64 }) => {
   const tmp = require("tmp");
   const fsPromises = require("fs").promises;
+
+  const buf = Buffer.from(docxBase64, "base64");
+  const hash = crypto.createHash("sha256").update(buf).digest("hex");
+  const cacheDir = getDocxPdfCacheDir();
+  const cachedPdfPath = path.join(cacheDir, `${hash}.pdf`);
+
+  try {
+    if (fs.existsSync(cachedPdfPath)) {
+      const cachedBuf = await fsPromises.readFile(cachedPdfPath);
+      if (cachedBuf.length > 100) {
+        // Touch mtime so LRU keeps recently reused components warm
+        const now = new Date();
+        fsPromises.utimes(cachedPdfPath, now, now).catch(() => {});
+        return { success: true, pdfBase64: cachedBuf.toString("base64"), cached: true };
+      }
+    }
+  } catch { /* fall through to fresh conversion */ }
 
   const tempDocx = tmp.fileSync({ postfix: ".docx", keep: true });
   const tempPdf  = tmp.fileSync({ postfix: ".pdf",  keep: true });
   try {
     tempDocx.removeCallback();
     tempPdf.removeCallback();
-    const buf = Buffer.from(docxBase64, "base64");
     await fsPromises.writeFile(tempDocx.name, buf);
     await new Promise(resolve => setTimeout(resolve, 100));
     await convertWithDocx2Pdf(tempDocx.name, tempPdf.name, {
@@ -933,7 +973,12 @@ ipcMain.handle("convert-docx-to-pdf", async (_event, { docxBase64 }) => {
       sofficeCommand,
     });
     const pdfBuf = await fsPromises.readFile(tempPdf.name);
-    return { success: true, pdfBase64: pdfBuf.toString("base64") };
+    // Write to cache atomically (best-effort)
+    fsPromises.writeFile(cachedPdfPath + ".tmp", pdfBuf)
+      .then(() => fsPromises.rename(cachedPdfPath + ".tmp", cachedPdfPath))
+      .then(() => pruneDocxPdfCache(cacheDir))
+      .catch(() => {});
+    return { success: true, pdfBase64: pdfBuf.toString("base64"), cached: false };
   } catch (err) {
     return { success: false, error: err.message };
   } finally {
@@ -1520,54 +1565,102 @@ ipcMain.handle("save-pdf", async (_event, { fileName, content, defaultPath, proj
   return null;
 });
 
-// ── IPC: OCR ─────────────────────────────────────────────────────────────────
+// ── IPC: OCR & E-Filing PDF Compression (streaming progress via spawn) ───────
 let activeOcrProcess = null;
 
-ipcMain.handle("process-ocr", async (_event, pdfBase64) => {
-  try {
-    if (process.platform === "darwin") {
-      return { success: false, error: "OCR is currently unavailable on macOS." };
-    }
-    if (!pythonCommand) throw new Error("Python is not available");
+function runPythonPdfScript(pdfBase64, extraFlags = [], requireTesseract = true) {
+  return new Promise((resolve) => {
+    try {
+      if (requireTesseract && process.platform === "darwin") {
+        return resolve({ success: false, error: "OCR is currently unavailable on macOS." });
+      }
+      if (!pythonCommand) return resolve({ success: false, error: "Python is not available" });
 
-    const tempDir = path.join(app.getPath("temp"), "drafto-ocr");
-    if (!fs.existsSync(tempDir)) fs.mkdirSync(tempDir, { recursive: true });
+      const tempDir = path.join(app.getPath("temp"), "drafto-ocr");
+      if (!fs.existsSync(tempDir)) fs.mkdirSync(tempDir, { recursive: true });
 
-    const inputPdf  = path.join(tempDir, `input_${Date.now()}.pdf`);
-    const outputPdf = path.join(tempDir, `output_${Date.now()}.pdf`);
-    fs.writeFileSync(inputPdf, Buffer.from(pdfBase64, "base64"));
+      const stamp = `${Date.now()}_${crypto.randomBytes(3).toString("hex")}`;
+      const inputPdf  = path.join(tempDir, `input_${stamp}.pdf`);
+      const outputPdf = path.join(tempDir, `output_${stamp}.pdf`);
+      fs.writeFileSync(inputPdf, Buffer.from(pdfBase64, "base64"));
 
-    const scriptsPath = pythonScriptsPath ||
-      (isDev ? path.join(__dirname, "..", "python_scripts") : path.join(process.resourcesPath, "python_scripts"));
-    const ocrScript = path.join(scriptsPath, "process_ocr.py");
+      const scriptsPath = pythonScriptsPath ||
+        (isDev ? path.join(__dirname, "..", "python_scripts") : path.join(process.resourcesPath, "python_scripts"));
+      const ocrScript = path.join(scriptsPath, "process_ocr.py");
 
-    const tesseractDir   = getTesseractDir();
-    const ghostscriptDir = getGhostscriptDir();
-    if (!tesseractDir) return { success: false, error: "Tesseract OCR engine not found. Please reinstall DraftoSLP." };
+      const tesseractDir   = getTesseractDir();
+      const ghostscriptDir = getGhostscriptDir();
+      if (requireTesseract && !tesseractDir) {
+        fs.unlink(inputPdf, () => {});
+        return resolve({ success: false, error: "Tesseract OCR engine not found. Please reinstall Drafto." });
+      }
 
-    const extraDirs = [tesseractDir, ghostscriptDir].filter(Boolean);
-    const gsRoot    = ghostscriptDir ? path.dirname(ghostscriptDir) : null;
-    const gsLib     = gsRoot ? [path.join(gsRoot, "lib"), path.join(gsRoot, "Resource", "Init"), path.join(gsRoot, "Resource")].join(path.delimiter) : undefined;
+      const extraDirs = [tesseractDir, ghostscriptDir].filter(Boolean);
+      const gsRoot    = ghostscriptDir ? path.dirname(ghostscriptDir) : null;
+      const gsLib     = gsRoot ? [path.join(gsRoot, "lib"), path.join(gsRoot, "Resource", "Init"), path.join(gsRoot, "Resource")].join(path.delimiter) : undefined;
 
-    const ocrEnv = {
-      ...process.env,
-      PATH: `${extraDirs.join(path.delimiter)}${path.delimiter}${process.env.PATH || ""}`,
-      TESSDATA_PREFIX: path.join(tesseractDir, "tessdata"),
-      TESSERACT_EXE:   path.join(tesseractDir, "tesseract.exe"),
-      ...(gsLib ? { GS_LIB: gsLib } : {}),
-    };
+      const ocrEnv = {
+        ...process.env,
+        PYTHONUNBUFFERED: "1",
+        ...(extraDirs.length ? { PATH: `${extraDirs.join(path.delimiter)}${path.delimiter}${process.env.PATH || ""}` } : {}),
+        ...(tesseractDir ? { TESSDATA_PREFIX: path.join(tesseractDir, "tessdata"), TESSERACT_EXE: path.join(tesseractDir, "tesseract.exe") } : {}),
+        ...(gsLib ? { GS_LIB: gsLib } : {}),
+      };
 
-    return await new Promise((resolve) => {
-      const cmd = `"${pythonCommand}" "${ocrScript}" "${inputPdf}" "${outputPdf}"`;
-      activeOcrProcess = exec(cmd, { timeout: 1800000, maxBuffer: 10 * 1024 * 1024, env: ocrEnv }, (err, stdout, stderr) => {
+      const args = [ocrScript, ...extraFlags, inputPdf, outputPdf];
+      const proc = spawn(pythonCommand, args, { env: ocrEnv, windowsHide: true });
+      activeOcrProcess = proc;
+
+      let stdoutBuf = "";
+      let stderrBuf = "";
+      let cancelled = false;
+      const timeoutId = setTimeout(() => {
+        try { proc.kill(); } catch {}
+      }, 1800000);
+
+      proc.stdout.on("data", (chunk) => {
+        stdoutBuf += chunk.toString();
+        const lines = stdoutBuf.split(/\r?\n/);
+        stdoutBuf = lines.pop() || "";
+        for (const line of lines) {
+          if (line.startsWith("OCR_PROGRESS:")) {
+            try {
+              const payload = JSON.parse(line.slice("OCR_PROGRESS:".length));
+              if (mainWindow && !mainWindow.isDestroyed()) {
+                mainWindow.webContents.send("ocr-progress", payload);
+              }
+            } catch {}
+          } else if (line.trim()) {
+            console.log("[OCR]", line.trim());
+          }
+        }
+      });
+
+      proc.stderr.on("data", (chunk) => {
+        stderrBuf += chunk.toString();
+      });
+
+      proc.on("error", (err) => {
+        clearTimeout(timeoutId);
         activeOcrProcess = null;
-        if (stdout) console.log("[OCR stdout]", stdout.trim());
-        if (stderr) console.warn("[OCR stderr]", stderr.trim());
-        if (err) {
+        fs.unlink(inputPdf, () => {});
+        fs.unlink(outputPdf, () => {});
+        resolve({ success: false, error: err.message });
+      });
+
+      proc.on("close", (code, signal) => {
+        clearTimeout(timeoutId);
+        if (activeOcrProcess === proc) activeOcrProcess = null;
+        if (stderrBuf.trim()) console.warn("[OCR stderr]", stderrBuf.trim());
+        if (cancelled || signal) {
           fs.unlink(inputPdf, () => {});
-          if (err.killed || err.signal) return resolve({ success: false, error: "cancelled" });
-          const detail = stderr ? `\n${stderr.trim()}` : "";
-          return resolve({ success: false, error: err.message + detail });
+          fs.unlink(outputPdf, () => {});
+          return resolve({ success: false, error: "cancelled" });
+        }
+        if (code !== 0) {
+          fs.unlink(inputPdf, () => {});
+          fs.unlink(outputPdf, () => {});
+          return resolve({ success: false, error: stderrBuf.trim() || `Process exited with code ${code}` });
         }
         if (fs.existsSync(outputPdf)) {
           const result = fs.readFileSync(outputPdf).toString("base64");
@@ -1575,18 +1668,31 @@ ipcMain.handle("process-ocr", async (_event, pdfBase64) => {
           fs.unlink(outputPdf, () => {});
           resolve({ success: true, pdf: result });
         } else {
-          resolve({ success: false, error: "OCR output file not found" });
+          fs.unlink(inputPdf, () => {});
+          resolve({ success: false, error: "PDF processing output file not found" });
         }
       });
-    });
-  } catch (err) {
-    return { success: false, error: err.message };
-  }
+
+      proc._markCancelled = () => { cancelled = true; };
+    } catch (err) {
+      resolve({ success: false, error: err.message });
+    }
+  });
+}
+
+ipcMain.handle("process-ocr", async (_event, pdfBase64, opts) => {
+  const flags = opts && opts.compress ? ["--compress"] : [];
+  return runPythonPdfScript(pdfBase64, flags, true);
+});
+
+ipcMain.handle("compress-pdf", async (_event, pdfBase64) => {
+  return runPythonPdfScript(pdfBase64, ["--compress-only"], false);
 });
 
 ipcMain.handle("cancel-ocr", () => {
   if (activeOcrProcess) {
-    activeOcrProcess.kill();
+    try { activeOcrProcess._markCancelled?.(); } catch {}
+    try { activeOcrProcess.kill(); } catch {}
     activeOcrProcess = null;
   }
 });
