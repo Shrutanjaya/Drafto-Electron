@@ -521,22 +521,11 @@ export function MayurProvider({ children }: { children: React.ReactNode }) {
             </DialogTitle>
             <DialogDescription className="text-xs">
               {activeMode === "verbatim" ? (
-                <>
-                  Upload a single <code>.docx</code> or <code>.pdf</code> draft. Mayur will locate{" "}
-                  <strong>{effectiveLabel}</strong> and copy its text verbatim into Drafto&apos;s fields, preserving
-                  bold, italics, underline, strikethrough, capitalization, numbered/bulleted lists, Word Heading
-                  styles, table cells, and annexure references.
-                </>
+                <>Copy <strong>{effectiveLabel}</strong> verbatim from a <code>.docx</code> or <code>.pdf</code> draft, preserving formatting, lists, and annexures.</>
               ) : activeMode === "construct" ? (
-                <>
-                  Supply the case papers below. Mayur will read them thoroughly and construct{" "}
-                  <strong>{effectiveLabel}</strong> according to Drafto&apos;s court-specific drafting guidelines.
-                </>
+                <>Draft <strong>{effectiveLabel}</strong> from your Impugned Order(s) and lower-court case papers.</>
               ) : (
-                <>
-                  Mayur will read the List of Dates, Grounds, and other fields already entered in Drafto and construct{" "}
-                  <strong>{effectiveLabel}</strong> from them.
-                </>
+                <>Draft <strong>{effectiveLabel}</strong> directly from the List of Dates, Grounds, and fields already in Drafto.</>
               )}
             </DialogDescription>
           </DialogHeader>
@@ -552,13 +541,13 @@ export function MayurProvider({ children }: { children: React.ReactNode }) {
                   setTaskError(null);
                 }}
                 className={cn(
-                  "flex-1 rounded px-2.5 py-1.5 text-xs font-medium transition-colors text-left",
+                  "flex-1 rounded px-2.5 py-1.5 text-xs font-medium transition-colors text-center cursor-pointer",
                   activeMode === "verbatim"
                     ? "bg-primary text-primary-foreground shadow-sm"
                     : "text-muted-foreground hover:text-foreground"
                 )}
               >
-                [i] Import verbatim from draft
+                Import Draft
               </button>
               <button
                 type="button"
@@ -568,13 +557,13 @@ export function MayurProvider({ children }: { children: React.ReactNode }) {
                   setTaskError(null);
                 }}
                 className={cn(
-                  "flex-1 rounded px-2.5 py-1.5 text-xs font-medium transition-colors text-left",
+                  "flex-1 rounded px-2.5 py-1.5 text-xs font-medium transition-colors text-center cursor-pointer",
                   activeMode === "construct"
                     ? "bg-primary text-primary-foreground shadow-sm"
                     : "text-muted-foreground hover:text-foreground"
                 )}
               >
-                [ii] Construct from raw material
+                From Case Files
               </button>
               {activeMeta.supportsDeriveFromFields && (
                 <button
@@ -585,13 +574,13 @@ export function MayurProvider({ children }: { children: React.ReactNode }) {
                     setTaskError(null);
                   }}
                   className={cn(
-                    "flex-1 rounded px-2.5 py-1.5 text-xs font-medium transition-colors text-left",
+                    "flex-1 rounded px-2.5 py-1.5 text-xs font-medium transition-colors text-center cursor-pointer",
                     activeMode === "derive"
                       ? "bg-primary text-primary-foreground shadow-sm"
                       : "text-muted-foreground hover:text-foreground"
                   )}
                 >
-                  [iii] From Drafto fields
+                  From Drafto Fields
                 </button>
               )}
             </div>
@@ -679,41 +668,12 @@ export function MayurProvider({ children }: { children: React.ReactNode }) {
                     <AlertCircle className="h-3.5 w-3.5 shrink-0" /> {draftExtractError}
                   </p>
                 )}
-
-                <div className="rounded-md border bg-muted/30 p-2.5 text-[11px] text-muted-foreground space-y-1">
-                  <p className="font-medium text-foreground">What Mayur preserves verbatim:</p>
-                  <ul className="list-disc pl-4 space-y-0.5">
-                    <li>Exact wording, capitalization, <b>bold</b>, <i>italics</i>, <u>underline</u>, Strikethrough, and nested lists.</li>
-                    {activeSection === "lod" || activeSection === "master" ? (
-                      <li>
-                        <strong>List of Dates &amp; Annexures:</strong> Places each table cell into Drafto&apos;s Date &amp; Particulars rows and automatically extracts Annexure sentences into Drafto&apos;s Annexure Dialog.
-                      </li>
-                    ) : null}
-                    {activeSection === "grounds" || activeSection === "qol" || activeSection === "master" ? (
-                      <li>
-                        <strong>Grounds / Questions of Law:</strong> Splits each numbered/lettered ground into its own Drafto row and converts Word Heading styles (from <code>.docx</code>) into Ground Heading rows.
-                      </li>
-                    ) : null}
-                  </ul>
-                </div>
               </div>
             )}
 
             {/* ── OPTION [ii]: CONSTRUCT FROM RAW MATERIAL ── */}
             {activeMode === "construct" && (
               <div className="space-y-3">
-                {/* Advisory banner requested by the user */}
-                <div className="rounded-md border border-amber-300 bg-amber-50/90 p-2.5 dark:border-amber-700/60 dark:bg-amber-950/30">
-                  <p className="flex items-center gap-1.5 text-xs font-semibold text-amber-900 dark:text-amber-200">
-                    <Sparkles className="h-3.5 w-3.5 shrink-0" /> Recommended Case Material
-                  </p>
-                  <p className="mt-0.5 text-[11px] leading-relaxed text-amber-800 dark:text-amber-200/90">
-                    For best results, please ensure that the <strong>Impugned Judgment(s) or Order(s)</strong> as well as
-                    the <strong>complete High Court / lower-court paperbook</strong> (pleadings, FIR/plaint, depositions,
-                    orders, and annexures) are supplied.
-                  </p>
-                </div>
-
                 {/* Drag-and-drop zone + File/Folder buttons */}
                 <div
                   onDragOver={(e) => {
@@ -1118,10 +1078,10 @@ export function MayurButton({
         >
           <div className="flex items-center gap-2 text-xs font-medium">
             <FileUp className="h-3.5 w-3.5 text-primary shrink-0" />
-            <span>[i] Import verbatim from draft</span>
+            <span>Import Draft (verbatim)</span>
           </div>
           <span className="pl-5 text-[11px] text-muted-foreground leading-snug">
-            Upload a .docx or .pdf draft &amp; copy {section === "master" ? "all sections" : "this section"} with formatting
+            Copy {section === "master" ? "all sections" : "this section"} from a .docx or .pdf draft
           </span>
         </DropdownMenuItem>
 
@@ -1137,10 +1097,10 @@ export function MayurButton({
         >
           <div className="flex items-center gap-2 text-xs font-medium">
             <FolderOpen className="h-3.5 w-3.5 text-primary shrink-0" />
-            <span>[ii] Construct from raw material</span>
+            <span>Draft from Case Files</span>
           </div>
           <span className="pl-5 text-[11px] text-muted-foreground leading-snug">
-            Read Impugned Order(s) &amp; lower-court paperbook to draft {section === "master" ? "everything" : "this section"}
+            Read Impugned Order(s) &amp; paperbook to draft {section === "master" ? "everything" : "this section"}
           </span>
         </DropdownMenuItem>
 
@@ -1157,7 +1117,7 @@ export function MayurButton({
           >
             <div className="flex items-center gap-2 text-xs font-medium">
               <Wand2 className="h-3.5 w-3.5 text-primary shrink-0" />
-              <span>[iii] Construct from Drafto fields</span>
+              <span>Draft from Drafto Fields</span>
             </div>
             <span className="pl-5 text-[11px] text-muted-foreground leading-snug">
               {meta.deriveHint || "Draft directly from the List of Dates & Grounds already in Drafto"}

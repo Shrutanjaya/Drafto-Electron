@@ -21,6 +21,8 @@ import { cn } from "@/lib/utils";
 import { RadioGroup, RadioGroupItem } from "../ui/radio-group";
 import { Textarea } from "../ui/textarea";
 import { AamTable } from "../custom/aam-table";
+import { EditorProvider } from "@/components/custom/editor-provider";
+import { EditorToolbar } from "@/components/custom/editor-toolbar";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
 import {
     Tooltip,
@@ -435,8 +437,12 @@ export function IasTab() {
 
   return (
     <TooltipProvider>
-      <div className="h-full flex flex-col">
-        <ResizablePanelGroup direction="horizontal" className="rounded-lg border flex-1 min-h-[420px]" autoSaveId="ias-tab-panels">
+      <EditorProvider>
+        <div className="h-full flex flex-col">
+          <div className="mb-1 flex items-center justify-end">
+            <EditorToolbar />
+          </div>
+          <ResizablePanelGroup direction="horizontal" className="rounded-lg border flex-1 min-h-[420px]" autoSaveId="ias-tab-panels">
           {/* Left: classified IA nav */}
           <ResizablePanel defaultSize={32} minSize={24}>
             <div className="flex flex-col h-full overflow-auto p-2 gap-0.5">
@@ -864,6 +870,7 @@ export function IasTab() {
           </ResizablePanel>
         </ResizablePanelGroup>
       </div>
+      </EditorProvider>
     </TooltipProvider>
   );
 }

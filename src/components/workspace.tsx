@@ -38,14 +38,25 @@ export function Workspace() {
     setVisited((prev) => (prev.has(next) ? prev : new Set(prev).add(next)));
   }, []);
 
-  // Find & Replace navigation can target any tab — switch to the match's tab.
+  // Find & Replace navigation and Command Palette / Ctrl+1..5 shortcuts
   useEffect(() => {
     const onReveal = () => {
       const p = getPendingReveal();
       if (p?.tab) handleTabChange(p.tab);
     };
+    const tabOrder = ["basic", "slp", "ias", "proforma", "checklist"];
+    const onSwitchTab = (e: Event) => {
+      const idx = (e as CustomEvent)?.detail?.index;
+      if (typeof idx === "number" && tabOrder[idx]) {
+        handleTabChange(tabOrder[idx]);
+      }
+    };
     window.addEventListener(FIND_REVEAL_EVENT, onReveal);
-    return () => window.removeEventListener(FIND_REVEAL_EVENT, onReveal);
+    window.addEventListener("drafto-switch-tab", onSwitchTab);
+    return () => {
+      window.removeEventListener(FIND_REVEAL_EVENT, onReveal);
+      window.removeEventListener("drafto-switch-tab", onSwitchTab);
+    };
   }, [handleTabChange]);
 
   // Supreme Court writ-petition mode

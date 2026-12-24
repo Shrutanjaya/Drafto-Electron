@@ -16,6 +16,7 @@ import { AamTable } from "@/components/custom/aam-table";
 import { AppendixContent } from "@/components/dialogs/appendix-dialog";
 import { appendixHasContent } from "@/lib/appendix";
 import { EditorToolbar } from "@/components/custom/editor-toolbar";
+import { SectionPillStrip } from "@/components/custom/section-pill-strip";
 import { EditorProvider } from "@/components/custom/editor-provider";
 import { BadhiyaBox } from "@/components/custom/badhiya-box";
 import { FormControl, FormField, FormItem } from "@/components/ui/form";
@@ -298,7 +299,7 @@ export function ScWpPetitionTab() {
   const reliefsEditor = (
     <div className="space-y-2">
       <p className="text-xs text-muted-foreground">
-        Single source of truth — all rows (residuary prayer last) print in Paragraph 1 (run together inline) and Paragraph 8 (final Prayers).
+        Synced to Paragraph 1 and final Prayers (residuary prayer last).
         Type each relief&rsquo;s own punctuation (&ldquo;; and&rdquo; between, a full stop after the last).
       </p>
       <AamTable name="wp.reliefs" />
@@ -380,18 +381,25 @@ export function ScWpPetitionTab() {
             )}
           </Button>
 
-          {/* View Next Button */}
-          <Button
-            data-ro-nav
-            variant="outline"
-            size="sm"
-            onClick={handleViewNext}
-            className="h-8 text-xs gap-1.5 px-2.5 font-normal cursor-pointer"
-            title="Cycle to next set of sections"
-          >
-            <ArrowRight className="h-3.5 w-3.5 text-muted-foreground" />
-            <span>View Next</span>
-          </Button>
+          {/* Visible Section Pill Strip (replaces opaque View Next cycling) */}
+          <SectionPillStrip
+            sections={editorSectionsList.map((s) => ({
+              ...s,
+              shortLabel: s.id === 'listOfDates' ? 'LoD' : s.label,
+            }))}
+            openSections={paneSlots.slice(0, paneCount)}
+            maximizedSection={maximizedPane !== null ? paneSlots[maximizedPane] : null}
+            onSelectSection={(sec) => {
+              if (maximizedPane !== null) {
+                const idx = paneSlots.indexOf(sec);
+                if (idx !== -1) setMaximizedPane(idx);
+                else handleSelectPane(maximizedPane, sec);
+                return;
+              }
+              if (paneSlots.slice(0, paneCount).includes(sec)) return;
+              handleSelectPane(paneCount - 1, sec);
+            }}
+          />
 
           <div className="flex-grow"></div>
           <EditorToolbar />

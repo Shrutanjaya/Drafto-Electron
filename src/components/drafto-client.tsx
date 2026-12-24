@@ -11,6 +11,7 @@ import { Header, type PendingOpenAction } from "@/components/header";
 import { WelcomeHub } from "@/components/welcome-hub";
 import { Workspace } from "@/components/workspace";
 import { FindReplaceBar } from "@/components/custom/find-replace-bar";
+import { CommandPalette } from "@/components/custom/command-palette";
 import { MayurProvider } from "@/components/custom/mayur-button";
 import { BriefingNotePrompt } from "@/components/dialogs/briefing-note-prompt";
 import { FieldRevealProvider } from "@/components/custom/field-reveal-provider";
@@ -171,6 +172,12 @@ function DraftoClientInner() {
           <AutoUpdateBanner />
           <EntitlementBanner />
           <EarlyBirdOfferDialog />
+          <CommandPalette
+            viewMode="welcome"
+            courtType={courtType}
+            onNewProject={handleNewProjectFromHub}
+            onGoHome={handleReturnHome}
+          />
           <WelcomeHub
             onOpenPath={handleOpenPathFromHub}
             onOpenFile={handleOpenFileFromHub}
@@ -186,6 +193,12 @@ function DraftoClientInner() {
       <AnnexureNumberingProvider>
       <FieldRevealProvider>
         <MayurProvider>
+          <CommandPalette
+            viewMode="workspace"
+            courtType={courtType}
+            onNewProject={handleNewProjectFromHub}
+            onGoHome={handleReturnHome}
+          />
           <Card className="border-2 shadow-xl">
             <AutoUpdateBanner />
             <EntitlementBanner uncoveredCourtType={covered ? null : courtType} />

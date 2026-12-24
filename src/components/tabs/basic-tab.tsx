@@ -20,6 +20,9 @@ import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "../ui/resi
 import { VaadiTable } from "../custom/vaadi-table";
 import { Card, CardContent, CardHeader, CardTitle } from "../ui/card";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select";
+import { SegmentedControl } from "@/components/ui/segmented-control";
+import { SearchableCombobox } from "@/components/ui/searchable-combobox";
+import { useCalculatedValues } from "@/hooks/use-calculated-values";
 import { Textarea } from "../ui/textarea";
 import { Checkbox } from "../ui/checkbox";
 import { DateInput } from "../custom/date-input";
@@ -179,18 +182,18 @@ function ImpugnedOrderSentence({ index }: { index: number }) {
               control={form.control}
               name="caseType"
               render={({ field }) => (
-                <FormItem className="inline-block">
-                  <Select onValueChange={field.onChange} value={field.value}>
-                    <FormControl>
-                      <SelectTrigger className="h-7 px-2 w-[80px]">
-                        <SelectValue />
-                      </SelectTrigger>
-                    </FormControl>
-                    <SelectContent>
-                      <SelectItem value="Civil">Civil</SelectItem>
-                      <SelectItem value="Criminal">Criminal</SelectItem>
-                    </SelectContent>
-                  </Select>
+                <FormItem className="inline-block space-y-0">
+                  <FormControl>
+                    <SegmentedControl
+                      size="xs"
+                      value={field.value || "Civil"}
+                      onChange={field.onChange}
+                      options={[
+                        { value: "Civil", label: "Civil" },
+                        { value: "Criminal", label: "Criminal" },
+                      ]}
+                    />
+                  </FormControl>
                 </FormItem>
               )}
             />
@@ -232,15 +235,18 @@ function ImpugnedOrderSentence({ index }: { index: number }) {
             control={form.control}
             name={`impugnedOrders.${index}.court`}
             render={({ field }) => (
-            <FormItem className="inline-block">
-                <Select onValueChange={field.onChange} value={field.value}>
+            <FormItem className="inline-block space-y-0">
                 <FormControl>
-                    <SelectTrigger className="h-7 px-2 w-[250px]"><SelectValue placeholder="Select a High Court..." /></SelectTrigger>
+                    <SearchableCombobox
+                        value={field.value}
+                        onChange={field.onChange}
+                        options={highCourts}
+                        placeholder="Select a High Court..."
+                        searchPlaceholder="Type to filter High Courts..."
+                        className="h-7 w-[260px] px-2"
+                        contentClassName="w-[320px]"
+                    />
                 </FormControl>
-                <SelectContent>
-                    {highCourts.map(hc => <SelectItem key={hc} value={hc}>{hc}</SelectItem>)}
-                </SelectContent>
-                </Select>
             </FormItem>
             )}
         />
@@ -283,6 +289,35 @@ function isVaadiTableComplete(rows: VaadiTableItem[] | undefined): boolean {
   const nonBlank = (rows ?? []).filter(r => r.name || r.address || r.positionInEarlierCourt);
   if (nonBlank.length === 0) return false;
   return nonBlank.every(r => !!r.name && !!r.address && !!r.positionInEarlierCourt);
+}
+
+function LimitationBadge() {
+  const { delay, daysDifference, limitationDays, isBeyondMaxDelay } = useCalculatedValues();
+  if (!daysDifference && daysDifference !== 0) return null;
+  if (daysDifference <= 0) return null;
+  if (delay > 0) {
+    return (
+      <span
+        className={cn(
+          "inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium border ml-1",
+          isBeyondMaxDelay
+            ? "bg-red-500/10 text-red-700 dark:text-red-400 border-red-500/30"
+            : "bg-amber-500/10 text-amber-700 dark:text-amber-400 border-amber-500/30"
+        )}
+        title={`Impugned order to filing date: ${daysDifference} days (${limitationDays}-day limitation)`}
+      >
+        {delay} day{delay === 1 ? "" : "s"} delay &rarr; Delay IA active
+      </span>
+    );
+  }
+  return (
+    <span
+      className="inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium border ml-1 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/30"
+      title={`Impugned order to filing date: ${daysDifference} days`}
+    >
+      Within {limitationDays}-day limitation
+    </span>
+  );
 }
 
 function NavRow({ label, active, selected, onClick }: { label: string; active: boolean; selected: boolean; onClick: () => void }) {
@@ -616,6 +651,7 @@ export function BasicTab() {
                       <FormField control={form.control} name="advocate.filingDate" render={({ field }) => (<FormItem className="inline-block"><FormControl><DateInput value={field.value} onChange={field.onChange} /></FormControl></FormItem>)}/>
                       at
                       <FormField control={form.control} name="advocate.filingPlace" render={({ field }) => ( <FormItem className="inline-block"><FormControl><Input {...field} placeholder="Place" className="h-7 px-2 w-[120px]" /></FormControl></FormItem> )}/>
+                      <LimitationBadge />
                     </div>
                     <div className="flex flex-wrap items-center gap-x-1 gap-y-1">
                       <FormField control={form.control} name="advocate.wantsDrawnBy" render={({ field }) => (<FormItem className="flex items-center space-x-1"><FormControl><Checkbox checked={field.value} onCheckedChange={field.onChange} /></FormControl></FormItem>)}/>
@@ -666,16 +702,20 @@ export function BasicTab() {
                         control={form.control}
                         name="deponent.relationship"
                         render={({ field }) => (
-                          <FormItem className="inline-block">
-                            <Select onValueChange={field.onChange} value={field.value}>
-                              <FormControl><SelectTrigger className="h-7 px-2 w-[125px]"><SelectValue /></SelectTrigger></FormControl>
-                              <SelectContent>
-                                <SelectItem value="son of">son of</SelectItem>
-                                <SelectItem value="daughter of">daughter of</SelectItem>
-                                <SelectItem value="wife of">wife of</SelectItem>
-                                <SelectItem value="husband of">husband of</SelectItem>
-                              </SelectContent>
-                            </Select>
+                          <FormItem className="inline-block space-y-0">
+                            <FormControl>
+                              <SegmentedControl
+                                size="xs"
+                                value={field.value || "son of"}
+                                onChange={field.onChange}
+                                options={[
+                                  { value: "son of", label: "son of" },
+                                  { value: "daughter of", label: "daughter of" },
+                                  { value: "wife of", label: "wife of" },
+                                  { value: "husband of", label: "husband of" },
+                                ]}
+                              />
+                            </FormControl>
                           </FormItem>
                         )}
                       />

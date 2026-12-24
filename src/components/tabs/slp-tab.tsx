@@ -21,6 +21,7 @@ import { InterimReliefDialog, InterimReliefContent } from "@/components/dialogs/
 import { QuestionsOfLawDialog } from "@/components/dialogs/questions-of-law-dialog";
 import { SectionDialog } from "@/components/custom/section-dialog";
 import { EditorToolbar } from "../custom/editor-toolbar";
+import { SectionPillStrip } from "@/components/custom/section-pill-strip";
 import { EditorProvider } from "@/components/custom/editor-provider";
 import { BadhiyaBox } from "../custom/badhiya-box";
 import { FormControl, FormField, FormItem } from "../ui/form";
@@ -448,18 +449,37 @@ export function SlpTab() {
     });
   };
 
+  const handlePillSelect = (sec: SlpSection) => {
+    const visible = paneSlots.slice(0, paneCount);
+    if (maximizedPane !== null) {
+      const idx = paneSlots.indexOf(sec);
+      if (idx !== -1) {
+        setMaximizedPane(idx);
+      } else {
+        handleSelectPane(maximizedPane, sec);
+      }
+      return;
+    }
+    if (visible.includes(sec)) {
+      // Already visible — keep layout stable
+      return;
+    }
+    // Open hidden section in the right-most visible pane (preserves Pane 0 / LoD)
+    handleSelectPane(paneCount - 1, sec);
+  };
+
   // Modular 2-pane or 3-pane workspace
   return (
     <EditorProvider>
       <div className="flex flex-col h-[calc(100vh-160px)]">
-        <div className="flex items-center gap-1.5 mb-1">
+        <div className="flex items-center gap-1.5 mb-1 min-w-0">
           {/* Panes Switch Button: 1-click toggle between 3 Panes and 2 Panes */}
           <Button
             data-ro-nav
             variant="outline"
             size="sm"
             onClick={handleTogglePaneCount}
-            className="h-8 text-xs gap-1.5 px-2.5 font-normal cursor-pointer select-none"
+            className="h-8 text-xs gap-1.5 px-2.5 font-normal cursor-pointer select-none shrink-0"
             title={paneCount === 3 ? "Click to switch to 2 Panes" : "Click to switch to 3 Panes"}
           >
             {paneCount === 3 ? (
@@ -475,18 +495,20 @@ export function SlpTab() {
             )}
           </Button>
 
-          {/* View Next Button */}
-          <Button
-            data-ro-nav
-            variant="outline"
-            size="sm"
-            onClick={handleViewNext}
-            className="h-8 text-xs gap-1.5 px-2.5 font-normal cursor-pointer"
-            title="Cycle to next set of sections"
-          >
-            <ArrowRight className="h-3.5 w-3.5 text-muted-foreground" />
-            <span>View Next</span>
-          </Button>
+          {/* Visible Section Pill Strip (replaces opaque View Next cycling) */}
+          <SectionPillStrip
+            sections={availableSections.map((s) => ({
+              ...s,
+              shortLabel:
+                s.id === 'listOfDates' ? 'LoD' :
+                s.id === 'questionsOfLaw' ? 'QoL' :
+                s.id === 'interimRelief' ? 'Interim' :
+                s.label,
+            }))}
+            openSections={paneSlots.slice(0, paneCount)}
+            maximizedSection={maximizedPane !== null ? paneSlots[maximizedPane] : null}
+            onSelectSection={handlePillSelect}
+          />
 
           {/* Declarations Dialog Button (SLP only) */}
           {!isAppealProject && (

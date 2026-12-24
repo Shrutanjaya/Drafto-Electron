@@ -13,6 +13,8 @@ import { Input } from "@/components/ui/input";
 import type { DraftoProject } from "@/lib/schema";
 import { categories } from "@/lib/categories";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select";
+import { SearchableCombobox } from "@/components/ui/searchable-combobox";
+import { SegmentedControl } from "@/components/ui/segmented-control";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../ui/table";
 import { Button } from "../ui/button";
 import { PlusCircle, Trash2 } from "lucide-react";
@@ -61,6 +63,7 @@ export function ListingProformaTab() {
   });
 
   const mainCategory = useWatch({ control: form.control, name: "listingProforma.general.mainCategory" });
+  const caseType = useWatch({ control: form.control, name: "caseType" });
   const mainCategoryRef = useRef(mainCategory);
 
   useEffect(() => {
@@ -104,7 +107,12 @@ export function ListingProformaTab() {
           <NavRow label="Basic Information" active={basicInfoActive} selected={selectedSection === 'basicInfo'} onClick={() => setSelectedSection('basicInfo')} />
           <NavRow label="Legal Provisions" active={legalProvisionsActive} selected={selectedSection === 'legalProvisions'} onClick={() => setSelectedSection('legalProvisions')} />
           <NavRow label="Linked Matters" active={linkedMattersActive} selected={selectedSection === 'linkedMatters'} onClick={() => setSelectedSection('linkedMatters')} />
-          <NavRow label="Optional Categories" active={optionalActive} selected={selectedSection === 'optionalCategories'} onClick={() => setSelectedSection('optionalCategories')} />
+          <NavRow
+            label={caseType === "Criminal" ? "Criminal & Special" : "Optional Categories"}
+            active={optionalActive}
+            selected={selectedSection === 'optionalCategories'}
+            onClick={() => setSelectedSection('optionalCategories')}
+          />
         </div>
       </ResizablePanel>
 
@@ -139,24 +147,35 @@ export function ListingProformaTab() {
                   <FormField control={form.control} name="listingProforma.general.mainCategory" render={({ field }) => (
                     <FormItem>
                       <FormLabel className="text-xs">Main Category</FormLabel>
-                      <Select onValueChange={field.onChange} value={field.value}>
-                        <FormControl><SelectTrigger><SelectValue placeholder="Select..." /></SelectTrigger></FormControl>
-                        <SelectContent>{Object.keys(categories).map(cat => <SelectItem key={cat} value={cat}>{cat}</SelectItem>)}</SelectContent>
-                      </Select>
+                      <FormControl>
+                        <SearchableCombobox
+                          value={field.value}
+                          onChange={field.onChange}
+                          options={Object.keys(categories)}
+                          placeholder="Select main category..."
+                          searchPlaceholder="Search categories..."
+                        />
+                      </FormControl>
                     </FormItem>
                   )} />
                   <FormField control={form.control} name="listingProforma.general.subCategory" render={({ field }) => (
                     <FormItem>
                       <FormLabel className="text-xs">Sub-Category</FormLabel>
-                      <Select onValueChange={field.onChange} value={field.value} disabled={!mainCategory}>
-                        <FormControl><SelectTrigger><SelectValue placeholder="Select..." /></SelectTrigger></FormControl>
-                        <SelectContent>{subCategoryOptions.map(subCat => <SelectItem key={subCat} value={subCat}>{subCat}</SelectItem>)}</SelectContent>
-                      </Select>
+                      <FormControl>
+                        <SearchableCombobox
+                          value={field.value}
+                          onChange={field.onChange}
+                          options={subCategoryOptions}
+                          placeholder={mainCategory ? "Select sub-category..." : "Pick Main Category first"}
+                          searchPlaceholder="Search sub-categories..."
+                          disabled={!mainCategory}
+                        />
+                      </FormControl>
                     </FormItem>
                   )} />
                   <FormField control={form.control} name="listingProforma.general.specialCategory" render={({ field }) => (
                     <FormItem>
-                      <FormLabel className="text-xs">Special Category</FormLabel>
+                      <FormLabel className="text-xs">Priority / Urgent Category</FormLabel>
                       <Select onValueChange={field.onChange} value={field.value}>
                         <FormControl><SelectTrigger><SelectValue /></SelectTrigger></FormControl>
                         <SelectContent>
@@ -177,7 +196,7 @@ export function ListingProformaTab() {
               </div>
 
               <div className="space-y-2">
-                <h4 className="text-xs font-semibold text-muted-foreground dark:text-slate-300 uppercase tracking-wide">Special Categories</h4>
+                <h4 className="text-xs font-semibold text-muted-foreground dark:text-slate-300 uppercase tracking-wide">Petitioner Profile</h4>
                 <div className="flex flex-wrap gap-2">
                   {petitionerCategoryItems.map(item => (
                     <FormField key={item.id} control={form.control} name={`listingProforma.specialCategories.petitionerCategories.${item.id}`} render={({ field }) => (
@@ -276,16 +295,19 @@ export function ListingProformaTab() {
                 <h4 className="text-xs font-semibold text-muted-foreground dark:text-slate-300 uppercase tracking-wide">Criminal Matters</h4>
                 <div className="grid grid-cols-4 gap-2">
                   <FormField control={form.control} name="listingProforma.specialCategories.surrenderStatus" render={({ field }) => (
-                    <FormItem>
-                      <FormLabel className="text-xs">Surrender Status</FormLabel>
-                      <Select onValueChange={field.onChange} value={field.value}>
-                        <FormControl><SelectTrigger><SelectValue /></SelectTrigger></FormControl>
-                        <SelectContent>
-                          <SelectItem value="N.A.">N.A.</SelectItem>
-                          <SelectItem value="Has Surrendered">Has Surrendered</SelectItem>
-                          <SelectItem value="Has Not Surrendered">Has Not Surrendered</SelectItem>
-                        </SelectContent>
-                      </Select>
+                    <FormItem className="col-span-2">
+                      <FormLabel className="text-xs block">Surrender Status</FormLabel>
+                      <FormControl>
+                        <SegmentedControl
+                          value={field.value || "N.A."}
+                          onChange={field.onChange}
+                          options={[
+                            { value: "N.A.", label: "N.A." },
+                            { value: "Has Surrendered", label: "Surrendered" },
+                            { value: "Has Not Surrendered", label: "Not Surrendered" },
+                          ]}
+                        />
+                      </FormControl>
                     </FormItem>
                   )} />
                   <FormField control={form.control} name="listingProforma.specialCategories.firNoAndDate" render={({ field }) => (<FormItem><FormLabel className="text-xs">FIR No. and Date</FormLabel><FormControl><Input {...field} /></FormControl></FormItem>)} />
@@ -296,15 +318,19 @@ export function ListingProformaTab() {
                   <FormField control={form.control} name="listingProforma.specialCategories.sentenceUndergone" render={({ field }) => (<FormItem><FormLabel className="text-xs">Sentence Undergone</FormLabel><FormControl><Input {...field} /></FormControl></FormItem>)} />
                 </div>
                 <FormField control={form.control} name="listingProforma.specialCategories.earlierCaseSameParties" render={({ field }) => (
-                  <FormItem>
+                  <FormItem className="flex items-center gap-3 space-y-0">
                     <FormLabel className="text-xs">Earlier case between same parties?</FormLabel>
-                    <Select onValueChange={field.onChange} value={field.value}>
-                      <FormControl><SelectTrigger><SelectValue /></SelectTrigger></FormControl>
-                      <SelectContent>
-                        <SelectItem value="No">No</SelectItem>
-                        <SelectItem value="Yes">Yes</SelectItem>
-                      </SelectContent>
-                    </Select>
+                    <FormControl>
+                      <SegmentedControl
+                        size="xs"
+                        value={field.value || "No"}
+                        onChange={field.onChange}
+                        options={[
+                          { value: "No", label: "No" },
+                          { value: "Yes", label: "Yes" },
+                        ]}
+                      />
+                    </FormControl>
                   </FormItem>
                 )} />
                 <FormField control={form.control} name="listingProforma.specialCategories.firAndCaseParticulars" render={({ field }) => (<FormItem><FormLabel className="text-xs">FIR &amp; Case Particulars</FormLabel><FormControl><Input {...field} /></FormControl></FormItem>)} />

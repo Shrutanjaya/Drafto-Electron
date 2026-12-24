@@ -14,6 +14,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { FormControl, FormField, FormItem } from "@/components/ui/form";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { AamTable } from "@/components/custom/aam-table";
+import { EditorProvider } from "@/components/custom/editor-provider";
+import { EditorToolbar } from "@/components/custom/editor-toolbar";
 import { oaMaSchema, type DraftoProject } from "@/lib/schema";
 import { maProvision, maFirstPrayer, oaMaAnnexLabel } from "@/lib/oa/oa-actions";
 import { MayurButton } from "@/components/custom/mayur-button";
@@ -214,8 +216,12 @@ export function OaApplications() {
 
   return (
     <TooltipProvider>
-      <div className="flex h-full flex-col">
-        <ResizablePanelGroup direction="horizontal" className="min-h-[440px] flex-1 rounded-lg border" autoSaveId="oa-applications-panels">
+      <EditorProvider>
+        <div className="flex h-full flex-col">
+          <div className="mb-1 flex items-center justify-end">
+            <EditorToolbar />
+          </div>
+          <ResizablePanelGroup direction="horizontal" className="min-h-[440px] flex-1 rounded-lg border" autoSaveId="oa-applications-panels">
           {/* Left: classified nav */}
           <ResizablePanel defaultSize={32} minSize={24}>
             <div className="flex h-full flex-col gap-0.5 overflow-auto p-2">
@@ -361,6 +367,7 @@ export function OaApplications() {
           </ResizablePanel>
         </ResizablePanelGroup>
       </div>
+      </EditorProvider>
     </TooltipProvider>
   );
 }

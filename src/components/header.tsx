@@ -518,6 +518,22 @@ export function Header({
     setSaveStatusText(label);
   };
 
+  const goHomeHandlerRef = useRef<() => void>(() => {});
+  goHomeHandlerRef.current = () => {
+    if (onGoHome) guardUnsaved(() => onGoHome());
+  };
+
+  useEffect(() => {
+    const handleGoHomeEvent = () => goHomeHandlerRef.current();
+    const handleTrackedEvent = () => setImportOpen(true);
+    window.addEventListener("drafto-go-home", handleGoHomeEvent);
+    window.addEventListener("drafto-open-tracked-changes", handleTrackedEvent);
+    return () => {
+      window.removeEventListener("drafto-go-home", handleGoHomeEvent);
+      window.removeEventListener("drafto-open-tracked-changes", handleTrackedEvent);
+    };
+  }, []);
+
   const [unsavedDialogOpen, setUnsavedDialogOpen] = useState(false);
   const [savingBeforeContinue, setSavingBeforeContinue] = useState(false);
   const pendingUnsavedActionRef = useRef<(() => void | Promise<void>) | null>(null);
@@ -1741,14 +1757,18 @@ export function Header({
 
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button variant="ghost" size="icon" title="Export Word Document (.docx)" disabled={isPending}>
+            <Button
+              variant="ghost"
+              size="sm"
+              className="h-8 gap-1.5 px-2 text-xs font-medium text-blue-700 dark:text-blue-400 hover:bg-blue-500/10 hover:text-blue-700 dark:hover:text-blue-300 data-[state=open]:bg-blue-500/10 focus-visible:ring-1 focus-visible:ring-ring cursor-pointer"
+              title="Export Word Document (.docx)"
+              disabled={isPending}
+            >
               {isPending
-                ? <Loader2 className="h-4 w-4 animate-spin" />
-                : <span className="relative inline-flex items-center justify-center">
-                    <FileText className="h-5 w-5 text-blue-600" />
-                    <span className="absolute -bottom-1.5 -right-1.5 text-[6px] font-bold leading-none text-white bg-blue-600 rounded-sm px-0.5 py-px">DOC</span>
-                  </span>
+                ? <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                : <FileText className="h-3.5 w-3.5 shrink-0" />
               }
+              <span>DOCX</span>
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent>
@@ -1834,20 +1854,23 @@ export function Header({
         <ImportChangesDialog open={importOpen} onOpenChange={setImportOpen} />
 
         {(() => {
+          const pdfBtnClass =
+            "h-8 gap-1.5 px-2 text-xs font-medium text-red-700 dark:text-red-400 hover:bg-red-500/10 hover:text-red-700 dark:hover:text-red-300 data-[state=open]:bg-red-500/10 focus-visible:ring-1 focus-visible:ring-ring cursor-pointer";
           const pdfButtonInner = (
-            isPending
-              ? <Loader2 className="h-4 w-4 animate-spin" />
-              : <span className="relative inline-flex items-center justify-center">
-                  <FileText className="h-5 w-5 text-red-600" />
-                  <span className="absolute -bottom-1.5 -right-1.5 text-[6px] font-bold leading-none text-white bg-red-600 rounded-sm px-0.5 py-px">PDF</span>
-                </span>
+            <>
+              {isPending
+                ? <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                : <FileText className="h-3.5 w-3.5 shrink-0" />
+              }
+              <span>PDF</span>
+            </>
           );
           // A loaded writ petition uses the WP paper-book assembler; the same
           // button opens the SLP paper-book dialog otherwise.
           if (courtType === "OriginalApplicationCAT") {
             return (
               <OaPdfGenerationDialog>
-                <Button variant="ghost" size="icon" title="Generate Original Application Paperbook (PDF)" disabled={isPending}>
+                <Button variant="ghost" size="sm" className={pdfBtnClass} title="Generate Original Application Paperbook (PDF)" disabled={isPending}>
                   {pdfButtonInner}
                 </Button>
               </OaPdfGenerationDialog>
@@ -1855,13 +1878,13 @@ export function Header({
           }
           return courtType === "WritPetitionDHC" ? (
             <WpPdfGenerationDialog>
-              <Button variant="ghost" size="icon" title="Generate Writ Petition Paperbook (PDF)" disabled={isPending}>
+              <Button variant="ghost" size="sm" className={pdfBtnClass} title="Generate Writ Petition Paperbook (PDF)" disabled={isPending}>
                 {pdfButtonInner}
               </Button>
             </WpPdfGenerationDialog>
           ) : (
             <PdfGenerationDialog>
-              <Button variant="ghost" size="icon" title="Export PDF Paperbook" disabled={isPending}>
+              <Button variant="ghost" size="sm" className={pdfBtnClass} title="Export PDF Paperbook" disabled={isPending}>
                 {pdfButtonInner}
               </Button>
             </PdfGenerationDialog>
@@ -1873,7 +1896,7 @@ export function Header({
         <NotificationsPopover />
 
         <SettingsDialog>
-          <Button variant="ghost" size="sm" className="relative" title="Settings" aria-label="Settings">
+          <Button variant="ghost" size="sm" className="relative focus-visible:ring-1 focus-visible:ring-ring" title="Settings (Ctrl+,)" aria-label="Settings">
             <Settings className="h-4 w-4" />
             {updateAvailable && (
               <span className="absolute top-1 right-1 h-2 w-2 rounded-full bg-orange-500" />

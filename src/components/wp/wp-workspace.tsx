@@ -19,6 +19,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { SegmentedControl } from "@/components/ui/segmented-control";
 import { FormControl, FormField, FormItem } from "@/components/ui/form";
 import { VaadiTable } from "@/components/custom/vaadi-table";
 import { LoDTable } from "@/components/custom/lod-table";
@@ -26,6 +27,7 @@ import { AamTable } from "@/components/custom/aam-table";
 import { BadhiyaBox } from "@/components/custom/badhiya-box";
 import { EditorProvider } from "@/components/custom/editor-provider";
 import { EditorToolbar } from "@/components/custom/editor-toolbar";
+import { SectionPillStrip } from "@/components/custom/section-pill-strip";
 import { DateInput } from "@/components/custom/date-input";
 import { getSettings } from "@/components/dialogs/settings-dialog";
 import { UseFirstPartyButton } from "@/components/custom/use-first-party-button";
@@ -326,9 +328,20 @@ export function WpWorkspace() {
         setMaximizedPane(null);
       }
     };
+    const wpTabOrder: ("preliminary" | "petition" | "cms")[] = ["preliminary", "petition", "cms"];
+    const onSwitchTab = (e: Event) => {
+      const idx = (e as CustomEvent)?.detail?.index;
+      if (typeof idx === "number" && wpTabOrder[idx]) {
+        handleWpTabChange(wpTabOrder[idx]);
+      }
+    };
     window.addEventListener(FIND_REVEAL_EVENT, applyPending);
+    window.addEventListener("drafto-switch-tab", onSwitchTab);
     applyPending();
-    return () => window.removeEventListener(FIND_REVEAL_EVENT, applyPending);
+    return () => {
+      window.removeEventListener(FIND_REVEAL_EVENT, applyPending);
+      window.removeEventListener("drafto-switch-tab", onSwitchTab);
+    };
   }, [paneCount, setPaneSlots]);
 
   // Auto-sync unedited preset CM body/prayer sentences between singular/plural when party counts change
@@ -459,18 +472,25 @@ export function WpWorkspace() {
             )}
           </Button>
 
-          {/* View Next Button */}
-          <Button
-            data-ro-nav
-            variant="outline"
-            size="sm"
-            onClick={handleViewNext}
-            className="h-8 text-xs gap-1.5 px-2.5 font-normal cursor-pointer"
-            title="Cycle to next set of sections"
-          >
-            <ArrowRight className="h-3.5 w-3.5 text-muted-foreground" />
-            <span>View Next</span>
-          </Button>
+          {/* Visible Section Pill Strip (replaces opaque View Next cycling) */}
+          <SectionPillStrip
+            sections={editorSectionsList.map((s) => ({
+              ...s,
+              shortLabel: s.id === "listOfDates" ? "LoD" : s.label,
+            }))}
+            openSections={paneSlots.slice(0, paneCount)}
+            maximizedSection={maximizedPane !== null ? paneSlots[maximizedPane] : null}
+            onSelectSection={(sec) => {
+              if (maximizedPane !== null) {
+                const idx = paneSlots.indexOf(sec);
+                if (idx !== -1) setMaximizedPane(idx);
+                else handleSelectPane(maximizedPane, sec);
+                return;
+              }
+              if (paneSlots.slice(0, paneCount).includes(sec)) return;
+              handleSelectPane(paneCount - 1, sec);
+            }}
+          />
 
           <div className="flex-grow" />
           <EditorToolbar />
@@ -571,24 +591,28 @@ export function WpWorkspace() {
       <div className="flex flex-wrap items-center gap-x-1.5 gap-y-2 text-xs">
         This is a
         <FormField control={form.control} name="caseType" render={({ field }) => (
-          <Select onValueChange={field.onChange} value={field.value}>
-            <SelectTrigger className="h-7 w-[180px] px-2"><SelectValue /></SelectTrigger>
-            <SelectContent>
-              <SelectItem value="Civil">Writ Petition (Civil)</SelectItem>
-              <SelectItem value="Criminal">Writ Petition (Criminal)</SelectItem>
-            </SelectContent>
-          </Select>
+          <SegmentedControl
+            size="xs"
+            value={field.value || "Civil"}
+            onChange={field.onChange}
+            options={[
+              { value: "Civil", label: "Writ Petition (Civil)" },
+              { value: "Criminal", label: "Writ Petition (Criminal)" },
+            ]}
+          />
         )} />
         under
         <FormField control={form.control} name="wp.articleBasis" render={({ field }) => (
-          <Select onValueChange={field.onChange} value={field.value}>
-            <SelectTrigger className="h-7 w-[210px] px-2"><SelectValue /></SelectTrigger>
-            <SelectContent>
-              <SelectItem value="226">Article 226</SelectItem>
-              <SelectItem value="227">Article 227</SelectItem>
-              <SelectItem value="226 read with 227">Article 226 read with 227</SelectItem>
-            </SelectContent>
-          </Select>
+          <SegmentedControl
+            size="xs"
+            value={field.value || "226"}
+            onChange={field.onChange}
+            options={[
+              { value: "226", label: "Article 226" },
+              { value: "227", label: "Article 227" },
+              { value: "226 read with 227", label: "Art. 226 r/w 227" },
+            ]}
+          />
         )} />
         , drawn on
         <FormField control={form.control} name="wp.drawnOnDate" render={({ field }) => (
@@ -620,16 +644,20 @@ export function WpWorkspace() {
       The Deponent is
       {depField("deponent.name", "Name", "w-[220px]")},
       <FormField control={form.control} name="deponent.relationship" render={({ field }) => (
-        <FormItem className="inline-block">
-          <Select onValueChange={field.onChange} value={field.value}>
-            <FormControl><SelectTrigger className="h-7 px-2 w-[125px]"><SelectValue /></SelectTrigger></FormControl>
-            <SelectContent>
-              <SelectItem value="son of">son of</SelectItem>
-              <SelectItem value="daughter of">daughter of</SelectItem>
-              <SelectItem value="wife of">wife of</SelectItem>
-              <SelectItem value="husband of">husband of</SelectItem>
-            </SelectContent>
-          </Select>
+        <FormItem className="inline-block space-y-0">
+          <FormControl>
+            <SegmentedControl
+              size="xs"
+              value={field.value || "son of"}
+              onChange={field.onChange}
+              options={[
+                { value: "son of", label: "son of" },
+                { value: "daughter of", label: "daughter of" },
+                { value: "wife of", label: "wife of" },
+                { value: "husband of", label: "husband of" },
+              ]}
+            />
+          </FormControl>
         </FormItem>
       )} />
       {depField("deponent.fatherName", "Father's / Spouse's Name", "w-[180px]")},
@@ -734,31 +762,31 @@ export function WpWorkspace() {
   );
 
   const disclosuresContent = (
-    <div className="space-y-4 max-w-3xl text-xs">
-      <div className="flex items-center justify-between pb-2 border-b">
+    <div className="space-y-3 max-w-3xl text-xs">
+      <div className="flex items-center justify-between pb-1.5 border-b">
         <div>
-          <h3 className="font-semibold text-sm">Index Disclosures & Notes</h3>
+          <h3 className="font-semibold text-sm">Index Disclosures &amp; Notes</h3>
           <p className="text-muted-foreground text-xs">
-            Mandatory disclosures required to be printed immediately below the Index table as per Delhi High Court Practice Directions (Circular No. 201/Rules/DHC).
+            Printed below the Index table (Delhi HC Circular No. 201/Rules/DHC).
           </p>
         </div>
       </div>
 
-      <div className="space-y-4">
+      <div className="space-y-3">
         {/* (i) Main Law Point & Page/Para */}
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 p-2.5 rounded-lg border bg-muted/20">
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 p-2.5 rounded-lg border bg-muted/15">
           <div className="md:col-span-2">
             <FormField
               control={form.control}
               name="wp.indexDisclosures.mainLawPoint"
               render={({ field }) => (
                 <FormItem>
-                  <Field label="Note (i): Main question of law involved *" hint="Formulate the core legal issue raised in the writ">
+                  <Field label="Note (i): Main question of law involved *">
                     <Textarea
                       {...field}
                       rows={2}
-                      placeholder="e.g. Whether an order of termination passed in violation of natural justice without an inquiry is void ab initio..."
-                      className="text-xs"
+                      placeholder="e.g. Whether termination passed in violation of natural justice without inquiry is void ab initio..."
+                      className="text-xs bg-background"
                     />
                   </Field>
                 </FormItem>
@@ -771,8 +799,8 @@ export function WpWorkspace() {
               name="wp.indexDisclosures.lawPointPageAndPara"
               render={({ field }) => (
                 <FormItem>
-                  <Field label="Page No. & Para" hint="Where formulated in petition">
-                    <Input {...field} placeholder="e.g. Page 14, Ground A" className="h-8 text-xs" />
+                  <Field label="Page No. & Para">
+                    <Input {...field} placeholder="e.g. Page 14, Ground A" className="h-8 text-xs bg-background" />
                   </Field>
                 </FormItem>
               )}
@@ -781,14 +809,14 @@ export function WpWorkspace() {
         </div>
 
         {/* (ii) Relevant Statutes */}
-        <div className="p-2.5 rounded-lg border bg-muted/20">
+        <div className="p-2.5 rounded-lg border bg-muted/15">
           <FormField
             control={form.control}
             name="wp.indexDisclosures.relevantStatutes"
             render={({ field }) => (
               <FormItem>
-                <Field label="Note (ii): Relevant enactment / statutes involved" hint="Key statutory enactments or rules governing the dispute">
-                  <Input {...field} placeholder="Constitution of India, Article 226" className="h-8 text-xs" />
+                <Field label="Note (ii): Relevant enactment / statutes involved">
+                  <Input {...field} placeholder="Constitution of India, Article 226" className="h-8 text-xs bg-background" />
                 </Field>
               </FormItem>
             )}
@@ -796,14 +824,14 @@ export function WpWorkspace() {
         </div>
 
         {/* (iii) Previous Case Details */}
-        <div className="p-2.5 rounded-lg border bg-muted/20">
+        <div className="p-2.5 rounded-lg border bg-muted/15">
           <FormField
             control={form.control}
             name="wp.indexDisclosures.previousCaseDetails"
             render={({ field }) => (
               <FormItem>
-                <Field label="Note (iii): Particulars of any previous / pending case between the parties" hint="Provide case number and court/tribunal, or leave as 'None'">
-                  <Input {...field} placeholder="None" className="h-8 text-xs" />
+                <Field label="Note (iii): Previous / pending case between the parties">
+                  <Input {...field} placeholder="None (or enter case number & court)" className="h-8 text-xs bg-background" />
                 </Field>
               </FormItem>
             )}
@@ -811,7 +839,7 @@ export function WpWorkspace() {
         </div>
 
         {/* (iv) Caveat Notice */}
-        <div className="p-2.5 rounded-lg border bg-muted/20 space-y-2">
+        <div className="p-2.5 rounded-lg border bg-muted/15 space-y-2">
           <FormField
             control={form.control}
             name="wp.indexDisclosures.caveatReceived"
@@ -830,8 +858,8 @@ export function WpWorkspace() {
               name="wp.indexDisclosures.caveatDetails"
               render={({ field }) => (
                 <FormItem>
-                  <Field label="Caveat Details & Proof of Service" hint="Caveat number, date served, and compliance">
-                    <Input {...field} placeholder="e.g. Caveat No. 123/2026 served on 10.09.2026; copy supplied" className="h-8 text-xs" />
+                  <Field label="Caveat Details & Proof of Service">
+                    <Input {...field} placeholder="e.g. Caveat No. 123/2026 served on 10.09.2026; copy supplied" className="h-8 text-xs bg-background" />
                   </Field>
                 </FormItem>
               )}
@@ -840,19 +868,24 @@ export function WpWorkspace() {
         </div>
 
         {/* (v) Alternative Remedy */}
-        <div className="p-2.5 rounded-lg border bg-muted/20 space-y-2">
-          <FormField
-            control={form.control}
-            name="wp.indexDisclosures.hasAlternativeRemedy"
-            render={({ field }) => (
-              <div className="flex items-center gap-2">
-                <Checkbox id="wp-alt-rem" checked={field.value} onCheckedChange={field.onChange} />
-                <label htmlFor="wp-alt-rem" className="text-xs font-medium cursor-pointer">
-                  Note (v): An alternative statutory remedy is available to the petitioner
-                </label>
-              </div>
-            )}
-          />
+        <div className="p-2.5 rounded-lg border bg-muted/15 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <FormField
+              control={form.control}
+              name="wp.indexDisclosures.hasAlternativeRemedy"
+              render={({ field }) => (
+                <div className="flex items-center gap-2">
+                  <Checkbox id="wp-alt-rem" checked={field.value} onCheckedChange={field.onChange} />
+                  <label htmlFor="wp-alt-rem" className="text-xs font-medium cursor-pointer">
+                    Note (v): An alternative statutory remedy is available to the petitioner
+                  </label>
+                </div>
+              )}
+            />
+            <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground shrink-0">
+              Also printed in body
+            </span>
+          </div>
           <FormField
             control={form.control}
             name="wp.indexDisclosures.alternativeRemedyDetails"
@@ -860,9 +893,8 @@ export function WpWorkspace() {
               <FormItem>
                 <Field
                   label={derived.hasAlternativeRemedy ? "Reasons why alternative remedy is not efficacious / bypassed" : "Statement on alternative statutory remedy"}
-                  hint="Rule 1 of Practice Directions: This statement is also reproduced in the petition body"
                 >
-                  <Textarea {...field} rows={2} placeholder="The Petitioner has no efficacious alternative statutory remedy available under law." className="text-xs" />
+                  <Textarea {...field} rows={2} placeholder="The Petitioner has no efficacious alternative statutory remedy available under law." className="text-xs bg-background" />
                 </Field>
               </FormItem>
             )}
@@ -870,7 +902,7 @@ export function WpWorkspace() {
         </div>
 
         {/* (vi) Constitutional / Statutory Validity */}
-        <div className="p-2.5 rounded-lg border bg-muted/20 space-y-2">
+        <div className="p-2.5 rounded-lg border bg-muted/15 space-y-2">
           <FormField
             control={form.control}
             name="wp.indexDisclosures.constitutionalValidityChallenged"
@@ -889,8 +921,8 @@ export function WpWorkspace() {
               name="wp.indexDisclosures.constitutionalValidityDetails"
               render={({ field }) => (
                 <FormItem>
-                  <Field label="Provisions Challenged & Notice Details" hint="Specify statutory provision and whether notice to AG / ASG is required">
-                    <Input {...field} placeholder="e.g. Challenge to Section 10(2) of XYZ Act; notice to Attorney General required" className="h-8 text-xs" />
+                  <Field label="Provisions Challenged & Notice Details">
+                    <Input {...field} placeholder="e.g. Section 10(2) of XYZ Act; notice to Attorney General required" className="h-8 text-xs bg-background" />
                   </Field>
                 </FormItem>
               )}
@@ -899,7 +931,7 @@ export function WpWorkspace() {
         </div>
 
         {/* (vii) Advance Service to Nominated Counsel / Standing Counsel */}
-        <div className="p-2.5 rounded-lg border bg-muted/20 space-y-2">
+        <div className="p-2.5 rounded-lg border bg-muted/15 space-y-2">
           <FormField
             control={form.control}
             name="wp.indexDisclosures.copySuppliedToOfficialRespondents"
@@ -907,7 +939,7 @@ export function WpWorkspace() {
               <div className="flex items-center gap-2">
                 <Checkbox id="wp-copy-supplied" checked={field.value} onCheckedChange={field.onChange} />
                 <label htmlFor="wp-copy-supplied" className="text-xs font-medium cursor-pointer">
-                  Note (vii): Advance copy served on nominated counsel / Standing Counsel for Government / authorities
+                  Note (vii): Advance copy served on nominated / Standing Counsel for Government / authorities
                 </label>
               </div>
             )}
@@ -917,8 +949,8 @@ export function WpWorkspace() {
             name="wp.indexDisclosures.copySuppliedDetails"
             render={({ field }) => (
               <FormItem>
-                <Field label="Service / Portal Details (Optional)" hint="e.g. Served on Standing Counsel (Civil), GNCTD / Delhi HC e-service portal">
-                  <Input {...field} placeholder="e.g. Served via Delhi HC e-filing portal" className="h-8 text-xs" />
+                <Field label="Service / Portal Details (Optional)">
+                  <Input {...field} placeholder="e.g. Served via Delhi HC e-filing portal / Standing Counsel (Civil)" className="h-8 text-xs bg-background" />
                 </Field>
               </FormItem>
             )}
@@ -926,7 +958,7 @@ export function WpWorkspace() {
         </div>
 
         {/* (viii) MP / MLA Involvement */}
-        <div className="p-2.5 rounded-lg border bg-muted/20 space-y-2">
+        <div className="p-2.5 rounded-lg border bg-muted/15 space-y-2">
           <FormField
             control={form.control}
             name="wp.indexDisclosures.mpMlaInvolved"
@@ -934,7 +966,7 @@ export function WpWorkspace() {
               <div className="flex items-center gap-2">
                 <Checkbox id="wp-mp-mla" checked={field.value} onCheckedChange={field.onChange} />
                 <label htmlFor="wp-mp-mla" className="text-xs font-medium cursor-pointer">
-                  Note (viii): Matter involves sitting / former Member of Parliament (MP) or Member of Legislative Assembly (MLA)
+                  Note (viii): Matter involves sitting / former MP or MLA
                 </label>
               </div>
             )}
@@ -945,8 +977,8 @@ export function WpWorkspace() {
               name="wp.indexDisclosures.mpMlaDetails"
               render={({ field }) => (
                 <FormItem>
-                  <Field label="MP / MLA Details" hint="Name, constituency, and role in petition">
-                    <Input {...field} placeholder="e.g. Respondent No. 3 is sitting MLA from..." className="h-8 text-xs" />
+                  <Field label="MP / MLA Details">
+                    <Input {...field} placeholder="e.g. Respondent No. 3 is sitting MLA from..." className="h-8 text-xs bg-background" />
                   </Field>
                 </FormItem>
               )}
@@ -955,7 +987,7 @@ export function WpWorkspace() {
         </div>
 
         {/* (ix) Soft & Hard Copy Identity Certificate */}
-        <div className="p-2.5 rounded-lg border bg-muted/20">
+        <div className="p-2.5 rounded-lg border bg-muted/15">
           <FormField
             control={form.control}
             name="wp.indexDisclosures.hardAndSoftCopySame"
@@ -987,17 +1019,27 @@ export function WpWorkspace() {
   const cmTitle = (name: any, defaultTitle: string) => (
     <FormField control={form.control} name={name} render={({ field }) => (
       <div className="space-y-1">
-        <label className="text-xs font-medium">Application title</label>
-        <p className="text-xs text-muted-foreground">Leave blank to use the standard title (shown greyed below).</p>
+        <label className="text-xs font-medium">
+          Application Title <span className="font-normal text-muted-foreground">(blank uses standard title)</span>
+        </label>
         <Textarea {...field} rows={2} placeholder={defaultTitle} className="text-xs" />
       </div>
     )} />
   );
   const cmBody = (name: any) => (
-    <div><p className="mb-1 text-xs text-muted-foreground">Application paragraphs — editable; insert paras as needed. The opening (writ-petition reference), the good-faith closing and the prayer lead-in are added automatically.</p><AamTable name={name} /></div>
+    <div className="space-y-1">
+      <div className="flex items-center justify-between">
+        <span className="text-xs font-medium">Body Paragraphs</span>
+        <span className="text-[11px] text-muted-foreground">Opening &amp; good-faith closing added automatically</span>
+      </div>
+      <AamTable name={name} />
+    </div>
   );
   const cmPrayers = (name: any) => (
-    <div><p className="mb-1 text-xs text-muted-foreground">Prayers — editable. The last is a residuary placeholder you can leave as-is.</p><AamTable name={name} /></div>
+    <div className="space-y-1">
+      <span className="text-xs font-medium block">Prayers</span>
+      <AamTable name={name} />
+    </div>
   );
   const stayContent = (
     <div className="space-y-3">
@@ -1125,19 +1167,40 @@ export function WpWorkspace() {
       <TabsContent value="cms" forceMount className="mt-1 data-[state=inactive]:hidden">
         {visitedTabs.has("cms") && (
         <EditorProvider>
-          {navLayout(
-            // Included applications above, the rest below and dulled — with a
-            // heading on the first of each half so the split is legible.
-            (() => {
-              const inc = cmNav.filter(c => c.active);
-              const exc = cmNav.filter(c => !c.active);
-              return [
-                ...inc.map((c, i) => ({ id: c.id, label: c.label, active: true, heading: i === 0 ? "Included" : undefined })),
-                ...exc.map((c, i) => ({ id: c.id, label: c.label, active: false, heading: i === 0 ? "Not included" : undefined, pushDown: i === 0 })),
-              ];
-            })(),
-            cmSection, setCmSection, cmActive.content, "wp-cm-nav",
-          )}
+          <div className={cn("flex flex-col", PANEL_H)}>
+            <div className="mb-1 flex items-center justify-end">
+              <EditorToolbar />
+            </div>
+            <ResizablePanelGroup direction="horizontal" className="flex-grow rounded-lg border min-h-0" autoSaveId="wp-cm-nav">
+              <ResizablePanel defaultSize={22} minSize={16} maxSize={40}>
+                <div className="flex h-full flex-col space-y-1 p-2">
+                  {(() => {
+                    const inc = cmNav.filter(c => c.active);
+                    const exc = cmNav.filter(c => !c.active);
+                    const rows = [
+                      ...inc.map((c, i) => ({ id: c.id, label: c.label, active: true, heading: i === 0 ? "Included" : undefined, pushDown: false })),
+                      ...exc.map((c, i) => ({ id: c.id, label: c.label, active: false, heading: i === 0 ? "Not included" : undefined, pushDown: i === 0 })),
+                    ];
+                    return rows.map((r) => (
+                      <React.Fragment key={r.id}>
+                        {r.heading && (
+                          <p className={cn(
+                            "px-2 pt-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground/70",
+                            r.pushDown && "mt-auto border-t pt-2",
+                          )}>{r.heading}</p>
+                        )}
+                        <NavRow label={r.label} active={r.active} selected={cmSection === r.id} onClick={() => setCmSection(r.id)} />
+                      </React.Fragment>
+                    ));
+                  })()}
+                </div>
+              </ResizablePanel>
+              <ResizableHandle withHandle />
+              <ResizablePanel defaultSize={78} minSize={60}>
+                <div key={cmSection} className="h-full overflow-auto p-3">{cmActive.content}</div>
+              </ResizablePanel>
+            </ResizablePanelGroup>
+          </div>
         </EditorProvider>
         )}
       </TabsContent>

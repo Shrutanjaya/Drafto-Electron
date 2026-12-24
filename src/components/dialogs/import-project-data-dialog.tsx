@@ -57,11 +57,12 @@ export function ImportProjectDataDialog({
   const [isLoading, setIsLoading] = useState(false);
   const [dragOver, setDragOver] = useState(false);
 
-  // Selection state
+  // Selection state — default ONLY List of Dates so clicking "Borrow List of Dates"
+  // never accidentally overwrites the current project's Parties or Facts.
   const [importDates, setImportDates] = useState(true);
   const [datesMode, setDatesMode] = useState<"append" | "replace">("append");
-  const [importParties, setImportParties] = useState(true);
-  const [importFacts, setImportFacts] = useState(true);
+  const [importParties, setImportParties] = useState(false);
+  const [importFacts, setImportFacts] = useState(false);
   const [importGrounds, setImportGrounds] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -73,8 +74,8 @@ export function ImportProjectDataDialog({
     setIsLoading(false);
     setImportDates(true);
     setDatesMode("append");
-    setImportParties(true);
-    setImportFacts(true);
+    setImportParties(false);
+    setImportFacts(false);
     setImportGrounds(false);
   };
 

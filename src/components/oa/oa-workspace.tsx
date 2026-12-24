@@ -22,6 +22,7 @@ import { BadhiyaBox } from "@/components/custom/badhiya-box";
 import { LoDTable } from "@/components/custom/lod-table";
 import { EditorProvider } from "@/components/custom/editor-provider";
 import { EditorToolbar } from "@/components/custom/editor-toolbar";
+import { SectionPillStrip } from "@/components/custom/section-pill-strip";
 import { SectionDialog } from "@/components/custom/section-dialog";
 import { OaApplications } from "@/components/oa/oa-applications";
 import type { DraftoProject } from "@/lib/schema";
@@ -312,9 +313,20 @@ export function OaWorkspace() {
         setMaximizedPane(null);
       }
     };
+    const oaTabOrder: ("preliminary" | "oa" | "applications")[] = ["preliminary", "oa", "applications"];
+    const onSwitchTab = (e: Event) => {
+      const idx = (e as CustomEvent)?.detail?.index;
+      if (typeof idx === "number" && oaTabOrder[idx]) {
+        handleOaTabChange(oaTabOrder[idx]);
+      }
+    };
     window.addEventListener(FIND_REVEAL_EVENT, applyPending);
+    window.addEventListener("drafto-switch-tab", onSwitchTab);
     applyPending();
-    return () => window.removeEventListener(FIND_REVEAL_EVENT, applyPending);
+    return () => {
+      window.removeEventListener(FIND_REVEAL_EVENT, applyPending);
+      window.removeEventListener("drafto-switch-tab", onSwitchTab);
+    };
   }, [paneCount, setPaneSlots]);
 
   // Nav-dot booleans & party counts derived without re-rendering OaWorkspace on
@@ -471,7 +483,7 @@ export function OaWorkspace() {
   const prelimPartiesContent = (
     <div className="space-y-4 max-w-4xl">
       <p className="text-xs text-muted-foreground">
-        Before the Central Administrative Tribunal, <span className="font-medium">{bench.header}</span>. Change the Bench in Settings → Original Application.
+        Before the Central Administrative Tribunal, <span className="font-medium">{bench.header}</span>. Change the Bench in Settings &rarr; Formatting &rarr; Original Application.
       </p>
       <FormField control={form.control} name="oa.legalAid" render={({ field }) => (
         <div className="flex items-center gap-2"><Checkbox id="oa-legal-aid" checked={field.value} onCheckedChange={field.onChange} />
@@ -555,11 +567,13 @@ export function OaWorkspace() {
         )} />
       </div>
 
-      <div className="rounded-md bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/40 p-2.5 mt-2">
-        <p className="text-xs text-amber-700 dark:text-amber-400">
-          <strong>Note:</strong> If neither box is ticked, the Section-25 declaration prints in the OA and a <strong>Petition for Transfer (PT)</strong> is automatically generated in the <em>Applications</em> tab.
-        </p>
-      </div>
+      {!jurPosted && !jurCause && (
+        <div className="rounded-md bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/40 p-2.5 mt-2">
+          <p className="text-xs text-amber-700 dark:text-amber-400">
+            Neither jurisdiction box is ticked &mdash; a <strong>Petition for Transfer (PT)</strong> has been added under <em>Applications</em>.
+          </p>
+        </div>
+      )}
     </div>
   );
 
@@ -843,18 +857,25 @@ export function OaWorkspace() {
                 )}
               </Button>
 
-              {/* View Next Button */}
-              <Button
-                data-ro-nav
-                variant="outline"
-                size="sm"
-                onClick={handleViewNext}
-                className="h-8 text-xs gap-1.5 px-2.5 font-normal cursor-pointer"
-                title="Cycle to next set of sections"
-              >
-                <ArrowRight className="h-3.5 w-3.5 text-muted-foreground" />
-                <span>View Next</span>
-              </Button>
+              {/* Visible Section Pill Strip (replaces opaque View Next cycling) */}
+              <SectionPillStrip
+                sections={editorSectionsList.map((s) => ({
+                  ...s,
+                  shortLabel: s.id === "listOfDates" ? "LoD" : s.id === "interim" ? "Interim" : s.label,
+                }))}
+                openSections={paneSlots.slice(0, paneCount)}
+                maximizedSection={maximizedPane !== null ? paneSlots[maximizedPane] : null}
+                onSelectSection={(sec) => {
+                  if (maximizedPane !== null) {
+                    const idx = paneSlots.indexOf(sec);
+                    if (idx !== -1) setMaximizedPane(idx);
+                    else handleSelectPane(maximizedPane, sec);
+                    return;
+                  }
+                  if (paneSlots.slice(0, paneCount).includes(sec)) return;
+                  handleSelectPane(paneCount - 1, sec);
+                }}
+              />
 
               {/* Postal Orders (Fee particulars) compact dialog */}
               <SectionDialog label="Postal Orders" active={active.other} className="h-8 gap-1.5 text-xs font-normal px-2.5">

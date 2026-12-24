@@ -34,8 +34,19 @@ export function ScWpWorkspace() {
       const p = getPendingReveal();
       if (p?.tab) handleTabChange(p.tab);
     };
+    const tabOrder = ["basic", "slp", "ias", "proforma", "checklist"];
+    const onSwitchTab = (e: Event) => {
+      const idx = (e as CustomEvent)?.detail?.index;
+      if (typeof idx === "number" && tabOrder[idx]) {
+        handleTabChange(tabOrder[idx]);
+      }
+    };
     window.addEventListener(FIND_REVEAL_EVENT, onReveal);
-    return () => window.removeEventListener(FIND_REVEAL_EVENT, onReveal);
+    window.addEventListener("drafto-switch-tab", onSwitchTab);
+    return () => {
+      window.removeEventListener(FIND_REVEAL_EVENT, onReveal);
+      window.removeEventListener("drafto-switch-tab", onSwitchTab);
+    };
   }, [handleTabChange]);
 
   return (

@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from "react";
-import { Settings, FolderOpen, RefreshCw, ExternalLink, Moon, Sun, Download, CheckCircle, AlertCircle, Loader2, Info, Sparkles, XCircle, ChevronRight, ArrowUp, ArrowDown } from "lucide-react";
+import { Settings, FolderOpen, RefreshCw, ExternalLink, Moon, Sun, Download, CheckCircle, AlertCircle, Loader2, Info, Sparkles, XCircle, ChevronRight, ArrowUp, ArrowDown, Search } from "lucide-react";
 import {
   Dialog,
   DialogContent,
@@ -1926,10 +1926,63 @@ function SettingsDialogModal({
     }
   };
 
+  // Search bar state for jumping straight to any setting section / court override
+  const [settingsSearch, setSettingsSearch] = useState("");
+  const SETTINGS_SEARCH_INDEX: { label: string; keywords: string; section: SettingsSection; formatting?: typeof formattingCourt; paperbook?: typeof paperbookCourt }[] = [
+    { label: "Theme, Fonts, Autosave & Startup", keywords: "dark light mode theme font size autosave startup welcome hub panes toast", section: "app-ui" },
+    { label: "Formatting — All Courts (Fonts, Margins, Quotes)", keywords: "docx font family line spacing margins quotes italics bold headings highlight", section: "formatting", formatting: "all" },
+    { label: "Formatting — Special Leave Petition (SC)", keywords: "slp supreme court header title sci short", section: "formatting", formatting: "slp" },
+    { label: "Formatting — Writ Petition (SC)", keywords: "sc writ petition article 32 pil", section: "formatting", formatting: "sc-wp" },
+    { label: "Formatting — Writ Petition (HC / Delhi HC)", keywords: "dhc high court writ numbering reliefs caps title sentence style", section: "formatting", formatting: "wp" },
+    { label: "Formatting — Original Application (CAT Bench)", keywords: "cat tribunal bench original application", section: "formatting", formatting: "oa" },
+    { label: "Paperbook — PDF Stamping, Volumes & OCR", keywords: "pdf paperbook stamp page number true copy signature aor volume split bookmarks checklist proforma", section: "paperbook", paperbook: "all" },
+    { label: "Advocate Info (AoR / Filed-by Defaults)", keywords: "advocate aor code name phone email address firm enrolment", section: "advocate" },
+    { label: "Mayur (AI Provider, API Key & Model)", keywords: "ai mayur gemini claude anthropic openai gpt api key model", section: "customize" },
+    { label: "Save Locations (Default Folders)", keywords: "folder path save location docx pdf drafto project directory", section: "save" },
+    { label: "Keyboard Shortcuts", keywords: "shortcut hotkey ctrl keybinding undo redo", section: "shortcuts" },
+    { label: "About, Subscription & Active Devices", keywords: "version update subscription plan billing devices seats license terms", section: "about" },
+  ];
+  const searchMatches = settingsSearch.trim()
+    ? SETTINGS_SEARCH_INDEX.filter((item) => {
+        const q = settingsSearch.trim().toLowerCase();
+        return item.label.toLowerCase().includes(q) || item.keywords.includes(q);
+      })
+    : [];
+
   return (
       <DialogContent className="settings-dialog-content max-w-4xl flex flex-col text-[12px]" style={{ height: 'min(620px, calc(100vh - 3rem))' }}>
-        <DialogHeader className="shrink-0 pb-2">
+        <DialogHeader className="shrink-0 pb-2 flex flex-row items-center justify-between gap-4 pr-6 space-y-0">
           <DialogTitle>Settings</DialogTitle>
+          <div className="relative w-64">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
+            <input
+              type="text"
+              value={settingsSearch}
+              onChange={(e) => setSettingsSearch(e.target.value)}
+              placeholder="Search settings..."
+              className="h-7 w-full rounded-md border border-input bg-background pl-8 pr-2.5 text-xs outline-none focus:ring-1 focus:ring-ring"
+            />
+            {searchMatches.length > 0 && (
+              <div className="absolute right-0 top-8 z-50 w-80 rounded-md border bg-popover p-1 shadow-lg">
+                {searchMatches.slice(0, 6).map((m) => (
+                  <button
+                    key={m.label}
+                    type="button"
+                    onClick={() => {
+                      setSelectedSection(m.section);
+                      if (m.formatting) setFormattingCourt(m.formatting);
+                      if (m.paperbook) setPaperbookCourt(m.paperbook);
+                      setSettingsSearch("");
+                    }}
+                    className="flex w-full items-center justify-between rounded px-2 py-1.5 text-left text-xs hover:bg-accent cursor-pointer"
+                  >
+                    <span className="truncate font-medium">{m.label}</span>
+                    <ChevronRight className="h-3 w-3 shrink-0 text-muted-foreground" />
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
         </DialogHeader>
 
         {/* Split layout */}
@@ -2409,16 +2462,10 @@ function SettingsDialogModal({
 
             {/* ── FORMATTING (DOCX) ── */}
             {(selectedSection === 'formatting' || selectedSection === 'headings') && (
-              <div className="space-y-4">
-                <div className="rounded-md border border-sky-200 bg-sky-50/70 p-2.5 text-[11px] text-sky-950 dark:border-sky-900/50 dark:bg-sky-950/30 dark:text-sky-200 space-y-0.5">
-                  <div className="flex items-center gap-1.5 font-semibold text-sky-800 dark:text-sky-300">
-                    <Info className="h-3.5 w-3.5 shrink-0" />
-                    <span>How court settings work</span>
-                  </div>
-                  <p className="leading-relaxed text-muted-foreground dark:text-slate-300">
-                    Settings in <strong>All Courts (Default)</strong> apply across all document types automatically. You do <strong>not</strong> need to configure individual court tabs unless you wish to specify an override for that particular court. Any change made inside a specific court tab will override the All Courts default for that court only.
-                  </p>
-                </div>
+              <div className="space-y-3">
+                <p className="text-[11px] text-muted-foreground">
+                  Applies to all courts by default &mdash; select a court pill below only to override it.
+                </p>
 
                 <CourtPillGroup
                   value={formattingCourt}
@@ -2434,9 +2481,6 @@ function SettingsDialogModal({
 
                 {formattingCourt === 'all' && (
                   <div className="space-y-4">
-                <p className="text-[11px] text-muted-foreground italic mb-2">
-                  These are the default formatting settings for your Word (.docx) documents. Any changes here apply as defaults across all document types.
-                </p>
 
                 <SettingsGroup
                   title="Output text formatting"
@@ -3517,16 +3561,10 @@ function SettingsDialogModal({
 
             {/* ── PAPERBOOK (PDF) ── */}
             {selectedSection === 'paperbook' && (
-              <div className="space-y-4">
-                <div className="rounded-md border border-sky-200 bg-sky-50/70 p-2.5 text-[11px] text-sky-950 dark:border-sky-900/50 dark:bg-sky-950/30 dark:text-sky-200 space-y-0.5">
-                  <div className="flex items-center gap-1.5 font-semibold text-sky-800 dark:text-sky-300">
-                    <Info className="h-3.5 w-3.5 shrink-0" />
-                    <span>How court settings work</span>
-                  </div>
-                  <p className="leading-relaxed text-muted-foreground dark:text-slate-300">
-                    Settings in <strong>All Courts (Default)</strong> apply across all document types automatically. You do <strong>not</strong> need to configure individual court tabs unless you wish to specify an override for that particular court. Any change made inside a specific court tab will override the All Courts default for that court only.
-                  </p>
-                </div>
+              <div className="space-y-3">
+                <p className="text-[11px] text-muted-foreground">
+                  Applies to all courts by default &mdash; select a court pill below only to override it.
+                </p>
 
                 <CourtPillGroup
                   value={paperbookCourt}
@@ -3542,9 +3580,6 @@ function SettingsDialogModal({
 
                 {paperbookCourt === 'all' && (
                   <div className="space-y-4">
-                <p className="text-[11px] text-muted-foreground italic mb-2">
-                  These are the settings for your PDF paperbook. Any changes here apply as defaults across all document types.
-                </p>
 
                 <SettingsGroup
                   title="Order of True, Typed & Translated copies"
@@ -4709,29 +4744,31 @@ function SettingsDialogModal({
                         title="1. Choose AI Provider"
                         info="Select which LLM family Mayur should use. You can store an API key for one or all three and switch between them anytime."
                       >
-                        <div className="rounded-md border border-primary/20 bg-primary/5 p-3 text-[12px] leading-relaxed text-muted-foreground space-y-2">
-                          <p>
-                            Mayur does not host or operate its own proprietary Large Language Model (LLM). Instead, it connects your computer directly to your chosen provider via API.
-                          </p>
-                          <p>
-                            Please note that consumer subscriptions (such as <strong className="text-foreground">Gemini Advanced</strong>, <strong className="text-foreground">Claude Pro</strong>, or <strong className="text-foreground">ChatGPT Plus</strong>) are personal chat subscriptions and <strong className="text-foreground">do not include developer API access</strong>, which is billed separately by each provider.
-                          </p>
-                          <p>
-                            <strong className="text-foreground font-semibold">Tip for Free Usage:</strong> At present, <strong className="text-foreground">Google Gemini</strong> is the only provider that offers generous free-tier API access for production models. You can generate a free Gemini API key in 10 seconds via{" "}
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const url = "https://aistudio.google.com/app/apikey";
-                                if (window.electron?.openExternal) window.electron.openExternal(url);
-                                else window.open(url, "_blank");
-                              }}
-                              className="font-medium text-primary underline underline-offset-2 hover:text-primary/80 inline-flex items-center gap-0.5"
-                            >
-                              Google AI Studio (aistudio.google.com) <ExternalLink className="h-3 w-3" />
-                            </button>{" "}
-                            using your everyday Google account — no credit card or billing registration required.
-                          </p>
-                        </div>
+                        <details className="rounded-md border border-border/70 bg-muted/25 px-3 py-2 text-[11px] text-muted-foreground">
+                          <summary className="cursor-pointer font-medium text-foreground select-none">
+                            How API keys &amp; free Google Gemini keys work
+                          </summary>
+                          <div className="mt-2 space-y-1.5 leading-relaxed">
+                            <p>
+                              Mayur connects directly from your computer to your chosen provider via API. Consumer chat plans (Gemini Advanced, Claude Pro, ChatGPT Plus) are billed separately from developer API keys.
+                            </p>
+                            <p>
+                              <strong className="text-foreground">Free option:</strong> Google Gemini offers a free-tier API key via{" "}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const url = "https://aistudio.google.com/app/apikey";
+                                  if (window.electron?.openExternal) window.electron.openExternal(url);
+                                  else window.open(url, "_blank");
+                                }}
+                                className="font-medium text-primary underline underline-offset-2 hover:text-primary/80 inline-flex items-center gap-0.5 cursor-pointer"
+                              >
+                                Google AI Studio <ExternalLink className="h-3 w-3" />
+                              </button>
+                              .
+                            </p>
+                          </div>
+                        </details>
 
                         <SettingRow label="Provider">
                           <SegGroup

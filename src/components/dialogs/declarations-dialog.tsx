@@ -81,10 +81,28 @@ export function DeclarationsContent() {
 }
 
 export function DeclarationsDialog() {
+  const form = useFormContext<DraftoProject>()
+  const declarations = useWatch({ control: form.control, name: "declarations" })
+  const aorCert = useWatch({ control: form.control, name: "aorCertificate" })
+  const checkedCount = [
+    declarations?.noOtherSLPFiled,
+    declarations?.annexuresTrueCopies,
+    aorCert?.confinedToPleadings,
+    aorCert?.annexuresNecessary,
+    aorCert?.basedOnInstructions,
+  ].filter(Boolean).length
+  const allDone = checkedCount === 5
+
   return (
     <Dialog>
       <DialogTrigger asChild>
-        <Button variant="outline" size="sm">Declarations</Button>
+        <Button variant="outline" size="sm" className="h-8 gap-1.5 text-xs font-normal shrink-0 cursor-pointer">
+          <span
+            className={`h-1.5 w-1.5 rounded-full shrink-0 ${allDone ? "bg-green-500" : "bg-amber-500"}`}
+          />
+          <span>Declarations</span>
+          <span className="text-[10px] text-muted-foreground tabular-nums">{checkedCount}/5</span>
+        </Button>
       </DialogTrigger>
       <DialogContent className="sm:max-w-[600px]">
         <DialogHeader>

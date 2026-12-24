@@ -17,6 +17,7 @@ import { isPil } from "@/lib/court-family";
 import { countParties } from "@/lib/party-grammar";
 import { Card, CardContent } from "@/components/ui/card";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { SegmentedControl } from "@/components/ui/segmented-control";
 import { Textarea } from "@/components/ui/textarea";
 import { Checkbox } from "@/components/ui/checkbox";
 import { DateInput } from "@/components/custom/date-input";
@@ -157,18 +158,18 @@ export function ScWpBasicTab() {
                       control={form.control}
                       name="caseType"
                       render={({ field }) => (
-                        <FormItem className="inline-block">
-                          <Select onValueChange={field.onChange} value={field.value || "Civil"}>
-                            <FormControl>
-                              <SelectTrigger className="h-7 px-2 w-[110px]">
-                                <SelectValue />
-                              </SelectTrigger>
-                            </FormControl>
-                            <SelectContent>
-                              <SelectItem value="Civil">Civil</SelectItem>
-                              <SelectItem value="Criminal">Criminal</SelectItem>
-                            </SelectContent>
-                          </Select>
+                        <FormItem className="inline-block space-y-0">
+                          <FormControl>
+                            <SegmentedControl
+                              size="xs"
+                              value={field.value || "Civil"}
+                              onChange={field.onChange}
+                              options={[
+                                { value: "Civil", label: "Civil" },
+                                { value: "Criminal", label: "Criminal" },
+                              ]}
+                            />
+                          </FormControl>
                         </FormItem>
                       )}
                     />
@@ -259,16 +260,20 @@ export function ScWpBasicTab() {
                         control={form.control}
                         name="deponent.relationship"
                         render={({ field }) => (
-                          <FormItem className="inline-block">
-                            <Select onValueChange={field.onChange} value={field.value}>
-                              <FormControl><SelectTrigger className="h-7 px-2 w-[125px]"><SelectValue /></SelectTrigger></FormControl>
-                              <SelectContent>
-                                <SelectItem value="son of">son of</SelectItem>
-                                <SelectItem value="daughter of">daughter of</SelectItem>
-                                <SelectItem value="wife of">wife of</SelectItem>
-                                <SelectItem value="husband of">husband of</SelectItem>
-                              </SelectContent>
-                            </Select>
+                          <FormItem className="inline-block space-y-0">
+                            <FormControl>
+                              <SegmentedControl
+                                size="xs"
+                                value={field.value || "son of"}
+                                onChange={field.onChange}
+                                options={[
+                                  { value: "son of", label: "son of" },
+                                  { value: "daughter of", label: "daughter of" },
+                                  { value: "wife of", label: "wife of" },
+                                  { value: "husband of", label: "husband of" },
+                                ]}
+                              />
+                            </FormControl>
                           </FormItem>
                         )}
                       />
