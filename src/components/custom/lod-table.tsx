@@ -24,6 +24,7 @@ import { PlusCircle, Trash2, FileText, GripVertical, Info, FileUp, Plus, Heading
 import { InlineAnnexuresStrip, AddAnnexureButton } from "./inline-annexures"
 import { BadhiyaBox } from "./badhiya-box"
 import { annexureNumbering } from "@/lib/annexure-numbering"
+import { useAnnexureNumbering } from "@/lib/annexure-numbering-context"
 import { annexPrefixFor } from "@/lib/annex-prefix"
 import { factsAnnexureSentenceParts } from "@/lib/wp/wp-facts"
 import { annexureRowsOf, annexureModeOf } from "@/lib/wp/facts-mode"
@@ -250,8 +251,7 @@ function LoDTableInner({
   }, [fields]);
 
   const [dateColWidth, setDateColWidth] = useState(75);
-
-  const allLods = useWatch({ control: form.control, name: name as "listOfDates" }) || [];
+  const { numberMap: annexureNumberingMap, items: allAnnexureItems } = useAnnexureNumbering();
 
   // Reload the field array when notified of an external bulk update (e.g. Mayur or import)
   useEffect(() => {
@@ -331,28 +331,17 @@ function LoDTableInner({
     return () => window.removeEventListener(FIND_REVEAL_EVENT, onReveal);
   }, []);
 
-  // One shared rule (see lib/annexure-numbering.ts): position decides the
-  // number, the tool's group rule decides the grouping. Reads from the authoritative
-  // annexure table (LoD or Facts depending on annexureMode) so numbers always match.
-  const proj = form.getValues();
-  const masterRows = annexureRowsOf(proj);
-  const annexureNumberingMap = useMemo(
-    () => annexureNumbering(masterRows.length ? masterRows : allLods, courtType),
-    [masterRows, allLods, courtType]
-  );
-
-  const getRowAnnexures = (lod: any) => {
-    if (lod?.annexures && lod.annexures.length > 0) return lod.annexures;
-    if (lod?.id && name !== "listOfDates" && annexureModeOf(form.getValues()) === "lod") {
-      const match = (form.getValues("listOfDates") || []).find((l: any) => l?.id === lod.id);
+  const getRowAnnexures = (lod: any, index: number) => {
+    const liveRow = (form.getValues(name as any) as any[] | undefined)?.[index] || lod;
+    if (liveRow?.annexures && liveRow.annexures.length > 0) return liveRow.annexures;
+    if (liveRow?.id && name !== "listOfDates" && annexureModeOf(form.getValues()) === "lod") {
+      const match = (form.getValues("listOfDates") || []).find((l: any) => l?.id === liveRow.id);
       return match?.annexures || [];
     }
     return [];
   };
 
-  const hasAnyAnnexures = useMemo(() => {
-    return (allLods || []).some((lod: any) => lod && getRowAnnexures(lod).length > 0);
-  }, [allLods, name]);
+  const hasAnyAnnexures = allAnnexureItems.length > 0;
   
   const sensors = useSensors(
     useSensor(PointerSensor),
@@ -511,7 +500,7 @@ function LoDTableInner({
                 <TableBody>
                   {fields.map((item, index) => {
                     const rowKey = rowKeys[index];
-                    const currentLod = allLods[index] || item;
+                    const currentLod = item as any;
                     const isHeading = allowHeadings && !!currentLod?.isHeading;
 
                     if (isHeading) {
@@ -520,7 +509,7 @@ function LoDTableInner({
                           {allowHeadings && <InsertHeadingStrip at={index} />}
                           <SortableRow id={rowKey}>
                             <TableCell className="font-medium text-xs align-middle p-0 text-center text-muted-foreground">
-                              {headingLabelFor((allLods && allLods.length > index ? allLods : fields) as any, index, factsHeadingStyle)}
+                              {headingLabelFor(fields as any, index, factsHeadingStyle)}
                             </TableCell>
                             <TableCell colSpan={hideDate ? 1 : 2} className="p-0">
                               <FormField
@@ -563,7 +552,7 @@ function LoDTableInner({
                       );
                     }
 
-                    const rowAnnexures = getRowAnnexures(currentLod);
+                    const rowAnnexures = getRowAnnexures(currentLod, index);
                     const hasAnnexures = rowAnnexures.length > 0;
                     return (
                       <React.Fragment key={rowKey}>
@@ -654,7 +643,11 @@ function LoDTableInner({
                                   >
                                     <Paperclip className="h-3 w-3 text-primary/70 shrink-0" />
                                     <span className="font-medium text-foreground">{label}</span>
-                                    {annex.particulars && <span className="truncate max-w-[240px] text-muted-foreground">— {annex.particulars}</span>}
+                                    {(annex.title || annex.particulars) && (
+                                      <span className="truncate max-w-[240px] text-muted-foreground">
+                                        — {annex.title || annex.particulars}
+                                      </span>
+                                    )}
                                   </span>
                                 );
                               })}

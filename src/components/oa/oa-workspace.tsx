@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useFormContext, useWatch } from "react-hook-form";
+import { useDerivedFormState } from "@/hooks/use-derived-form-state";
 import { useStickyState } from "@/hooks/useStickyState";
 import { Columns2, Columns3, Maximize2, Minimize2, ArrowRight, RotateCcw } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -87,10 +88,10 @@ function OaPaneHeader({
   };
 
   return (
-    <div className="flex items-center justify-between gap-1 pb-1 mb-1 border-b border-border/50 shrink-0">
-      <div className="flex items-center gap-1.5 min-w-0">
+    <div className="flex items-center justify-between gap-1 pb-1 mb-1 border-b border-border/50 shrink-0 min-w-0 overflow-hidden">
+      <div className="flex items-center gap-1.5 min-w-0 overflow-hidden">
         <Select value={section} onValueChange={(v) => onSelectSection(v as OaSection)}>
-          <SelectTrigger className="h-7 text-xs font-semibold px-2 py-0 border-0 bg-transparent hover:bg-muted/60 shadow-none gap-1.5 focus:ring-0 w-auto cursor-pointer">
+          <SelectTrigger className="h-7 text-xs font-semibold px-2 py-0 border-0 bg-transparent hover:bg-muted/60 shadow-none gap-1.5 focus:ring-0 w-auto min-w-0 max-w-full cursor-pointer">
             <span className="flex items-center gap-1.5 truncate">
               <span
                 className={cn(
@@ -211,8 +212,21 @@ export function OaWorkspace() {
     defaultOaSlots
   );
   const [maximizedPane, setMaximizedPane] = useState<number | null>(null);
-  const [oaTab, setOaTab] = useState<"preliminary" | "oa" | "applications">("preliminary");
-  const [prelimSection, setPrelimSection] = useState<"parties" | "jurisdiction" | "limitation" | "advocate">("parties");
+  const [oaTab, setOaTab] = useState<"preliminary" | "oa" | "applications">(() => {
+    const vals = form.getValues();
+    const hasParties = Boolean(
+      vals?.petitioners?.some((p) => p?.name?.trim()) ||
+      vals?.respondents?.some((r) => r?.name?.trim()) ||
+      vals?.synopsis?.trim()
+    );
+    return hasParties ? "oa" : "preliminary";
+  });
+  const [visitedTabs, setVisitedTabs] = useState<Set<string>>(() => new Set([oaTab]));
+  const handleOaTabChange = (next: "preliminary" | "oa" | "applications") => {
+    setOaTab(next);
+    setVisitedTabs((prev) => (prev.has(next) ? prev : new Set(prev).add(next)));
+  };
+  const [prelimSection, setPrelimSection] = useStickyState<"parties" | "jurisdiction" | "limitation" | "advocate">("oa-prelim-section", "parties");
 
   // Sequences for "View Next" cycling (6 core sections)
   const twoPaneSets: [OaSection, OaSection][] = useMemo(() => [
@@ -285,7 +299,7 @@ export function OaWorkspace() {
       const p = getPendingReveal();
       if (!p) return;
       if (p.tab === "preliminary" || p.tab === "oa" || p.tab === "applications") {
-        setOaTab(p.tab);
+        handleOaTabChange(p.tab);
       }
       if (p.tab === "preliminary" && p.subSection) {
         setPrelimSection(p.subSection as any);
@@ -303,26 +317,53 @@ export function OaWorkspace() {
     return () => window.removeEventListener(FIND_REVEAL_EVENT, applyPending);
   }, [paneCount, setPaneSlots]);
 
-  // Watches for nav-dot activity.
-  const synopsis = useWatch({ control: form.control, name: "synopsis" });
-  const lod = useWatch({ control: form.control, name: "listOfDates" });
-  const reliefs = useWatch({ control: form.control, name: "oa.reliefs" });
-  const facts = useWatch({ control: form.control, name: "oa.facts" });
-  const factsRowsWatch = useWatch({ control: form.control, name: "oa.factsRows" as any });
-  const annexureMode = useWatch({ control: form.control, name: "oa.annexureMode" as any }) || "lod";
-  const grounds = useWatch({ control: form.control, name: "grounds" });
-  const jurPosted = useWatch({ control: form.control, name: "oa.jurisdictionPosted" });
-  const jurCause = useWatch({ control: form.control, name: "oa.jurisdictionCause" });
-  const limitation = useWatch({ control: form.control, name: "oa.limitation" });
-  const delayDays = useWatch({ control: form.control, name: "oa.delayDays" });
-  const interimNil = useWatch({ control: form.control, name: "oa.interimNil" });
-  const interimReliefs = useWatch({ control: form.control, name: "oa.interimReliefs" });
-  const postalOrders = useWatch({ control: form.control, name: "oa.postalOrders" });
+  // Nav-dot booleans & party counts derived without re-rendering OaWorkspace on
+  // prose/LoD/Facts/Grounds keystrokes.
+  const derived = useDerivedFormState(form, (vals) => {
+    const hasAam = (rows: any[] | undefined) =>
+      Array.isArray(rows) && rows.some((r: any) => String(r?.particulars ?? "").trim().length > 0);
+    const hasLoD = (rows: any[] | undefined) =>
+      Array.isArray(rows) && rows.some((r: any) => String(r?.date ?? "").trim().length > 0 || String(r?.event ?? "").trim().length > 0);
+    const factsRows = (vals.oa as any)?.factsRows;
+    const pets = vals.petitioners || [];
+    const resps = vals.respondents || [];
+    const applicantCount = pets.filter((p: any) => String(p?.name ?? "").trim()).length;
+    const respNamed = resps.filter((r: any) => String(r?.name ?? "").trim()).length;
+
+    return {
+      annexureMode: ((vals.oa as any)?.annexureMode || "lod") as string,
+      synopsisActive: !!String(vals.synopsis ?? "").trim(),
+      lodActive: hasLoD(vals.listOfDates),
+      reliefsActive: hasAam(vals.oa?.reliefs),
+      factsActive: (Array.isArray(factsRows) && factsRows.length > 0) || !!String(vals.oa?.facts ?? "").trim(),
+      groundsActive: hasAam(vals.grounds),
+      interimActive: !!vals.oa?.interimNil || hasAam(vals.oa?.interimReliefs),
+      otherActive: !!String(vals.oa?.postalOrders ?? "").trim(),
+      jurPosted: !!vals.oa?.jurisdictionPosted,
+      jurCause: !!vals.oa?.jurisdictionCause,
+      limitation: vals.oa?.limitation || "noDelay",
+      delayDays: vals.oa?.delayDays ?? "",
+      interimNil: !!vals.oa?.interimNil,
+      applicantCount,
+      multiAppl: (applicantCount || pets.length || 1) > 1,
+      respondentCount: respNamed || resps.length || 1,
+    };
+  });
+
+  const {
+    annexureMode,
+    jurPosted,
+    jurCause,
+    limitation,
+    delayDays,
+    interimNil,
+    applicantCount,
+    multiAppl,
+    respondentCount,
+  } = derived;
   const oaAdv = useWatch({ control: form.control, name: "oa.advocate" });
   const petitioners = useWatch({ control: form.control, name: "petitioners" });
   const respondents = useWatch({ control: form.control, name: "respondents" });
-  const respondentCount = (respondents || []).filter((r: any) => String(r?.name ?? "").trim()).length || (respondents?.length || 1);
-  const multiAppl = ((petitioners || []).filter((p: any) => String(p?.name ?? "").trim()).length || (petitioners?.length || 1)) > 1;
   const applNoun = multiAppl ? "Applicants" : "Applicant";
   const applIs = multiAppl ? "are" : "is";
   const applDeclares = multiAppl ? "declare" : "declares";
@@ -330,7 +371,6 @@ export function OaWorkspace() {
   const resNoun = respondentCount > 1 ? "Respondents" : "Respondent";
 
   // ── Applications (MAs / PT) ─────────────────────────────────────────────────
-  const applicantCount = (petitioners || []).filter((p: any) => String(p?.name ?? "").trim()).length;
   const needsDelay = limitation === "delay" || limitation === "abundantCaution";
   const needsJoinder = applicantCount > 1;
   const needsPt = !jurPosted && !jurCause;
@@ -354,18 +394,15 @@ export function OaWorkspace() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [needsDelay, needsJoinder, needsPt, limitation]);
 
-  const hasAam = (rows: any[]) => Array.isArray(rows) && rows.some((r: any) => String(r?.particulars ?? "").trim().length > 0);
-  const hasLoD = (rows: any[]) => Array.isArray(rows) && rows.some((r: any) => String(r?.date ?? "").trim().length > 0 || String(r?.event ?? "").trim().length > 0);
-
   const active: Record<OaSection, boolean> = {
-    synopsis: !!String(synopsis ?? "").trim(),
-    listOfDates: hasLoD(lod),
-    reliefs: hasAam(reliefs),
-    facts: (factsRowsWatch || []).length > 0 || !!String(facts ?? "").trim(),
-    grounds: hasAam(grounds),
+    synopsis: derived.synopsisActive,
+    listOfDates: derived.lodActive,
+    reliefs: derived.reliefsActive,
+    facts: derived.factsActive,
+    grounds: derived.groundsActive,
     jurisdiction: !!jurPosted || !!jurCause || limitation !== "noDelay",
-    interim: !!interimNil || hasAam(interimReliefs),
-    other: !!String(postalOrders ?? "").trim(),
+    interim: derived.interimActive,
+    other: derived.otherActive,
   };
 
   // ── Section editors ─────────────────────────────────────────────────────────
@@ -739,7 +776,7 @@ export function OaWorkspace() {
   ];
 
   return (
-    <Tabs value={oaTab} onValueChange={(v) => setOaTab(v as any)} className="p-1">
+    <Tabs value={oaTab} onValueChange={(v) => handleOaTabChange(v as any)} className="p-1">
       <TabsList className="grid w-full grid-cols-3">
         <TabsTrigger value="preliminary">Preliminary</TabsTrigger>
         <TabsTrigger value="oa">Original Application</TabsTrigger>
@@ -747,7 +784,8 @@ export function OaWorkspace() {
       </TabsList>
 
       {/* ── Preliminary (Nav Panel: Parties, Jurisdiction, Limitation) ── */}
-      <TabsContent value="preliminary" className="mt-1">
+      <TabsContent value="preliminary" forceMount className="mt-1 data-[state=inactive]:hidden">
+        {visitedTabs.has("preliminary") && (
         <div className={cn("flex flex-col", PANEL_H)}>
           <ResizablePanelGroup direction="horizontal" className="flex-grow rounded-lg border" autoSaveId="oa-prelim-nav">
             <ResizablePanel defaultSize={20} minSize={15} maxSize={35}>
@@ -774,10 +812,12 @@ export function OaWorkspace() {
             </ResizablePanel>
           </ResizablePanelGroup>
         </div>
+        )}
       </TabsContent>
 
       {/* ── Original Application body (Modular 2/3 pane) ── */}
-      <TabsContent value="oa" className="mt-1">
+      <TabsContent value="oa" forceMount className="mt-1 data-[state=inactive]:hidden">
+        {visitedTabs.has("oa") && (
         <EditorProvider>
           <div className={cn("flex flex-col", PANEL_H)}>
             <div className="mb-1 flex items-center gap-1.5">
@@ -839,44 +879,10 @@ export function OaWorkspace() {
                   {editorContent[paneSlots[maximizedPane]]}
                 </div>
               </div>
-            ) : paneCount === 2 ? (
-              <ResizablePanelGroup direction="horizontal" className="flex-grow rounded-lg border" autoSaveId="oa-editor-panels-2">
-                <ResizablePanel defaultSize={50} minSize={25}>
-                  <div className="flex flex-col h-full p-1.5">
-                    <OaPaneHeader
-                      paneIndex={0}
-                      section={paneSlots[0]}
-                      onSelectSection={(s) => handleSelectPane(0, s)}
-                      sections={editorSectionsList}
-                      isMaximized={false}
-                      onToggleMaximize={() => setMaximizedPane(0)}
-                    />
-                    <div key={paneSlots[0]} className="flex-grow overflow-auto min-h-0 pt-1">
-                      {editorContent[paneSlots[0]]}
-                    </div>
-                  </div>
-                </ResizablePanel>
-                <ResizableHandle withHandle />
-                <ResizablePanel defaultSize={50} minSize={25}>
-                  <div className="flex flex-col h-full p-1.5">
-                    <OaPaneHeader
-                      paneIndex={1}
-                      section={paneSlots[1]}
-                      onSelectSection={(s) => handleSelectPane(1, s)}
-                      sections={editorSectionsList}
-                      isMaximized={false}
-                      onToggleMaximize={() => setMaximizedPane(1)}
-                    />
-                    <div key={paneSlots[1]} className="flex-grow overflow-auto min-h-0 pt-1">
-                      {editorContent[paneSlots[1]]}
-                    </div>
-                  </div>
-                </ResizablePanel>
-              </ResizablePanelGroup>
             ) : (
-              <ResizablePanelGroup direction="horizontal" className="flex-grow rounded-lg border" autoSaveId="oa-editor-panels-3">
-                <ResizablePanel defaultSize={48} minSize={20}>
-                  <div className="flex flex-col h-full p-1.5">
+              <ResizablePanelGroup direction="horizontal" className="flex-grow rounded-lg border overflow-hidden">
+                <ResizablePanel id="oa-p0" order={1} defaultSize={paneCount === 2 ? 50 : 42} minSize={20} className="min-w-0 overflow-hidden">
+                  <div className="flex flex-col h-full p-1.5 min-w-0 overflow-hidden">
                     <OaPaneHeader
                       paneIndex={0}
                       section={paneSlots[0]}
@@ -891,8 +897,8 @@ export function OaWorkspace() {
                   </div>
                 </ResizablePanel>
                 <ResizableHandle withHandle />
-                <ResizablePanel defaultSize={32} minSize={20}>
-                  <div className="flex flex-col h-full p-1.5">
+                <ResizablePanel id="oa-p1" order={2} defaultSize={paneCount === 2 ? 50 : 33} minSize={20} className="min-w-0 overflow-hidden">
+                  <div className="flex flex-col h-full p-1.5 min-w-0 overflow-hidden">
                     <OaPaneHeader
                       paneIndex={1}
                       section={paneSlots[1]}
@@ -906,33 +912,40 @@ export function OaWorkspace() {
                     </div>
                   </div>
                 </ResizablePanel>
-                <ResizableHandle withHandle />
-                <ResizablePanel defaultSize={20} minSize={15}>
-                  <div className="flex flex-col h-full p-1.5">
-                    <OaPaneHeader
-                      paneIndex={2}
-                      section={paneSlots[2]}
-                      onSelectSection={(s) => handleSelectPane(2, s)}
-                      sections={editorSectionsList}
-                      isMaximized={false}
-                      onToggleMaximize={() => setMaximizedPane(2)}
-                    />
-                    <div key={paneSlots[2]} className="flex-grow overflow-auto min-h-0 pt-1">
-                      {editorContent[paneSlots[2]]}
-                    </div>
-                  </div>
-                </ResizablePanel>
+                {paneCount === 3 && (
+                  <>
+                    <ResizableHandle withHandle />
+                    <ResizablePanel id="oa-p2" order={3} defaultSize={25} minSize={18} className="min-w-0 overflow-hidden">
+                      <div className="flex flex-col h-full p-1.5 min-w-0 overflow-hidden">
+                        <OaPaneHeader
+                          paneIndex={2}
+                          section={paneSlots[2]}
+                          onSelectSection={(s) => handleSelectPane(2, s)}
+                          sections={editorSectionsList}
+                          isMaximized={false}
+                          onToggleMaximize={() => setMaximizedPane(2)}
+                        />
+                        <div key={paneSlots[2]} className="flex-grow overflow-auto min-h-0 pt-1">
+                          {editorContent[paneSlots[2]]}
+                        </div>
+                      </div>
+                    </ResizablePanel>
+                  </>
+                )}
               </ResizablePanelGroup>
             )}
           </div>
         </EditorProvider>
+        )}
       </TabsContent>
 
       {/* ── Applications (MAs / PT) ── */}
-      <TabsContent value="applications" className="mt-1 p-1">
+      <TabsContent value="applications" forceMount className="mt-1 p-1 data-[state=inactive]:hidden">
+        {visitedTabs.has("applications") && (
         <div className={cn("flex flex-col", PANEL_H)}>
           <OaApplications />
         </div>
+        )}
       </TabsContent>
 
     </Tabs>

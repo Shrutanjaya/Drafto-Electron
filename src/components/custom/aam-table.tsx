@@ -360,11 +360,54 @@ function AamTableInner({ name, defaultRows = 10, disabled = false, labelMode = "
   };
 
   // A heading takes no letter, so the grounds either side of it carry on: the
-  // letter is the row's position among the NON-heading rows.
+  // letter is the row's position among the NON-heading rows. Supports >26
+  // grounds cleanly (A..Z, AA..AZ, BA..BZ) instead of printing `[` `\` `]`.
+  const alphaLabel = (idx: number): string => {
+    let n = idx;
+    let out = "";
+    while (n >= 0) {
+      out = String.fromCharCode(65 + (n % 26)) + out;
+      n = Math.floor(n / 26) - 1;
+    }
+    return out;
+  };
+
   const rowLabel = (index: number): string => {
     let ordinal = 0;
     for (let i = 0; i < index; i++) if (!labelRows[i]?.isHeading) ordinal++;
-    return labelMode === "numeric" ? `${numericStart + ordinal}.` : String.fromCharCode(65 + ordinal);
+    return labelMode === "numeric" ? `${numericStart + ordinal}.` : alphaLabel(ordinal);
+  };
+
+  const moveRowByDelta = (index: number, direction: -1 | 1) => {
+    const target = index + direction;
+    if (target < 0 || target >= fields.length) return;
+    const before = snapshotRows();
+    move(index, target);
+    if (before.length > 0) {
+      form.setValue(name as any, arrayMove(before, index, target) as any, { shouldDirty: true });
+    }
+  };
+
+  const handleSplitRow = (index: number, editor: any) => {
+    if (!editor) return;
+    const { from, to } = editor.state.selection;
+    const doc = editor.state.doc;
+    const isAtEnd = to >= doc.content.size - 1;
+    if (isAtEnd) {
+      insertAfter(index);
+      return;
+    }
+    const textAfter = doc.textBetween(from, doc.content.size, "\n").trim();
+    editor.chain().deleteRange({ from, to: doc.content.size }).run();
+    const id = `item_${Date.now()}`;
+    const newRow: any = annexureLabelFormatter
+      ? { id, particulars: textAfter ? `<p>${textAfter}</p>` : "", annexures: [] }
+      : { id, particulars: textAfter ? `<p>${textAfter}</p>` : "" };
+    const before = snapshotRows();
+    insert(index + 1, newRow);
+    const at = Math.min(index + 1, before.length);
+    form.setValue(name as any, [...before.slice(0, at), newRow, ...before.slice(at)] as any, { shouldDirty: true });
+    setFocusId(id);
   };
 
   // A thin strip between two rows: invisible until pointed at, so the table
@@ -453,7 +496,7 @@ function AamTableInner({ name, defaultRows = 10, disabled = false, labelMode = "
                       <React.Fragment key={rowKey}>
                       {allowHeadings && <InsertHeadingStrip at={index} />}
                       <SortableRow id={rowKey}>
-                        <TableCell className={cn("font-medium text-xs align-middle p-0 text-center", isHeading && "text-muted-foreground")}>
+                        <TableCell className={cn("font-medium text-xs p-0 text-center", isHeading ? "align-middle text-muted-foreground" : "align-top pt-2")}>
                           {isHeading ? headingLabelFor(labelRows, index, headingStyle) : rowLabel(index)}
                         </TableCell>
                         <TableCell className="p-0">
@@ -499,6 +542,8 @@ function AamTableInner({ name, defaultRows = 10, disabled = false, labelMode = "
                                       path={field.name}
                                       autoFocus={item.id === focusId}
                                       onCtrlSpace={() => insertAfter(index)}
+                                      onCtrlEnter={(ed) => handleSplitRow(index, ed)}
+                                      onMoveRow={(dir) => moveRowByDelta(index, dir)}
                                     />
                                   </FormControl>
                                 </FormItem>

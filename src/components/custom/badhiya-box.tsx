@@ -403,6 +403,144 @@ const ListEditingKeys = Extension.create({
   },
 });
 
+// Hoisted to module scope so BadhiyaBox renders never re-create 6 TipTap
+// extension subclasses on every keystroke.
+const ListItemWithBlockquote = ListItem.extend({
+  content: '(paragraph | blockquote) block*',
+});
+
+const BlockquoteWithEmphasis = Blockquote.extend({
+  addAttributes() {
+    return {
+      ...this.parent?.(),
+      emphasis: {
+        default: null,
+        parseHTML: (element: HTMLElement) => element.getAttribute('data-emphasis'),
+        renderHTML: (attributes: Record<string, any>) =>
+          attributes.emphasis ? { 'data-emphasis': attributes.emphasis } : {},
+      },
+    };
+  },
+});
+
+const CustomBulletList = BulletList.extend({
+  addAttributes() {
+    return {
+      ...this.parent?.(),
+      bullet: {
+        default: 'disc',
+        parseHTML: (element: HTMLElement) => element.getAttribute('data-bullet') || 'disc',
+        renderHTML: (attributes: Record<string, any>) =>
+          attributes.bullet && attributes.bullet !== 'disc'
+            ? { 'data-bullet': attributes.bullet }
+            : {},
+      },
+    };
+  },
+  addInputRules() {
+    return [
+      wrappingInputRule({
+        find: /^\s*([*+\-])\s$/,
+        type: this.type,
+        getAttributes: () => ({ bullet: 'disc' }),
+      }),
+      wrappingInputRule({
+        find: /^\s*(?:–|--|—)\s$/,
+        type: this.type,
+        getAttributes: () => ({ bullet: 'dash' }),
+      }),
+      wrappingInputRule({
+        find: /^\s*([▪■])\s$/,
+        type: this.type,
+        getAttributes: () => ({ bullet: 'square' }),
+      }),
+    ];
+  },
+}).configure({ keepMarks: true, keepAttributes: false });
+
+const CustomOrderedList = OrderedList.extend({
+  addAttributes() {
+    return {
+      ...this.parent?.(),
+      regime: {
+        default: null,
+        parseHTML: (element: HTMLElement) => element.getAttribute('data-regime'),
+        renderHTML: (attributes: Record<string, any>) =>
+          attributes.regime ? { 'data-regime': attributes.regime } : {},
+      },
+    };
+  },
+  addInputRules() {
+    const makeRule = (find: RegExp, regime: string | null, getStart?: (m: RegExpMatchArray) => number) => {
+      return wrappingInputRule({
+        find,
+        type: this.type,
+        getAttributes: (match) => ({
+          ...(regime ? { regime } : {}),
+          ...(getStart ? { start: getStart(match) } : {}),
+        }),
+        joinPredicate: (match, node) => {
+          if (getStart) return node.childCount + (node.attrs.start || 1) === getStart(match);
+          return !node.attrs.regime || node.attrs.regime === regime;
+        },
+      });
+    };
+
+    return [
+      makeRule(/^(\d+)\.\s$/, null, (m) => +m[1]),
+      makeRule(/^\((\d+)\)\s$/, 'parens-decimal', (m) => +m[1]),
+      makeRule(/^\(([a-hj-z])\)\s$/, 'parens-lower-alpha'),
+      makeRule(/^\(([ivxlcdm]+)\)\s$/i, 'parens-lower-roman'),
+      makeRule(/^([a-hj-z])\.\s$/, 'lower-alpha'),
+      makeRule(/^([ivxlcdm]+)\.\s$/i, 'lower-roman'),
+      makeRule(/^([A-HJ-Z])\.\s$/, 'upper-alpha'),
+      makeRule(/^([IVXLCDM]+)\.\s$/, 'upper-roman'),
+    ];
+  },
+}).configure({ keepMarks: true, keepAttributes: false });
+
+const CustomParagraph = Paragraph.extend({
+  addOptions() {
+    return {
+      HTMLAttributes: {
+        class: 'mb-2.5',
+      },
+    };
+  },
+});
+
+const BADHIYA_EXTENSIONS = [
+  StarterKit.configure({
+    bulletList: false,
+    orderedList: false,
+    listItem: false,
+    blockquote: false,
+    paragraph: false,
+    bold: false,
+    italic: false,
+  }),
+  BoldStarOnly,
+  ItalicStarOnly,
+  ListItemWithBlockquote,
+  BlockquoteWithEmphasis,
+  CustomBulletList,
+  CustomOrderedList,
+  Underline,
+  Highlight.configure({ multicolor: true }),
+  TextAlign.configure({
+    types: ['heading', 'paragraph'],
+  }),
+  CustomParagraph,
+  Table.configure({ resizable: true, cellMinWidth: 25, lastColumnResizable: false }),
+  TableRow,
+  TableHeader,
+  TableCell,
+  TabHandler,
+  QuoteCue,
+  ListEditingKeys,
+  AnnexureBadge,
+];
+
 const BadhiyaBoxInner = ({ value, onChange, disabled: disabledProp, onTab, onCtrlSpace, onCtrlEnter, onMoveRow, path, autoFocus }: BadhiyaBoxProps) => {
   // Read-only (lapsed subscription) locks the rich-text editor too — fieldset/
   // capture-phase guards can't disable tiptap's contentEditable, so honor it here.
@@ -432,28 +570,15 @@ const BadhiyaBoxInner = ({ value, onChange, disabled: disabledProp, onTab, onCtr
     [path]
   );
 
+  // One-way latch: mount <BubbleMenu> only after this cell has actually been
+  // focused at least once, and NEVER unmount it on blur (tippy.js reparents the
+  // menu DOM node into document.body, so unmounting on blur triggers React
+  // NotFoundError: removeChild). Untouched rows still allocate zero tippy instances.
+  const [hasFocused, setHasFocused] = useState(false);
+
   const editor = useEditor({
     extensions: [
-      StarterKit.configure({
-        // Replaced below with a version that remembers its bullet style (round, dash, square).
-        bulletList: false,
-        // Replaced below with a version that remembers its numbering regime.
-        orderedList: false,
-        // Replaced below with a ListItem that permits a leading blockquote, so the
-        // Quote button works inside lists (default 'paragraph block*' forbids it).
-        listItem: false,
-        // Replaced below with a version that remembers its emphasis label.
-        blockquote: false,
-        paragraph: false, // Disable default paragraph to customize
-        // Replaced with asterisk-only variants (no underscore markdown shortcut).
-        bold: false,
-        italic: false,
-      }),
-      BoldStarOnly,
-      ItalicStarOnly,
-      // Allow a list item to start with a paragraph OR a blockquote (then any
-      // blocks). Keeps normal list behaviour while letting users quote inside lists.
-      ListItem.extend({ content: '(paragraph | blockquote) block*' }),
+      ...BADHIYA_EXTENSIONS,
       // A numbered list remembers which regime it follows (1. → a. → i. by
       // default; see lib/list-regimes.ts). The choice rides on the list itself
       // as data-regime, so it is saved, reloaded and exported with the text
@@ -463,144 +588,30 @@ const BadhiyaBoxInner = ({ value, onChange, disabled: disabledProp, onTab, onCtr
       // supplied" and the like; see lib/quote-emphasis.ts). It rides on the
       // block as data-emphasis so it travels with the quote, and prints on its
       // own line outside the closing quotation mark.
-      Blockquote.extend({
-        addAttributes() {
-          return {
-            ...this.parent?.(),
-            emphasis: {
-              default: null,
-              parseHTML: (element: HTMLElement) => element.getAttribute('data-emphasis'),
-              renderHTML: (attributes: Record<string, any>) =>
-                attributes.emphasis ? { 'data-emphasis': attributes.emphasis } : {},
-            },
-          };
-        },
-      }),
-      BulletList.extend({
-        addAttributes() {
-          return {
-            ...this.parent?.(),
-            bullet: {
-              default: 'disc',
-              parseHTML: (element: HTMLElement) => element.getAttribute('data-bullet') || 'disc',
-              renderHTML: (attributes: Record<string, any>) =>
-                attributes.bullet && attributes.bullet !== 'disc'
-                  ? { 'data-bullet': attributes.bullet }
-                  : {},
-            },
-          };
-        },
-        addInputRules() {
-          return [
-            // Standard round bullet: "* " or "+ " or "- "
-            wrappingInputRule({
-              find: /^\s*([*+\-])\s$/,
-              type: this.type,
-              getAttributes: () => ({ bullet: 'disc' }),
-            }),
-            // En-dash bullet: "– " or "-- " or "— "
-            wrappingInputRule({
-              find: /^\s*(?:–|--|—)\s$/,
-              type: this.type,
-              getAttributes: () => ({ bullet: 'dash' }),
-            }),
-            // Square bullet: "▪ " or "■ "
-            wrappingInputRule({
-              find: /^\s*([▪■])\s$/,
-              type: this.type,
-              getAttributes: () => ({ bullet: 'square' }),
-            }),
-          ];
-        },
-      }).configure({ keepMarks: true, keepAttributes: false }),
-      OrderedList.extend({
-        addAttributes() {
-          return {
-            ...this.parent?.(),
-            regime: {
-              default: null,
-              parseHTML: (element: HTMLElement) => element.getAttribute('data-regime'),
-              renderHTML: (attributes: Record<string, any>) =>
-                attributes.regime ? { 'data-regime': attributes.regime } : {},
-            },
-          };
-        },
-        addInputRules() {
-          const makeRule = (find: RegExp, regime: string | null, getStart?: (m: RegExpMatchArray) => number) => {
-            return wrappingInputRule({
-              find,
-              type: this.type,
-              getAttributes: (match) => ({
-                ...(regime ? { regime } : {}),
-                ...(getStart ? { start: getStart(match) } : {}),
-              }),
-              joinPredicate: (match, node) => {
-                if (getStart) return node.childCount + (node.attrs.start || 1) === getStart(match);
-                return !node.attrs.regime || node.attrs.regime === regime;
-              },
-            });
-          };
 
-          return [
-            // Standard decimal: "1. " or "2. "
-            makeRule(/^(\d+)\.\s$/, null, (m) => +m[1]),
-            // Parenthetical decimal: "(1) " or "(2) "
-            makeRule(/^\((\d+)\)\s$/, 'parens-decimal', (m) => +m[1]),
-            // Parenthetical lowercase alpha: "(a) "
-            makeRule(/^\(([a-hj-z])\)\s$/, 'parens-lower-alpha'),
-            // Parenthetical lowercase roman: "(i) ", "(ii) ", "(iv) ", etc.
-            makeRule(/^\(([ivxlcdm]+)\)\s$/i, 'parens-lower-roman'),
-            // Lowercase alpha: "a. ", "b. ", etc.
-            makeRule(/^([a-hj-z])\.\s$/, 'lower-alpha'),
-            // Lowercase roman: "i. ", "ii. ", "iv. ", etc.
-            makeRule(/^([ivxlcdm]+)\.\s$/i, 'lower-roman'),
-            // Uppercase alpha: "A. ", "B. ", etc.
-            makeRule(/^([A-HJ-Z])\.\s$/, 'upper-alpha'),
-            // Uppercase roman: "I. ", "II. ", etc.
-            makeRule(/^([IVXLCDM]+)\.\s$/, 'upper-roman'),
-          ];
-        },
-      }).configure({ keepMarks: true, keepAttributes: false }),
-      Underline,
-      Highlight.configure({ multicolor: true }),
-      TextAlign.configure({
-        types: ['heading', 'paragraph'],
-      }),
-      Paragraph.extend({
-        addOptions() {
-          return {
-            HTMLAttributes: {
-              class: 'mb-2.5', // Corresponds to 10px
-            },
-          }
-        },
-      }),
-      // Column resizing on. ProseMirror runs the table in fixed-layout mode and the
-      // drag handles are styled in globals.css (.column-resize-handle /
-      // .resize-cursor). Columns without a stored colwidth fall back to equal
-      // distribution via CSS (table-layout:fixed + width:100%); resized widths
-      // serialize into the HTML and the docx exporter honours them.
-      // lastColumnResizable:false freezes the table's right edge (like the left),
-      // so dragging an inner border redistributes width between adjacent columns.
-      Table.configure({ resizable: true, cellMinWidth: 25, lastColumnResizable: false }),
-      TableRow,
-      TableHeader,
-      TableCell,
-      TabHandler,
-      QuoteCue,
-      ListEditingKeys,
-      AnnexureBadge,
+
+
+
     ],
-    content: hydrateTableColWidths(value),
+    content: value && value.includes('data-colratio') ? hydrateTableColWidths(value) : value,
     onUpdate: ({ editor }) => {
-      // Stamp measured column ratios onto any tables before handing the HTML to
-      // the form (see annotateTableColRatios above).
-      const html = annotateTableColRatios(editor.getHTML(), editor.view.dom as HTMLElement)
-      lastEmitted.current = html
-      onChangeRef.current?.(html)
+      const html = editor.getHTML();
+      lastEmitted.current = html;
+      onChangeRef.current?.(html);
     },
     onFocus: ({ editor }) => {
+      setHasFocused(true);
       setActiveEditor(editor);
+    },
+    onBlur: ({ editor }) => {
+      const rawHtml = editor.getHTML();
+      if (rawHtml.includes('<table')) {
+        const annotated = annotateTableColRatios(rawHtml, editor.view.dom as HTMLElement);
+        if (annotated !== rawHtml && annotated !== lastEmitted.current) {
+          lastEmitted.current = annotated;
+          onChangeRef.current?.(annotated);
+        }
+      }
     },
     editable: !disabled,
     editorProps: {
@@ -817,7 +828,7 @@ const BadhiyaBoxInner = ({ value, onChange, disabled: disabledProp, onTab, onCtr
           </button>
         </div>
       )}
-      {editor && !disabled && (
+      {editor && !disabled && hasFocused && (
         <BubbleMenu
           editor={editor}
           pluginKey={bubblePluginKey}

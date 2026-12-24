@@ -3,6 +3,7 @@
 
 import React, { useState, useEffect, useMemo } from "react";
 import { useFormContext, useWatch } from "react-hook-form";
+import { useDerivedFormState } from "@/hooks/use-derived-form-state";
 import { useStickyState } from "@/hooks/useStickyState";
 import type { DraftoProject } from "@/lib/schema";
 import { cn } from "@/lib/utils";
@@ -151,10 +152,10 @@ function PaneHeader({
   const mayurSec = mayurSectionFor(section);
 
   return (
-    <div className="flex items-center justify-between gap-1 mb-1 px-1 py-0.5 border-b pb-1 shrink-0">
+    <div className="flex items-center justify-between gap-1 mb-1 px-1 py-0.5 border-b pb-1 shrink-0 min-w-0 overflow-hidden">
       <Select value={section} onValueChange={(val) => onSelectSection(val as SlpSection)}>
-        <SelectTrigger className="h-7 border-0 bg-transparent px-1.5 py-0 text-xs font-semibold uppercase tracking-wide text-foreground hover:bg-muted/50 rounded focus:ring-0 gap-1.5 w-auto cursor-pointer">
-          <div className="flex items-center gap-1.5">
+        <SelectTrigger className="h-7 border-0 bg-transparent px-1.5 py-0 text-xs font-semibold uppercase tracking-wide text-foreground hover:bg-muted/50 rounded focus:ring-0 gap-1.5 w-auto min-w-0 max-w-full cursor-pointer">
+          <div className="flex items-center gap-1.5 min-w-0 truncate">
             <span
               className={cn(
                 "h-2 w-2 rounded-full shrink-0",
@@ -282,22 +283,46 @@ export function SlpTab() {
     return () => window.removeEventListener(FIND_REVEAL_EVENT, applyPending);
   }, [paneCount, setPaneSlots]);
 
-  // Dot-active watches
-  const synopsis = useWatch({ control: form.control, name: 'synopsis' });
-  const listOfDatesWatch = useWatch({ control: form.control, name: 'listOfDates' });
-  const groundsWatch = useWatch({ control: form.control, name: 'grounds' });
-  const questionsOfLawWatch = useWatch({ control: form.control, name: 'questionsOfLaw' });
-  const wantsInterimRelief = useWatch({ control: form.control, name: 'wantsInterimRelief' });
-  const interimReliefPrayersWatch = useWatch({ control: form.control, name: 'interimReliefPrayers' });
-  const wantsAppendix = useWatch({ control: form.control, name: 'wantsAppendix' });
-  const appendixItems = useWatch({ control: form.control, name: 'appendixItems' });
-  const declarationsWatch = useWatch({ control: form.control, name: 'declarations' });
-  const aorCertWatch = useWatch({ control: form.control, name: 'aorCertificate' });
+  // Dot-active & layout flags via shallow-compared derived form state so prose/LoD
+  // keystrokes never re-render the entire SlpTab tree.
+  const derived = useDerivedFormState(form, (vals) => {
+    const hasAamRow = (rows: any[] | undefined) =>
+      Array.isArray(rows) && rows.some((r: any) => String(r?.particulars ?? "").trim().length > 0);
+    const hasLoDRow = (rows: any[] | undefined) =>
+      Array.isArray(rows) && rows.some((r: any) => String(r?.date ?? "").trim().length > 0 || String(r?.event ?? "").trim().length > 0);
+    const appendixRows = (vals.appendixItems ?? []) as any[];
+    const factsRows = (vals.wp as any)?.factsRows;
 
-  const facts = useWatch({ control: form.control, name: 'wp.facts' });
-  const factsRowsWatch = useWatch({ control: form.control, name: 'wp.factsRows' as any });
-  const annexureMode = useWatch({ control: form.control, name: 'wp.annexureMode' as any }) || 'lod';
-  const factsActive = (factsRowsWatch || []).length > 0 || !!String(facts ?? "").trim();
+    return {
+      annexureMode: ((vals.wp as any)?.annexureMode || 'lod') as string,
+      synopsisActive: !!String(vals.synopsis ?? "").trim(),
+      listOfDatesActive: hasLoDRow(vals.listOfDates),
+      groundsActive: hasAamRow(vals.grounds),
+      questionsOfLawActive: hasAamRow(vals.questionsOfLaw),
+      interimReliefActive: !vals.wantsInterimRelief || hasAamRow(vals.interimReliefPrayers),
+      appendixActive: appendixRows.length === 0 || appendixRows.every(appendixHasContent),
+      factsActive: (Array.isArray(factsRows) && factsRows.length > 0) || !!String(vals.wp?.facts ?? "").trim(),
+      declarationsActive: !!(
+        vals.declarations?.noOtherSLPFiled &&
+        vals.declarations?.annexuresTrueCopies &&
+        vals.aorCertificate?.confinedToPleadings &&
+        vals.aorCertificate?.annexuresNecessary &&
+        vals.aorCertificate?.basedOnInstructions
+      ),
+    };
+  });
+
+  const {
+    annexureMode,
+    synopsisActive,
+    listOfDatesActive,
+    groundsActive,
+    questionsOfLawActive,
+    interimReliefActive,
+    appendixActive,
+    factsActive,
+    declarationsActive,
+  } = derived;
 
   const factsEditor = (
     <FactsSection
@@ -305,26 +330,6 @@ export function SlpTab() {
       annexureModePath="wp.annexureMode"
       storedFactsPath="wp.facts"
     />
-  );
-
-  const hasAamRow = (rows: any[]) => Array.isArray(rows) && rows.some((r: any) => String(r?.particulars ?? "").trim().length > 0);
-  const hasLoDRow = (rows: any[]) => Array.isArray(rows) && rows.some((r: any) => String(r?.date ?? "").trim().length > 0 || String(r?.event ?? "").trim().length > 0);
-
-  const synopsisActive = !!String(synopsis ?? "").trim();
-  const listOfDatesActive = hasLoDRow(listOfDatesWatch);
-  const groundsActive = hasAamRow(groundsWatch);
-  const questionsOfLawActive = hasAamRow(questionsOfLawWatch);
-  const interimReliefActive = !wantsInterimRelief || hasAamRow(interimReliefPrayersWatch);
-  // Green once every Appendix row actually has something attached (and there is
-  // at least one), or when the Appendix is switched off altogether.
-  const appendixRows = (appendixItems ?? []) as any[];
-  const appendixActive = appendixRows.length === 0 || appendixRows.every(appendixHasContent);
-  const declarationsActive = !!(
-    declarationsWatch?.noOtherSLPFiled &&
-    declarationsWatch?.annexuresTrueCopies &&
-    aorCertWatch?.confinedToPleadings &&
-    aorCertWatch?.annexuresNecessary &&
-    aorCertWatch?.basedOnInstructions
   );
 
   const availableSections = useMemo(() => {
@@ -512,56 +517,10 @@ export function SlpTab() {
               />
             </div>
           </div>
-        ) : paneCount === 2 ? (
-          <ResizablePanelGroup direction="horizontal" className="flex-grow rounded-lg border" autoSaveId="slp-tab-panels-2">
-            <ResizablePanel defaultSize={50} minSize={25}>
-              <div className="flex flex-col h-full p-1.5">
-                <PaneHeader
-                  paneIndex={0}
-                  section={paneSlots[0]}
-                  onSelectSection={(s) => handleSelectPane(0, s)}
-                  sections={availableSections}
-                  isMaximized={false}
-                  onToggleMaximize={() => setMaximizedPane(0)}
-                />
-                <div className="flex-grow overflow-auto min-h-0 pt-1">
-                  <SectionContent
-                    section={paneSlots[0]}
-                    isAppealProject={isAppealProject}
-                    annexureMode={annexureMode}
-                    factsEditor={factsEditor}
-                    form={form}
-                  />
-                </div>
-              </div>
-            </ResizablePanel>
-            <ResizableHandle withHandle />
-            <ResizablePanel defaultSize={50} minSize={25}>
-              <div className="flex flex-col h-full p-1.5">
-                <PaneHeader
-                  paneIndex={1}
-                  section={paneSlots[1]}
-                  onSelectSection={(s) => handleSelectPane(1, s)}
-                  sections={availableSections}
-                  isMaximized={false}
-                  onToggleMaximize={() => setMaximizedPane(1)}
-                />
-                <div className="flex-grow overflow-auto min-h-0 pt-1">
-                  <SectionContent
-                    section={paneSlots[1]}
-                    isAppealProject={isAppealProject}
-                    annexureMode={annexureMode}
-                    factsEditor={factsEditor}
-                    form={form}
-                  />
-                </div>
-              </div>
-            </ResizablePanel>
-          </ResizablePanelGroup>
         ) : (
-          <ResizablePanelGroup direction="horizontal" className="flex-grow rounded-lg border" autoSaveId="slp-tab-panels-3">
-            <ResizablePanel defaultSize={48} minSize={20}>
-              <div className="flex flex-col h-full p-1.5">
+          <ResizablePanelGroup direction="horizontal" className="flex-grow rounded-lg border overflow-hidden">
+            <ResizablePanel id="slp-p0" order={1} defaultSize={paneCount === 2 ? 50 : 42} minSize={20} className="min-w-0 overflow-hidden">
+              <div className="flex flex-col h-full p-1.5 min-w-0 overflow-hidden">
                 <PaneHeader
                   paneIndex={0}
                   section={paneSlots[0]}
@@ -582,8 +541,8 @@ export function SlpTab() {
               </div>
             </ResizablePanel>
             <ResizableHandle withHandle />
-            <ResizablePanel defaultSize={32} minSize={20}>
-              <div className="flex flex-col h-full p-1.5">
+            <ResizablePanel id="slp-p1" order={2} defaultSize={paneCount === 2 ? 50 : 33} minSize={20} className="min-w-0 overflow-hidden">
+              <div className="flex flex-col h-full p-1.5 min-w-0 overflow-hidden">
                 <PaneHeader
                   paneIndex={1}
                   section={paneSlots[1]}
@@ -603,28 +562,32 @@ export function SlpTab() {
                 </div>
               </div>
             </ResizablePanel>
-            <ResizableHandle withHandle />
-            <ResizablePanel defaultSize={20} minSize={15}>
-              <div className="flex flex-col h-full p-1.5">
-                <PaneHeader
-                  paneIndex={2}
-                  section={paneSlots[2]}
-                  onSelectSection={(s) => handleSelectPane(2, s)}
-                  sections={availableSections}
-                  isMaximized={false}
-                  onToggleMaximize={() => setMaximizedPane(2)}
-                />
-                <div className="flex-grow overflow-auto min-h-0 pt-1">
-                  <SectionContent
-                    section={paneSlots[2]}
-                    isAppealProject={isAppealProject}
-                    annexureMode={annexureMode}
-                    factsEditor={factsEditor}
-                    form={form}
-                  />
-                </div>
-              </div>
-            </ResizablePanel>
+            {paneCount === 3 && (
+              <>
+                <ResizableHandle withHandle />
+                <ResizablePanel id="slp-p2" order={3} defaultSize={25} minSize={18} className="min-w-0 overflow-hidden">
+                  <div className="flex flex-col h-full p-1.5 min-w-0 overflow-hidden">
+                    <PaneHeader
+                      paneIndex={2}
+                      section={paneSlots[2]}
+                      onSelectSection={(s) => handleSelectPane(2, s)}
+                      sections={availableSections}
+                      isMaximized={false}
+                      onToggleMaximize={() => setMaximizedPane(2)}
+                    />
+                    <div className="flex-grow overflow-auto min-h-0 pt-1">
+                      <SectionContent
+                        section={paneSlots[2]}
+                        isAppealProject={isAppealProject}
+                        annexureMode={annexureMode}
+                        factsEditor={factsEditor}
+                        form={form}
+                      />
+                    </div>
+                  </div>
+                </ResizablePanel>
+              </>
+            )}
           </ResizablePanelGroup>
         )}
       </div>

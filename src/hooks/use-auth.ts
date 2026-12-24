@@ -31,9 +31,10 @@ export function useAuth() {
 
   const navigate = useNavigate();
 
-  // Refs so the real-time device listener always sees the latest values.
+  // Refs so the real-time device listener & actions always see the latest values.
   const statusRef = useRef<DeviceStatus>('checking');
   const limitRef = useRef<number>(1);
+  const retryRegisterRef = useRef<(() => Promise<void>) | null>(null);
   statusRef.current = deviceStatus;
   limitRef.current = deviceLimit;
 
@@ -73,6 +74,7 @@ export function useAuth() {
     }
 
     let cancelled = false;
+    let attemptInFlight = false;
     let heartbeat: ReturnType<typeof setInterval> | null = null;
     const uid = user.uid;
 
@@ -111,6 +113,8 @@ export function useAuth() {
 
     const attempt = async () => {
       if (applyDeviceSim()) return;
+      if (attemptInFlight) return;
+      attemptInFlight = true;
       setDeviceStatus('checking');
       try {
         const res = await registerDevice(uid);
@@ -127,9 +131,12 @@ export function useAuth() {
         if (cancelled) return;
         setDeviceStatus('offline-grace');
         startRegisteredLifecycle();
+      } finally {
+        attemptInFlight = false;
       }
     };
 
+    retryRegisterRef.current = attempt;
     attempt();
 
     // Best-effort silent save before signing out on remote seat revocation.
@@ -159,8 +166,10 @@ export function useAuth() {
       if (SIM_ENABLED && getSim().device) return;
       setDevices(list);
 
-      // Never trigger remote revocation on stale local cache snapshots.
-      if (meta.fromCache) return;
+      // Never act on stale offline cache OR local optimistic writes that haven't
+      // committed on the server yet — otherwise registerDevice's server transaction
+      // can race ahead of a local deleteField() and still see the full seat list.
+      if (meta.fromCache || meta.hasPendingWrites) return;
 
       const mePresent = list.some((d) => d.deviceId === currentDeviceId());
 
@@ -198,6 +207,7 @@ export function useAuth() {
 
     return () => {
       cancelled = true;
+      retryRegisterRef.current = null;
       unsub();
       simUnsub();
       if (heartbeat) clearInterval(heartbeat);
@@ -272,7 +282,8 @@ export function useAuth() {
   }, []);
 
   // Sign a device out of its seat (this device or a remote one). The real-time
-  // listener handles the consequences (force-logout here, or auto-retry).
+  // listener handles remote revocations; if this device was blocked at the limit,
+  // explicitly retry registration once the server confirms the seat removal.
   const signOutDevice = useCallback(
     async (deviceId: string) => {
       // In a device simulation, "sign out" a fabricated seat locally.
@@ -282,6 +293,9 @@ export function useAuth() {
       }
       if (!user) return;
       await signOutDeviceSvc(user.uid, deviceId);
+      if (statusRef.current === 'limit-reached' && deviceId !== currentDeviceId()) {
+        await retryRegisterRef.current?.();
+      }
     },
     [user],
   );

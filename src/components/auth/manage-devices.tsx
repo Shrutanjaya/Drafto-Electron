@@ -49,6 +49,15 @@ export function ManageDevices({ compact = false }: { compact?: boolean }) {
       <ul className={compact ? "space-y-1" : "space-y-2"}>
         {sorted.map((d) => {
           const isCurrent = d.deviceId === currentDeviceId;
+          const rawOs = d.deviceInfo?.os || '';
+          const friendlyOs =
+            /^win32$/i.test(rawOs) ? 'Windows'
+            : /^macintel$/i.test(rawOs) ? 'macOS'
+            : rawOs;
+          const rawHost = (d.deviceInfo?.hostname || '').trim();
+          const cleanHost = rawHost && rawHost !== 'localhost' && rawHost !== '127.0.0.1' ? rawHost : '';
+          const primaryLabel = cleanHost || friendlyOs || 'Unknown device';
+          const secondaryOs = cleanHost && friendlyOs ? friendlyOs : (!cleanHost ? '' : friendlyOs);
           return (
             <li
               key={d.deviceId}
@@ -57,24 +66,36 @@ export function ManageDevices({ compact = false }: { compact?: boolean }) {
                 : "flex items-center justify-between gap-3 rounded-md border p-2.5"
               }
             >
-              <div className="flex min-w-0 items-center gap-2">
+              <div className="flex min-w-0 flex-1 items-center gap-2.5">
                 <Laptop className={compact ? "h-3.5 w-3.5 shrink-0 text-muted-foreground" : "h-4 w-4 shrink-0 text-muted-foreground"} />
-                <div className="min-w-0 flex items-center gap-1.5">
-                  <p className={compact ? "truncate text-[12px] font-medium" : "truncate text-sm font-medium"}>
-                    {d.deviceInfo?.hostname || d.deviceInfo?.os || 'Unknown device'}
-                  </p>
-                  {isCurrent && (
-                    <span className="rounded bg-primary/10 px-1.5 py-0.2 text-[10px] font-semibold text-primary shrink-0">
-                      This device
-                    </span>
-                  )}
-                  {!compact && (
-                    <p className="truncate text-[11px] text-muted-foreground">
-                      {d.deviceInfo?.os}
-                      {when(d.lastHeartbeat) ? ` · last active ${when(d.lastHeartbeat)}` : ''}
+                {compact ? (
+                  <div className="min-w-0 flex items-center gap-1.5">
+                    <p className="truncate text-[12px] font-medium">
+                      {primaryLabel}
                     </p>
-                  )}
-                </div>
+                    {isCurrent && (
+                      <span className="rounded bg-primary/10 px-1.5 py-0.2 text-[10px] font-semibold text-primary shrink-0">
+                        This device
+                      </span>
+                    )}
+                  </div>
+                ) : (
+                  <div className="min-w-0 flex flex-col">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <p className="truncate text-sm font-medium leading-tight">
+                        {primaryLabel}
+                      </p>
+                      {isCurrent && (
+                        <span className="rounded bg-primary/10 px-1.5 py-0.2 text-[10px] font-semibold text-primary shrink-0">
+                          This device
+                        </span>
+                      )}
+                    </div>
+                    <p className="truncate text-[11px] text-muted-foreground leading-tight mt-0.5">
+                      {[secondaryOs, when(d.lastHeartbeat) ? `last active ${when(d.lastHeartbeat)}` : ''].filter(Boolean).join(' · ')}
+                    </p>
+                  </div>
+                )}
               </div>
               <Button
                 type="button"

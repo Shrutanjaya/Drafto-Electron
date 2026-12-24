@@ -12,8 +12,8 @@ export function DeviceLimitScreen() {
   const { deviceLimit, signOut } = useAuthContext();
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-gray-50 p-4">
-      <div className="w-full max-w-md space-y-5 rounded-xl border bg-white p-6 shadow-lg">
+    <div className="min-h-screen flex items-center justify-center bg-background p-4">
+      <div className="w-full max-w-md space-y-5 rounded-xl border bg-card text-card-foreground p-6 shadow-lg">
         <div className="flex items-center gap-3">
           <div className="rounded-full bg-amber-500/10 p-2">
             <ShieldAlert className="h-6 w-6 text-amber-600" />

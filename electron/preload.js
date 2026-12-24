@@ -1,9 +1,17 @@
 const { contextBridge, ipcRenderer } = require("electron");
 
+const friendlyOs =
+  process.platform === "win32" ? "Windows"
+  : process.platform === "darwin" ? "macOS"
+  : process.platform === "linux" ? "Linux"
+  : process.platform;
+
 contextBridge.exposeInMainWorld("electron", {
   // Generic IPC invoke (used by lib/ipc/*)
   invoke:   (channel, ...args) => ipcRenderer.invoke(channel, ...args),
   platform: process.platform,
+  osName:   friendlyOs,
+  hostname: (() => { try { return ipcRenderer.sendSync("get-device-hostname") || ""; } catch { return ""; } })(),
 
   // File system operations
   listDraftoFiles:  ()           => ipcRenderer.invoke("list-drafto-files"),

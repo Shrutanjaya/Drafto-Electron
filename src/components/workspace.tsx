@@ -1,8 +1,8 @@
 
 "use client";
 
-import { useState, useEffect } from "react";
-import { useWatch } from "react-hook-form";
+import { useState, useEffect, useCallback } from "react";
+import { useFormContext, useWatch } from "react-hook-form";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { BasicTab } from "./tabs/basic-tab";
 import { SlpTab } from "./tabs/slp-tab";
@@ -18,18 +18,35 @@ import type { DraftoProject } from "@/lib/schema";
 import { isScWpFamily, isAppeal } from "@/lib/court-family";
 
 export function Workspace() {
-  const [tab, setTab] = useState("slp");
+  const form = useFormContext<DraftoProject>();
+  // Smart landing tab: brand-new blank drafts start on Preliminary; existing
+  // drafts with parties/content open directly into the Petition workspace.
+  const [tab, setTab] = useState<string>(() => {
+    const vals = form?.getValues();
+    const hasParties = Boolean(
+      vals?.petitioners?.some((p) => p?.name?.trim()) ||
+      vals?.respondents?.some((r) => r?.name?.trim()) ||
+      vals?.synopsis?.trim()
+    );
+    return hasParties ? "slp" : "basic";
+  });
+  const [visited, setVisited] = useState<Set<string>>(() => new Set([tab]));
   const courtType = useWatch({ name: "courtType" }) as DraftoProject["courtType"] | undefined;
+
+  const handleTabChange = useCallback((next: string) => {
+    setTab(next);
+    setVisited((prev) => (prev.has(next) ? prev : new Set(prev).add(next)));
+  }, []);
 
   // Find & Replace navigation can target any tab — switch to the match's tab.
   useEffect(() => {
     const onReveal = () => {
       const p = getPendingReveal();
-      if (p?.tab) setTab(p.tab);
+      if (p?.tab) handleTabChange(p.tab);
     };
     window.addEventListener(FIND_REVEAL_EVENT, onReveal);
     return () => window.removeEventListener(FIND_REVEAL_EVENT, onReveal);
-  }, []);
+  }, [handleTabChange]);
 
   // Supreme Court writ-petition mode
   if (isScWpFamily(courtType)) {
@@ -59,7 +76,7 @@ export function Workspace() {
   }
 
   return (
-    <Tabs value={tab} onValueChange={setTab} className="p-1">
+    <Tabs value={tab} onValueChange={handleTabChange} className="p-1">
       <TabsList className="grid w-full grid-cols-5">
         <TabsTrigger value="basic">Preliminary</TabsTrigger>
         <TabsTrigger value="slp">{isAppeal(courtType) ? "Appeal" : "Petition"}</TabsTrigger>
@@ -67,21 +84,23 @@ export function Workspace() {
         <TabsTrigger value="proforma">Listing Proforma</TabsTrigger>
         <TabsTrigger value="checklist">Checklist</TabsTrigger>
       </TabsList>
-      
-      <TabsContent value="basic" className="mt-1">
-        <BasicTab />
+
+      {/* Lazy-mount tabs on first visit, then keep them mounted via forceMount
+          so switching tabs never destroys/recreates 40+ TipTap editors. */}
+      <TabsContent value="basic" forceMount className="mt-1 data-[state=inactive]:hidden">
+        {visited.has("basic") && <BasicTab />}
       </TabsContent>
-      <TabsContent value="slp" className="mt-1">
-        <SlpTab />
+      <TabsContent value="slp" forceMount className="mt-1 data-[state=inactive]:hidden">
+        {visited.has("slp") && <SlpTab />}
       </TabsContent>
-      <TabsContent value="ias" className="mt-1">
-        <IasTab />
+      <TabsContent value="ias" forceMount className="mt-1 data-[state=inactive]:hidden">
+        {visited.has("ias") && <IasTab />}
       </TabsContent>
-      <TabsContent value="proforma" className="mt-1">
-        <ListingProformaTab />
+      <TabsContent value="proforma" forceMount className="mt-1 data-[state=inactive]:hidden">
+        {visited.has("proforma") && <ListingProformaTab />}
       </TabsContent>
-      <TabsContent value="checklist" className="mt-1">
-        <AdvocateChecklistTab />
+      <TabsContent value="checklist" forceMount className="mt-1 data-[state=inactive]:hidden">
+        {visited.has("checklist") && <AdvocateChecklistTab />}
       </TabsContent>
     </Tabs>
   );

@@ -151,16 +151,21 @@ export async function heartbeatDevice(uid: string): Promise<void> {
  * Real-time subscription to the user's device list. Enables instant
  * enforcement: when this device's seat is removed remotely, `cb` fires with a
  * list that no longer contains it, and the caller force-logs-out.
- * Passes `{ fromCache }` so callers never revoke a seat on stale offline cache.
+ * Passes `{ fromCache, hasPendingWrites }` with `includeMetadataChanges: true`
+ * so callers wait for server confirmation before running transactions or
+ * revoking seats — and still get notified once pending writes commit.
  */
 export function subscribeDevices(
   uid: string,
-  cb: (devices: DeviceRecord[], meta: { fromCache: boolean }) => void,
+  cb: (devices: DeviceRecord[], meta: { fromCache: boolean; hasPendingWrites: boolean }) => void,
 ): Unsubscribe {
-  return onSnapshot(sessionRef(uid), (snap) => {
+  return onSnapshot(sessionRef(uid), { includeMetadataChanges: true }, (snap) => {
     cb(
       mapToList(snap.exists() ? (snap.data().devices as Record<string, any>) : undefined),
-      { fromCache: snap.metadata.fromCache },
+      {
+        fromCache: snap.metadata.fromCache,
+        hasPendingWrites: snap.metadata.hasPendingWrites,
+      },
     );
   });
 }

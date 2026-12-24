@@ -36,15 +36,34 @@ export function deponentFromParty(project: Partial<DraftoProject> | undefined): 
   };
 
   fill.name = take(party.name);
-  fill.address = take(party.address);
-  // The CAT applicant record carries these; SLP and writ parties do not, and
-  // then they are simply left as the user has them.
+  let rawAddr = take(party.address);
+  // The CAT applicant record carries these; SLP and writ parties often encode
+  // "S/o Sh. X, R/o ..." inside the address field — parse cleanly when present.
   fill.fatherName = take((party as any).fatherName);
   fill.age = take((party as any).age);
   const rel = take((party as any).relationship);
   if (rel && (RELATIONSHIPS as readonly string[]).includes(rel)) {
     fill.relationship = rel as DeponentFill["relationship"];
   }
+
+  if (rawAddr && !fill.fatherName) {
+    const relMatch = rawAddr.match(
+      /^\s*(s\/o|son\s+of|d\/o|daughter\s+of|w\/o|wife\s+of|h\/o|husband\s+of)\s+([^,\n]+?)(?:,|\n|$)\s*([\s\S]*)$/i
+    );
+    if (relMatch) {
+      const token = relMatch[1].toLowerCase().replace(/\s+/g, " ");
+      if (token === "s/o" || token === "son of") fill.relationship = "son of";
+      else if (token === "d/o" || token === "daughter of") fill.relationship = "daughter of";
+      else if (token === "w/o" || token === "wife of") fill.relationship = "wife of";
+      else if (token === "h/o" || token === "husband of") fill.relationship = "husband of";
+      fill.fatherName = relMatch[2].trim();
+      const rest = (relMatch[3] || "").replace(/^\s*(?:r\/o|resident\s+of)\s+/i, "").trim();
+      rawAddr = rest || undefined;
+    } else if (/^\s*(?:r\/o|resident\s+of)\s+/i.test(rawAddr)) {
+      rawAddr = rawAddr.replace(/^\s*(?:r\/o|resident\s+of)\s+/i, "").trim() || undefined;
+    }
+  }
+  fill.address = rawAddr;
   // Where there are several petitioners the deponent swears for himself and the
   // others, so the role has to say which one he is.
   fill.role = named > 1 ? "Petitioner No. 1" : "Petitioner";

@@ -112,7 +112,7 @@ export default function LoginPage() {
 
   if (showResetPassword) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-gray-50 px-4">
+      <div className="min-h-screen flex items-center justify-center bg-background px-4">
         <Card className="w-full max-w-md">
           <CardHeader>
             <CardTitle>Reset Password</CardTitle>
@@ -178,7 +178,7 @@ export default function LoginPage() {
   }
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-gray-50 px-4">
+    <div className="min-h-screen flex items-center justify-center bg-background px-4">
       <Card className="w-full max-w-md">
         <CardHeader>
           <CardTitle>{isSignUp ? 'Create Account' : 'Welcome to Drafto'}</CardTitle>
@@ -271,7 +271,7 @@ export default function LoginPage() {
                     <span className="w-full border-t" />
                   </div>
                   <div className="relative flex justify-center text-xs uppercase">
-                    <span className="bg-white px-2 text-muted-foreground">or</span>
+                    <span className="bg-card px-2 text-muted-foreground">or</span>
                   </div>
                 </div>
                 <Button
@@ -295,21 +295,9 @@ export default function LoginPage() {
                 </Button>
               </>
             )}
-            <Button
-              type="button"
-              variant="ghost"
-              className="w-full"
-              onClick={() => {
-                setIsSignUp(!isSignUp);
-                setError(null);
-              }}
-              disabled={true}
-              title="Sign up is currently disabled. Please contact support for access."
-            >
-              {isSignUp 
-                ? 'Already have an account? Sign in' 
-                : "Don't have an account? Sign up"}
-            </Button>
+            <p className="pt-1 text-center text-xs text-muted-foreground">
+              Need an account? Contact your chamber administrator or Drafto support.
+            </p>
           </CardFooter>
         </form>
       </Card>

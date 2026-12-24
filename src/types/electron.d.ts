@@ -16,6 +16,8 @@ interface ElectronAPI {
   // Generic IPC invoke (used by lib/ipc/*)
   invoke: (channel: string, ...args: unknown[]) => Promise<unknown>;
   platform: string;
+  osName?: string;
+  hostname?: string;
 
   // File system operations
   listDraftoFiles: () => Promise<DraftoFileInfo[]>;

@@ -2262,8 +2262,8 @@ export function PdfGenerationDialog({ children }: { children: React.ReactNode })
                     <ScrollArea className="max-h-[55vh] pr-2">
                         <div className="space-y-4">
                             {validation.warnings.map((w, i) => (
-                                <div key={i} className="rounded-md border border-amber-200 bg-amber-50 p-3">
-                                    <p className="text-xs text-amber-800">{w}</p>
+                                <div key={i} className="rounded-md border border-amber-200 bg-amber-50 p-3 dark:border-amber-800/50 dark:bg-amber-950/30">
+                                    <p className="text-xs text-amber-800 dark:text-amber-200">{w}</p>
                                 </div>
                             ))}
                             {validation.issues.map(({ tab, items }) => (

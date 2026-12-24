@@ -663,7 +663,7 @@ export function AddAnnexureButton({
           title="Add Annexure"
         >
           <Plus className="h-2.5 w-2.5" />
-          <span>+ Annex</span>
+          <span>Annex</span>
         </button>
       ) : (
         <div className="inline-flex items-center rounded border border-border/40 bg-background/60 hover:bg-background text-[9px] text-muted-foreground transition-colors overflow-hidden h-4.5">
@@ -674,7 +674,7 @@ export function AddAnnexureButton({
             title="Add a new blank annexure"
           >
             <Plus className="h-2 w-2" />
-            <span>+ Annex</span>
+            <span>Annex</span>
           </button>
 
           <span className="w-px h-2.5 bg-border/50" />

@@ -26,6 +26,14 @@ import { saveAs } from "file-saver";
 import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
 import { Input } from "@/components/ui/input";
+import {
+  AlertDialog,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import type { DraftoProject } from "@/lib/schema";
 import {
   DropdownMenu,
@@ -230,7 +238,7 @@ function ProjectNameField({
 
   if (editing) {
     return (
-      <div className="flex min-w-0 flex-1 justify-center px-3">
+      <div className="flex min-w-0 flex-1 justify-center px-2 overflow-hidden">
         <Input
           ref={inputRef}
           autoFocus
@@ -241,7 +249,7 @@ function ProjectNameField({
             if (e.key === "Enter") { e.preventDefault(); commit(true); }
             if (e.key === "Escape") { e.preventDefault(); setDraft(name); setEditing(false); }
           }}
-          className="project-name-field h-7 w-full max-w-[420px] rounded-full border-primary/40 bg-background px-3.5 text-center text-xs font-medium tracking-tight shadow-xs focus-visible:ring-1"
+          className="project-name-field h-7 w-full max-w-[360px] rounded-full border-primary/40 bg-background px-3.5 text-center text-xs font-medium tracking-tight shadow-xs focus-visible:ring-1"
           aria-label="Project name"
         />
       </div>
@@ -249,13 +257,13 @@ function ProjectNameField({
   }
 
   return (
-    <div className="flex min-w-0 flex-1 items-center justify-center gap-2 px-3">
+    <div className="flex min-w-0 flex-1 items-center justify-center gap-2 px-2 overflow-hidden">
       <button
         type="button"
         onClick={() => { busyRef.current = false; setEditing(true); }}
         title={filePath || "Not saved yet — click to name this project"}
         className={cn(
-          "project-name-field group inline-flex max-w-[420px] items-center gap-1.5 rounded-full border border-border/60 bg-muted/40 px-3 py-1 text-xs tracking-tight transition-all hover:border-primary/30 hover:bg-muted/75 hover:shadow-xs cursor-pointer",
+          "project-name-field group inline-flex min-w-0 max-w-full sm:max-w-[360px] items-center gap-1.5 overflow-hidden rounded-full border border-border/60 bg-muted/40 px-3 py-1 text-xs tracking-tight transition-all hover:border-primary/30 hover:bg-muted/75 hover:shadow-xs cursor-pointer",
           chosen ? "font-semibold text-foreground" : "italic text-muted-foreground font-normal"
         )}
       >
@@ -481,12 +489,19 @@ export function Header({
   const savedRevRef = useRef(0);
   const dirtySinceRef = useRef<number | null>(null);
   const suppressDirtyRef = useRef(false);
+  const suppressDirtyUntilRef = useRef<number>(Date.now() + 450);
   const saveInFlightRef = useRef(false);
-  const [saveStatusText, setSaveStatusText] = useState<string>("");
+  const saveStatusTextRef = useRef<string>("");
+  const [saveStatusText, setSaveStatusTextState] = useState<string>("");
+  const setSaveStatusText = (next: string) => {
+    if (saveStatusTextRef.current === next) return;
+    saveStatusTextRef.current = next;
+    setSaveStatusTextState(next);
+  };
 
   useEffect(() => {
     const sub = form.watch(() => {
-      if (suppressDirtyRef.current) return;
+      if (suppressDirtyRef.current || Date.now() < suppressDirtyUntilRef.current) return;
       if (dirtyRevRef.current <= savedRevRef.current || dirtySinceRef.current === null) {
         dirtySinceRef.current = Date.now();
       }
@@ -499,12 +514,43 @@ export function Header({
   const markClean = (label = "") => {
     savedRevRef.current = dirtyRevRef.current;
     dirtySinceRef.current = null;
+    suppressDirtyUntilRef.current = Date.now() + 450;
     setSaveStatusText(label);
   };
 
-  const confirmDiscardUnsaved = (): boolean => {
-    if (dirtyRevRef.current <= savedRevRef.current) return true;
-    return window.confirm("You have unsaved changes in the current project. Discard them and continue?");
+  const [unsavedDialogOpen, setUnsavedDialogOpen] = useState(false);
+  const [savingBeforeContinue, setSavingBeforeContinue] = useState(false);
+  const pendingUnsavedActionRef = useRef<(() => void | Promise<void>) | null>(null);
+
+  const guardUnsaved = (action: () => void | Promise<void>) => {
+    if (dirtyRevRef.current <= savedRevRef.current) {
+      void action();
+      return;
+    }
+    pendingUnsavedActionRef.current = action;
+    setUnsavedDialogOpen(true);
+  };
+
+  const handleUnsavedDiscard = () => {
+    const fn = pendingUnsavedActionRef.current;
+    pendingUnsavedActionRef.current = null;
+    setUnsavedDialogOpen(false);
+    if (fn) void fn();
+  };
+
+  const handleUnsavedSaveAndContinue = async () => {
+    const fn = pendingUnsavedActionRef.current;
+    setSavingBeforeContinue(true);
+    try {
+      const ok = await handleSave({ silent: false });
+      if (ok) {
+        pendingUnsavedActionRef.current = null;
+        setUnsavedDialogOpen(false);
+        if (fn) void fn();
+      }
+    } finally {
+      setSavingBeforeContinue(false);
+    }
   };
 
   // Warn before closing tab/window with unsaved edits
@@ -836,36 +882,39 @@ export function Header({
   }, []);
 
   const loadBrowserFile = (file: File, opts?: { skipConfirm?: boolean }) => {
-    if (!opts?.skipConfirm && !confirmDiscardUnsaved()) return;
-    const reader = new FileReader();
-    reader.onload = async (e) => {
-      try {
-        const content = e.target?.result as string;
-        const data = JSON.parse(content);
-        
-        // If running in Electron, restore File objects from saved paths
-        if (window.electron?.readFileByPath) {
-          await restoreFilesFromPaths(data);
+    const run = () => {
+      const reader = new FileReader();
+      reader.onload = async (e) => {
+        try {
+          const content = e.target?.result as string;
+          const data = JSON.parse(content);
+          
+          // If running in Electron, restore File objects from saved paths
+          if (window.electron?.readFileByPath) {
+            await restoreFilesFromPaths(data);
+          }
+          
+          sanitizeLoadedProjectEnums(data);
+          const validatedData = draftoProjectSchema.parse(data);
+          bumpStaleAdvocateDates(validatedData);
+          suppressDirtyRef.current = true;
+          form.reset(validatedData);
+          suppressDirtyRef.current = false;
+          markClean();
+          window.dispatchEvent(new CustomEvent('drafto-reset-history'));
+          setCurrentFilePath(null);
+          setNameOverride(stemOf(file.name) || null);
+          noticeIfUncovered(validatedData);
+          toast({ title: "Project Loaded", description: "Your project has been loaded successfully." });
+        } catch (error) {
+          console.error("Load error:", error);
+          toast({ variant: "destructive", title: "Load Failed", description: "The selected file is not a valid .drafto project." });
         }
-        
-        sanitizeLoadedProjectEnums(data);
-        const validatedData = draftoProjectSchema.parse(data);
-        bumpStaleAdvocateDates(validatedData);
-        suppressDirtyRef.current = true;
-        form.reset(validatedData);
-        suppressDirtyRef.current = false;
-        markClean();
-        window.dispatchEvent(new CustomEvent('drafto-reset-history'));
-        setCurrentFilePath(null);
-        setNameOverride(stemOf(file.name) || null);
-        noticeIfUncovered(validatedData);
-        toast({ title: "Project Loaded", description: "Your project has been loaded successfully." });
-      } catch (error) {
-        console.error("Load error:", error);
-        toast({ variant: "destructive", title: "Load Failed", description: "The selected file is not a valid .drafto project." });
-      }
+      };
+      reader.readAsText(file);
     };
-    reader.readAsText(file);
+    if (opts?.skipConfirm) run();
+    else guardUnsaved(run);
   };
 
   const handleLoad = async (event: React.ChangeEvent<HTMLInputElement>) => {
@@ -878,7 +927,7 @@ export function Header({
   };
 
   const handleLoadFromDialog = async (content: string) => {
-    if (!confirmDiscardUnsaved()) return;
+    guardUnsaved(async () => {
     try {
       const data = JSON.parse(content);
       
@@ -906,6 +955,7 @@ export function Header({
       console.error("Load error:", error);
       toast({ variant: "destructive", title: "Load Failed", description: "The selected file is not a valid .drafto project." });
     }
+    });
   };
 
   /**
@@ -915,7 +965,7 @@ export function Header({
    */
   const handleLoadFromPath = async (filePath: string, opts?: { skipConfirm?: boolean }) => {
     if (!window.electron) return;
-    if (!opts?.skipConfirm && !confirmDiscardUnsaved()) return;
+    const run = async () => {
     try {
       // Release lock on the previously open file before switching
       if (currentFilePath && currentFilePath !== filePath && window.electron.deleteLockFile) {
@@ -954,6 +1004,9 @@ export function Header({
       toast({ variant: "destructive", title: "Load Failed", description: String(err) });
       throw err; // let Quick Load prune a path that no longer opens
     }
+    };
+    if (opts?.skipConfirm) await run();
+    else guardUnsaved(run);
   };
 
   // Quick Load: reopen a recent project; drop it from the list if it's gone.
@@ -1071,7 +1124,7 @@ export function Header({
 
   // New Project now asks the user which document type to start.
   const handleNew = () => {
-    if (!confirmDiscardUnsaved()) return;
+    guardUnsaved(() => {
     if (WP_ENABLED || OA_ENABLED) { setModeDialog("new"); return; }
     // Production (WP hidden): New Project creates a blank SLP directly.
     suppressDirtyRef.current = true;
@@ -1083,6 +1136,7 @@ export function Header({
     const defaultView = getSettings().slpTabView ?? 'splitter';
     window.dispatchEvent(new CustomEvent('drafto-new-project', { detail: { mode: defaultView } }));
     toast({ title: "New Project", description: "A new blank project has been created." });
+    });
   };
 
   // Apply the chosen draft type. On startup, if the user keeps SLP the launch
@@ -1601,21 +1655,22 @@ export function Header({
     });
   };
 
-  const handleGoHome = async () => {
+  const handleGoHome = () => {
     if (!onGoHome) return;
-    if (!confirmDiscardUnsaved()) return;
-    if (currentFilePath && window.electron?.deleteLockFile) {
-      await window.electron.deleteLockFile(currentFilePath).catch(() => {});
-    }
-    markClean();
-    setCurrentFilePath(null);
-    setNameOverride(null);
-    onGoHome();
+    guardUnsaved(async () => {
+      if (currentFilePath && window.electron?.deleteLockFile) {
+        await window.electron.deleteLockFile(currentFilePath).catch(() => {});
+      }
+      markClean();
+      setCurrentFilePath(null);
+      setNameOverride(null);
+      onGoHome();
+    });
   };
 
   return (
-    <header className="flex h-12 items-center justify-between border-b bg-card px-2">
-      <div className="flex items-center gap-1">
+    <header className="flex h-12 items-center justify-between gap-2 border-b bg-card px-2 overflow-hidden">
+      <div className="flex shrink-0 items-center gap-1">
         <img src="./drafto-logo.png" alt="Drafto Logo" className="h-7 w-auto translate-x-0.5" />
         <h1 className="text-base font-bold" style={{ fontFamily: "Arial, Helvetica, sans-serif" }}>Drafto</h1>
         {onGoHome && (
@@ -1638,7 +1693,7 @@ export function Header({
         saveStatus={saveStatusText}
         onCommit={commitProjectName}
       />
-      <div className="flex items-center gap-1">
+      <div className="flex shrink-0 items-center gap-1">
         <MayurButton section="master" variant="master" />
         <Separator orientation="vertical" className="h-6" />
         <Button variant="ghost" size="icon" title="Undo" onClick={undo} disabled={!canUndo}><Undo /></Button>
@@ -1818,7 +1873,7 @@ export function Header({
         <NotificationsPopover />
 
         <SettingsDialog>
-          <Button variant="ghost" size="sm" className="relative">
+          <Button variant="ghost" size="sm" className="relative" title="Settings" aria-label="Settings">
             <Settings className="h-4 w-4" />
             {updateAvailable && (
               <span className="absolute top-1 right-1 h-2 w-2 rounded-full bg-orange-500" />
@@ -1861,7 +1916,7 @@ export function Header({
 
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button variant="ghost" size="icon">
+            <Button variant="ghost" size="icon" title="Account" aria-label="Account">
               <User className="h-4 w-4" />
             </Button>
           </DropdownMenuTrigger>
@@ -1913,6 +1968,56 @@ export function Header({
         dismissible={modeDialog === "new"}
         onClose={() => setModeDialog(null)}
       />
+      <AlertDialog
+        open={unsavedDialogOpen}
+        onOpenChange={(open) => {
+          if (!open && !savingBeforeContinue) {
+            pendingUnsavedActionRef.current = null;
+            setUnsavedDialogOpen(false);
+          }
+        }}
+      >
+        <AlertDialogContent className="sm:max-w-[420px]">
+          <AlertDialogHeader>
+            <AlertDialogTitle>Save changes before continuing?</AlertDialogTitle>
+            <AlertDialogDescription className="text-xs">
+              You have unsaved edits in <span className="font-medium text-foreground">{projectName}</span>.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter className="gap-2 sm:gap-2">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={savingBeforeContinue}
+              onClick={() => {
+                pendingUnsavedActionRef.current = null;
+                setUnsavedDialogOpen(false);
+              }}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              size="sm"
+              disabled={savingBeforeContinue}
+              onClick={handleUnsavedDiscard}
+            >
+              Discard Changes
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              disabled={savingBeforeContinue}
+              onClick={handleUnsavedSaveAndContinue}
+            >
+              {savingBeforeContinue && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />}
+              Save &amp; Continue
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </header>
   );
 }

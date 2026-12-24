@@ -14,6 +14,7 @@ import { FindReplaceBar } from "@/components/custom/find-replace-bar";
 import { MayurProvider } from "@/components/custom/mayur-button";
 import { BriefingNotePrompt } from "@/components/dialogs/briefing-note-prompt";
 import { FieldRevealProvider } from "@/components/custom/field-reveal-provider";
+import { AnnexureNumberingProvider } from "@/lib/annexure-numbering-context";
 import { EntitlementProvider, useEntitlement, useCanDraft } from "@/providers/entitlement-provider";
 import type { CourtType } from "@/lib/entitlement/entitlement";
 import { EarlyBirdOfferDialog } from "@/components/dialogs/early-bird-offer-dialog";
@@ -182,6 +183,7 @@ function DraftoClientInner() {
 
   return (
     <FormProvider {...form}>
+      <AnnexureNumberingProvider>
       <FieldRevealProvider>
         <MayurProvider>
           <Card className="border-2 shadow-xl">
@@ -197,7 +199,7 @@ function DraftoClientInner() {
               onPendingOpenConsumed={handlePendingOpenConsumed}
               onGoHome={handleReturnHome}
             />
-            <main>
+            <div role="region" aria-label="Workspace">
               {/* Read-only lapse enforcement: lock editing across both the SC and
                   HC interfaces while still allowing reading, selecting, scrolling,
                   and tab/section navigation. Nothing is disabled or blurred. */}
@@ -206,12 +208,13 @@ function DraftoClientInner() {
                   <Workspace />
                 </ErrorBoundary>
               </ReadOnlyLock>
-            </main>
+            </div>
           </Card>
           <FindReplaceBar readOnly={readOnly} />
           <BriefingNotePrompt />
         </MayurProvider>
       </FieldRevealProvider>
+      </AnnexureNumberingProvider>
     </FormProvider>
   );
 }

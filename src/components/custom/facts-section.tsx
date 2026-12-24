@@ -1,9 +1,20 @@
 "use client";
 
-import React, { useEffect, useMemo } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { useFormContext, useWatch } from "react-hook-form";
+import { useDerivedFormState } from "@/hooks/use-derived-form-state";
 import type { DraftoProject } from "@/lib/schema";
 import { Button } from "@/components/ui/button";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Sparkles, ListPlus } from "lucide-react";
 import { LoDTable } from "@/components/custom/lod-table";
 import { cn } from "@/lib/utils";
@@ -53,8 +64,6 @@ export function FactsSection({
   const storedFactsPath = customStoredFactsPath || getLegacyFactsPath(courtType);
 
   const annexureMode = useWatch({ control: form.control, name: annexureModePath as any }) || "lod";
-  const lod = useWatch({ control: form.control, name: "listOfDates" }) || [];
-  const factsRows = useWatch({ control: form.control, name: factsPath as any }) || [];
   const [tableRevision, setTableRevision] = React.useState(0);
   const hasMigratedRef = React.useRef(false);
 
@@ -73,14 +82,22 @@ export function FactsSection({
   }, [form, factsPath, storedFactsPath]);
 
   // Compute how many new LoD rows exist that are not yet in factsRows (drives "Append new rows")
-  const newLodRowCount = useMemo(() => {
-    const existingIds = new Set((factsRows as any[]).map((r) => r?.id));
-    return lod.filter(
-      (l: any) =>
+  // without re-rendering FactsSection on every List of Dates keystroke.
+  const { newLodRowCount } = useDerivedFormState(form, (vals) => {
+    const lod = vals.listOfDates || [];
+    const fRows = (factsPath === "oa.factsRows" ? vals.oa?.factsRows : vals.wp?.factsRows) || [];
+    const existingIds = new Set((fRows as any[]).map((r) => r?.id));
+    let count = 0;
+    for (const l of lod as any[]) {
+      if (
         (String(l?.date ?? "").trim() || String(l?.event ?? "").trim() || (l?.annexures || []).length > 0) &&
         !existingIds.has(l?.id)
-    ).length;
-  }, [lod, factsRows]);
+      ) {
+        count++;
+      }
+    }
+    return { newLodRowCount: count };
+  });
 
   const handleAnnexureModeChange = (newMode: "lod" | "facts") => {
     if (newMode === annexureMode) return;
@@ -107,23 +124,25 @@ export function FactsSection({
     }
   };
 
-  const handlePopulateFromLod = () => {
+  const [confirmReplaceOpen, setConfirmReplaceOpen] = useState(false);
+
+  const executePopulateFromLod = () => {
     const proj = form.getValues();
     const currentRows = form.getValues(factsPath as any) || [];
-    const hasExistingText = currentRows.some((r: any) => (r.event || "").trim());
-    if (hasExistingText) {
-      if (
-        !window.confirm(
-          "Replace the Facts table with a fresh transposition from the List of Dates? Any edits made to Facts rows will be overwritten."
-        )
-      ) {
-        return;
-      }
-    }
     const newRows = factsRowsFromLod(proj, currentRows);
     form.setValue(factsPath as any, newRows as any, { shouldDirty: true });
     window.dispatchEvent(new CustomEvent("drafto-table-reload", { detail: { path: factsPath } }));
     setTableRevision((v) => v + 1);
+  };
+
+  const handlePopulateFromLod = () => {
+    const currentRows = form.getValues(factsPath as any) || [];
+    const hasExistingText = currentRows.some((r: any) => (r.event || "").trim());
+    if (hasExistingText) {
+      setConfirmReplaceOpen(true);
+      return;
+    }
+    executePopulateFromLod();
   };
 
   const handleAppendNewRows = () => {
@@ -228,6 +247,28 @@ export function FactsSection({
       <div className="flex-grow overflow-auto">
         <LoDTable key={`${factsPath}-${tableRevision}`} name={factsPath} hideDate hideAnnexures={annexureMode === "lod"} allowHeadings={true} />
       </div>
+
+      <AlertDialog open={confirmReplaceOpen} onOpenChange={setConfirmReplaceOpen}>
+        <AlertDialogContent className="sm:max-w-[420px]">
+          <AlertDialogHeader>
+            <AlertDialogTitle>Replace existing Facts?</AlertDialogTitle>
+            <AlertDialogDescription className="text-xs">
+              This will regenerate the Facts table from the List of Dates and overwrite edits made to existing Facts rows.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => {
+                setConfirmReplaceOpen(false);
+                executePopulateFromLod();
+              }}
+            >
+              Replace Facts
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }

@@ -39,6 +39,7 @@ import { TextSelection } from '@tiptap/pm/state'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { useContext, useState, useRef, useEffect, useMemo } from 'react';
+import { useAnnexureNumbering } from '@/lib/annexure-numbering-context';
 import { EditorContext } from './editor-provider';
 import { useFormContext, useWatch } from 'react-hook-form';
 import type { DraftoProject } from '@/lib/schema';
@@ -101,41 +102,16 @@ export const EditorToolbar = () => {
     const [showAnnexurePicker, setShowAnnexurePicker] = useState(false);
     const [annexSearch, setAnnexSearch] = useState("");
 
-    const form = useFormContext<DraftoProject>();
-    const courtType = useWatch({ control: form?.control, name: "courtType" }) || "SLP";
-    const listOfDates = useWatch({ control: form?.control, name: "listOfDates" }) || [];
-    const factsRows = useWatch({ control: form?.control, name: "wp.factsRows" as any }) || [];
-
-    const annexureItems = useMemo(() => {
-      if (!form) return [];
-      const proj = form.getValues();
-      const activeRows = annexureRowsOf(proj);
-      const prefix = annexPrefixFor(courtType);
-      const numMap = annexureNumbering(activeRows, courtType);
-      const items: { id: string; num: number; label: string; details: string }[] = [];
-
-      activeRows.forEach((r: any) => {
-        (r.annexures || []).forEach((a: any) => {
-          const num = numMap.get(a.id);
-          if (num !== undefined) {
-            const label = `Annexure ${prefix}-${num}`;
-            const parts: string[] = [];
-            if (a.particulars?.trim()) parts.push(a.particulars.trim());
-            if (a.date?.trim()) parts.push(`dated ${a.date.trim()}`);
-            items.push({ id: a.id, num, label, details: parts.join(" ") || "No particulars" });
-          }
-        });
-      });
-      return items;
-    }, [form, courtType, listOfDates, factsRows]);
+    const { items: annexureItems } = useAnnexureNumbering();
 
     const filteredAnnexures = useMemo(() => {
+      if (!showAnnexurePicker) return [];
       if (!annexSearch.trim()) return annexureItems;
       const q = annexSearch.toLowerCase();
       return annexureItems.filter(
         (a) => a.label.toLowerCase().includes(q) || a.details.toLowerCase().includes(q)
       );
-    }, [annexureItems, annexSearch]);
+    }, [showAnnexurePicker, annexureItems, annexSearch]);
 
     const handleInsertAnnexureBadge = (item: { id: string; label: string }) => {
       if (!editor) return;

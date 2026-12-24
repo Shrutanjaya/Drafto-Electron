@@ -1,7 +1,8 @@
 "use client";
 
 import React, { useState, useEffect, useRef, useMemo } from "react";
-import { useFormContext, useWatch } from "react-hook-form";
+import { useFormContext } from "react-hook-form";
+import { useDerivedFormState } from "@/hooks/use-derived-form-state";
 import { useStickyState } from "@/hooks/useStickyState";
 import type { DraftoProject } from "@/lib/schema";
 import { cn } from "@/lib/utils";
@@ -59,10 +60,10 @@ function ScWpPaneHeader({
   };
 
   return (
-    <div className="flex items-center justify-between gap-1 pb-1 mb-1 border-b border-border/50 shrink-0">
-      <div className="flex items-center gap-1.5 min-w-0">
+    <div className="flex items-center justify-between gap-1 pb-1 mb-1 border-b border-border/50 shrink-0 min-w-0 overflow-hidden">
+      <div className="flex items-center gap-1.5 min-w-0 overflow-hidden">
         <Select value={section} onValueChange={(v) => onSelectSection(v as ScWpPetitionSection)}>
-          <SelectTrigger className="h-7 text-xs font-semibold px-2 py-0 border-0 bg-transparent hover:bg-muted/60 shadow-none gap-1.5 focus:ring-0 w-auto cursor-pointer">
+          <SelectTrigger className="h-7 text-xs font-semibold px-2 py-0 border-0 bg-transparent hover:bg-muted/60 shadow-none gap-1.5 focus:ring-0 w-auto min-w-0 max-w-full cursor-pointer">
             <span className="flex items-center gap-1.5 truncate">
               <span
                 className={cn(
@@ -129,8 +130,36 @@ export function ScWpPetitionTab() {
     }
   }, [form]);
 
-  const annexureMode = useWatch({ control: form.control, name: 'wp.annexureMode' as any }) || 'lod';
-  const factsRowsWatch = useWatch({ control: form.control, name: 'wp.factsRows' as any });
+  const derived = useDerivedFormState(form, (vals) => {
+    const hasAamRow = (rows: any[] | undefined) =>
+      Array.isArray(rows) && rows.some((r: any) => String(r?.particulars ?? "").trim().length > 0);
+    const hasLoDRow = (rows: any[] | undefined) =>
+      Array.isArray(rows) && rows.some((r: any) => String(r?.date ?? "").trim().length > 0 || String(r?.event ?? "").trim().length > 0);
+    const appendixRows = (vals.appendixItems ?? []) as any[];
+    const factsRows = (vals.wp as any)?.factsRows;
+
+    return {
+      annexureMode: ((vals.wp as any)?.annexureMode || 'lod') as string,
+      isPilProject: isPil(vals.courtType),
+      synopsisActive: !!String(vals.synopsis ?? "").trim(),
+      lodActive: hasLoDRow(vals.listOfDates),
+      reliefsActive: hasAamRow(vals.wp?.reliefs),
+      factsActive: (Array.isArray(factsRows) && factsRows.length > 0) || !!String(vals.wp?.facts ?? "").trim(),
+      groundsActive: hasAamRow(vals.grounds),
+      appendixActive: appendixRows.length === 0 || appendixRows.every(appendixHasContent),
+    };
+  });
+
+  const {
+    annexureMode,
+    isPilProject,
+    synopsisActive,
+    lodActive,
+    reliefsActive,
+    factsActive,
+    groundsActive,
+    appendixActive,
+  } = derived;
 
   // Modular 2-pane / 3-pane state for SC Writ Petitions
   const defaultScWpSlots: [ScWpPetitionSection, ScWpPetitionSection, ScWpPetitionSection] = [
@@ -227,30 +256,6 @@ export function ScWpPetitionTab() {
       return next;
     });
   };
-
-  // Dot watches
-  const synopsis = useWatch({ control: form.control, name: 'synopsis' });
-  const lod = useWatch({ control: form.control, name: 'listOfDates' });
-  const reliefs = useWatch({ control: form.control, name: 'wp.reliefs' });
-  const facts = useWatch({ control: form.control, name: 'wp.facts' });
-  // A PIL must state the public injury it alleges; it prints as Para 3.
-  const scWpPetCourtType = useWatch({ control: form.control, name: 'courtType' });
-  const isPilProject = isPil(scWpPetCourtType);
-  const grounds = useWatch({ control: form.control, name: 'grounds' });
-  const wantsAppendix = useWatch({ control: form.control, name: 'wantsAppendix' });
-  const appendixItems = useWatch({ control: form.control, name: 'appendixItems' });
-  const factsLodIds = useWatch({ control: form.control, name: 'wp.factsLodIds' });
-
-  const hasAamRow = (rows: any[]) => Array.isArray(rows) && rows.some((r: any) => String(r?.particulars ?? "").trim().length > 0);
-  const hasLoDRow = (rows: any[]) => Array.isArray(rows) && rows.some((r: any) => String(r?.date ?? "").trim().length > 0 || String(r?.event ?? "").trim().length > 0);
-
-  const synopsisActive = !!String(synopsis ?? "").trim();
-  const lodActive = hasLoDRow(lod);
-  const reliefsActive = hasAamRow(reliefs);
-  const factsActive = (factsRowsWatch || []).length > 0 || !!String(facts ?? "").trim();
-  const groundsActive = hasAamRow(grounds);
-  const appendixRows = (appendixItems ?? []) as any[];
-  const appendixActive = appendixRows.length === 0 || appendixRows.every(appendixHasContent);
 
   // Section Editors
   const synopsisEditor = (
@@ -406,44 +411,10 @@ export function ScWpPetitionTab() {
               {renderSectionContent(paneSlots[maximizedPane])}
             </div>
           </div>
-        ) : paneCount === 2 ? (
-          <ResizablePanelGroup direction="horizontal" className="flex-grow rounded-lg border" autoSaveId="sc-wp-petition-panels-2">
-            <ResizablePanel defaultSize={50} minSize={25}>
-              <div className="flex flex-col h-full p-1.5">
-                <ScWpPaneHeader
-                  paneIndex={0}
-                  section={paneSlots[0]}
-                  onSelectSection={(s) => handleSelectPane(0, s)}
-                  sections={editorSectionsList}
-                  isMaximized={false}
-                  onToggleMaximize={() => setMaximizedPane(0)}
-                />
-                <div key={paneSlots[0]} className="flex-grow overflow-auto min-h-0 pt-1">
-                  {renderSectionContent(paneSlots[0])}
-                </div>
-              </div>
-            </ResizablePanel>
-            <ResizableHandle withHandle />
-            <ResizablePanel defaultSize={50} minSize={25}>
-              <div className="flex flex-col h-full p-1.5">
-                <ScWpPaneHeader
-                  paneIndex={1}
-                  section={paneSlots[1]}
-                  onSelectSection={(s) => handleSelectPane(1, s)}
-                  sections={editorSectionsList}
-                  isMaximized={false}
-                  onToggleMaximize={() => setMaximizedPane(1)}
-                />
-                <div key={paneSlots[1]} className="flex-grow overflow-auto min-h-0 pt-1">
-                  {renderSectionContent(paneSlots[1])}
-                </div>
-              </div>
-            </ResizablePanel>
-          </ResizablePanelGroup>
         ) : (
-          <ResizablePanelGroup direction="horizontal" className="flex-grow rounded-lg border" autoSaveId="sc-wp-petition-panels-3">
-            <ResizablePanel defaultSize={48} minSize={20}>
-              <div className="flex flex-col h-full p-1.5">
+          <ResizablePanelGroup direction="horizontal" className="flex-grow rounded-lg border overflow-hidden">
+            <ResizablePanel id="scwp-p0" order={1} defaultSize={paneCount === 2 ? 50 : 42} minSize={20} className="min-w-0 overflow-hidden">
+              <div className="flex flex-col h-full p-1.5 min-w-0 overflow-hidden">
                 <ScWpPaneHeader
                   paneIndex={0}
                   section={paneSlots[0]}
@@ -458,8 +429,8 @@ export function ScWpPetitionTab() {
               </div>
             </ResizablePanel>
             <ResizableHandle withHandle />
-            <ResizablePanel defaultSize={32} minSize={20}>
-              <div className="flex flex-col h-full p-1.5">
+            <ResizablePanel id="scwp-p1" order={2} defaultSize={paneCount === 2 ? 50 : 33} minSize={20} className="min-w-0 overflow-hidden">
+              <div className="flex flex-col h-full p-1.5 min-w-0 overflow-hidden">
                 <ScWpPaneHeader
                   paneIndex={1}
                   section={paneSlots[1]}
@@ -473,22 +444,26 @@ export function ScWpPetitionTab() {
                 </div>
               </div>
             </ResizablePanel>
-            <ResizableHandle withHandle />
-            <ResizablePanel defaultSize={20} minSize={15}>
-              <div className="flex flex-col h-full p-1.5">
-                <ScWpPaneHeader
-                  paneIndex={2}
-                  section={paneSlots[2]}
-                  onSelectSection={(s) => handleSelectPane(2, s)}
-                  sections={editorSectionsList}
-                  isMaximized={false}
-                  onToggleMaximize={() => setMaximizedPane(2)}
-                />
-                <div key={paneSlots[2]} className="flex-grow overflow-auto min-h-0 pt-1">
-                  {renderSectionContent(paneSlots[2])}
-                </div>
-              </div>
-            </ResizablePanel>
+            {paneCount === 3 && (
+              <>
+                <ResizableHandle withHandle />
+                <ResizablePanel id="scwp-p2" order={3} defaultSize={25} minSize={18} className="min-w-0 overflow-hidden">
+                  <div className="flex flex-col h-full p-1.5 min-w-0 overflow-hidden">
+                    <ScWpPaneHeader
+                      paneIndex={2}
+                      section={paneSlots[2]}
+                      onSelectSection={(s) => handleSelectPane(2, s)}
+                      sections={editorSectionsList}
+                      isMaximized={false}
+                      onToggleMaximize={() => setMaximizedPane(2)}
+                    />
+                    <div key={paneSlots[2]} className="flex-grow overflow-auto min-h-0 pt-1">
+                      {renderSectionContent(paneSlots[2])}
+                    </div>
+                  </div>
+                </ResizablePanel>
+              </>
+            )}
           </ResizablePanelGroup>
         )}
       </div>

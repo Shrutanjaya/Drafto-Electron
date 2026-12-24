@@ -81,8 +81,16 @@ export function datePhrase(date: string): string {
   // Generic "X to Y" range (e.g. "Jan 2006 to Mar 2007").
   m = d.match(/^(.+?)\s+to\s+(.+)$/i);
   if (m) return `From ${m[1].trim()} to ${m[2].trim()}, `;
-  // Single bare year.
-  if (/^\d{4}$/.test(d)) return `In ${d}, `;
+  // Single bare year (with optional trailing period, e.g. "1984" or "1984.").
+  if (/^\d{4}\.?$/.test(d)) return `In ${d.replace(/\.$/, "")}, `;
+  // Month + Year (e.g. "November 2012", "Nov 2012", "Nov. 2012", "November, 2012")
+  // or numeric MM/YYYY / MM.YYYY (no day number) → "In ..."
+  if (
+    /^(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?,?\s+\d{4}$/i.test(d) ||
+    /^\d{1,2}[./-]\d{4}$/.test(d)
+  ) {
+    return `In ${d}, `;
+  }
   // Single full date.
   return `On ${d}, `;
 }

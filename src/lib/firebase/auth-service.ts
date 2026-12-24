@@ -58,12 +58,22 @@ export function generateDeviceId(): string {
   return deviceId;
 }
 
-// Get device info
+// Get friendly device info (avoids raw "Win32" / "localhost" labels)
 export function getDeviceInfo() {
+  const el = typeof window !== 'undefined' ? (window as any).electron : undefined;
+  const rawPlatform = (typeof navigator !== 'undefined' ? navigator.platform : '') || '';
+  const friendlyOs =
+    el?.osName ||
+    (/win/i.test(rawPlatform) ? 'Windows'
+      : /mac/i.test(rawPlatform) ? 'macOS'
+      : /linux/i.test(rawPlatform) ? 'Linux'
+      : rawPlatform || 'Desktop');
+  const rawHost = el?.hostname || (typeof window !== 'undefined' ? window.location.hostname : '');
+  const hostname = rawHost && rawHost !== 'localhost' && rawHost !== '127.0.0.1' ? rawHost : '';
   return {
-    os: navigator.platform,
-    hostname: window.location.hostname,
-    appVersion: '1.0.0', // Replace with actual app version
+    os: friendlyOs,
+    hostname,
+    appVersion: '3.0.5',
   };
 }
 

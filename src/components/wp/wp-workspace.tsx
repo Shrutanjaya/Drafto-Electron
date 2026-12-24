@@ -1,7 +1,8 @@
 "use client";
 
 import React, { useState, useEffect, useRef, useMemo } from "react";
-import { useFormContext, useWatch, useFieldArray } from "react-hook-form";
+import { useFormContext, useFieldArray } from "react-hook-form";
+import { useDerivedFormState } from "@/hooks/use-derived-form-state";
 import { useStickyState } from "@/hooks/useStickyState";
 import { Sparkles, PlusCircle, Columns2, Columns3, LayoutList, ListPlus, RotateCcw, Maximize2, Minimize2, ArrowRight } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -59,10 +60,10 @@ function WpPaneHeader({
   };
 
   return (
-    <div className="flex items-center justify-between gap-1 pb-1 mb-1 border-b border-border/50 shrink-0">
-      <div className="flex items-center gap-1.5 min-w-0">
+    <div className="flex items-center justify-between gap-1 pb-1 mb-1 border-b border-border/50 shrink-0 min-w-0 overflow-hidden">
+      <div className="flex items-center gap-1.5 min-w-0 overflow-hidden">
         <Select value={section} onValueChange={(v) => onSelectSection(v as EditorSection)}>
-          <SelectTrigger className="h-7 text-xs font-semibold px-2 py-0 border-0 bg-transparent hover:bg-muted/60 shadow-none gap-1.5 focus:ring-0 w-auto cursor-pointer">
+          <SelectTrigger className="h-7 text-xs font-semibold px-2 py-0 border-0 bg-transparent hover:bg-muted/60 shadow-none gap-1.5 focus:ring-0 w-auto min-w-0 max-w-full cursor-pointer">
             <span className="flex items-center gap-1.5 truncate">
               <span
                 className={cn(
@@ -135,20 +136,73 @@ type EditorSection = "synopsis" | "listOfDates" | "reliefs" | "facts" | "grounds
 
 export function WpWorkspace() {
   const form = useFormContext<DraftoProject>();
-  // Whether this writ challenges an impugned order follows from the record —
-  // an annexure marked as that order — rather than from a separate declaration
-  // in Preliminary. Both sources of the mark are watched (the List of Dates, or
-  // the Facts table when the two are kept apart) so the Stay application
-  // appears the moment an order is marked.
-  const lodRowsWatch = useWatch({ control: form.control, name: "listOfDates" });
-  const factsRowsWatch = useWatch({ control: form.control, name: "wp.factsRows" as any });
-  const stayActiveWatch = useWatch({ control: form.control, name: "wp.cms.stay.active" });
-  const isIoWrit = useMemo(
-    () => wpIsIoWrit(form.getValues()),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [lodRowsWatch, factsRowsWatch, stayActiveWatch],
-  );
   const customCms = useFieldArray({ control: form.control, name: "wp.customCms" });
+
+  // Derive all nav-dot booleans, party counts, and conditional flags via a
+  // single shallow-compared form subscription so prose/LoD keystrokes trigger
+  // ZERO WpWorkspace re-renders.
+  const derived = useDerivedFormState(form, (vals) => {
+    const hasAam = (rows: any[] | undefined) =>
+      Array.isArray(rows) && rows.some((r: any) => String(r?.particulars ?? "").trim().length > 0);
+    const hasLoD = (rows: any[] | undefined) =>
+      Array.isArray(rows) && rows.some((r: any) => String(r?.date ?? "").trim().length > 0 || String(r?.event ?? "").trim().length > 0);
+    const partiesFilled = (rows: any[] | undefined) =>
+      Array.isArray(rows) && rows.length > 0 && rows.every((r: any) => String(r?.name ?? "").trim().length > 0 && String(r?.address ?? "").trim().length > 0);
+
+    const listingDate = vals.wp?.listingDate;
+    let listingIsFuture = false;
+    if (listingDate) {
+      const d = new Date(listingDate as any);
+      if (!isNaN(d.getTime())) {
+        const today = new Date();
+        today.setHours(0, 0, 0, 0);
+        d.setHours(0, 0, 0, 0);
+        listingIsFuture = d.getTime() > today.getTime();
+      }
+    }
+
+    const wpAdv = vals.wp?.advocate;
+    const wpDisclosures = (vals.wp as any)?.indexDisclosures;
+    const deponent = vals.deponent as any;
+    const factsRows = (vals.wp as any)?.factsRows;
+
+    return {
+      isIoWrit: wpIsIoWrit(vals),
+      annexureMode: ((vals.wp as any)?.annexureMode || "lod") as "lod" | "facts",
+      synopsisActive: !!String(vals.synopsis ?? "").trim(),
+      lodActive: hasLoD(vals.listOfDates),
+      reliefsActive: hasAam(vals.wp?.reliefs),
+      factsActive: (Array.isArray(factsRows) && factsRows.length > 0) || !!String(vals.wp?.facts ?? "").trim(),
+      groundsActive: hasAam(vals.grounds),
+      petitionerCount: countParties(vals.petitioners),
+      respondentCount: countParties(vals.respondents),
+      prelimPartiesReady: partiesFilled(vals.petitioners) && partiesFilled(vals.respondents),
+      prelimDetailsReady: !!vals.caseType && !!vals.wp?.articleBasis && listingIsFuture,
+      prelimAdvocateReady: !!(String(wpAdv?.name ?? "").trim() && String(wpAdv?.address ?? "").trim()),
+      prelimDisclosuresReady: Boolean(wpDisclosures?.mainLawPoint?.trim()),
+      prelimDeponentReady: (["name", "relationship", "fatherName", "age", "address", "role"] as const)
+        .every((k) => Boolean(String(deponent?.[k] ?? "").trim())),
+      caveatReceived: !!wpDisclosures?.caveatReceived,
+      hasAlternativeRemedy: !!wpDisclosures?.hasAlternativeRemedy,
+      constitutionalValidityChallenged: !!wpDisclosures?.constitutionalValidityChallenged,
+      mpMlaInvolved: !!wpDisclosures?.mpMlaInvolved,
+      cmStayActive: !!vals.wp?.cms?.stay?.active,
+      cmLengthyActive: !!vals.wp?.cms?.lengthySynopsis?.active,
+      cmExemptionActive: !!vals.wp?.cms?.exemptionCopies?.active,
+    };
+  });
+
+  const {
+    isIoWrit,
+    annexureMode,
+    petitionerCount,
+    respondentCount,
+    prelimPartiesReady,
+    prelimDetailsReady,
+    prelimAdvocateReady,
+    prelimDisclosuresReady,
+    prelimDeponentReady,
+  } = derived;
 
   // Modular 2-pane / 3-pane state for High Court Writ Petitions
   const defaultWpSlots: [EditorSection, EditorSection, EditorSection] = [
@@ -227,16 +281,37 @@ export function WpWorkspace() {
       return next;
     });
   };
-  const [wpTab, setWpTab] = useState<"preliminary" | "petition" | "cms">("preliminary");
-  const [prelim, setPrelim] = useState<"parties" | "details" | "disclosures" | "advocate" | "deponent">("parties");
-  const [cmSection, setCmSection] = useState<"stay" | "lengthySynopsis" | "exemptionCopies" | "custom">(isIoWrit ? "stay" : "lengthySynopsis");
+  const [wpTab, setWpTab] = useState<"preliminary" | "petition" | "cms">(() => {
+    const vals = form.getValues();
+    const hasParties = Boolean(
+      vals?.petitioners?.some((p) => p?.name?.trim()) ||
+      vals?.respondents?.some((r) => r?.name?.trim()) ||
+      vals?.synopsis?.trim()
+    );
+    return hasParties ? "petition" : "preliminary";
+  });
+  const [visitedTabs, setVisitedTabs] = useState<Set<string>>(() => new Set([wpTab]));
+  const handleWpTabChange = (next: "preliminary" | "petition" | "cms") => {
+    setWpTab(next);
+    setVisitedTabs((prev) => (prev.has(next) ? prev : new Set(prev).add(next)));
+  };
+  const [prelim, setPrelim] = useStickyState<"parties" | "details" | "disclosures" | "advocate" | "deponent">("wp-prelim-section", "parties");
+  const [cmSection, setCmSection] = useState<"stay" | "lengthySynopsis" | "exemptionCopies" | "custom">(() => {
+    const cms = form.getValues("wp.cms");
+    const customList = form.getValues("wp.customCms") || [];
+    if (isIoWrit && cms?.stay?.active) return "stay";
+    if (cms?.lengthySynopsis?.active) return "lengthySynopsis";
+    if (cms?.exemptionCopies?.active) return "exemptionCopies";
+    if (customList.length > 0) return "custom";
+    return isIoWrit ? "stay" : "lengthySynopsis";
+  });
 
   useEffect(() => {
     const applyPending = () => {
       const p = getPendingReveal();
       if (!p) return;
       if (p.tab === "preliminary" || p.tab === "petition" || p.tab === "cms") {
-        setWpTab(p.tab);
+        handleWpTabChange(p.tab);
       }
       if (p.tab === "preliminary" && p.subSection) {
         setPrelim(p.subSection as any);
@@ -256,27 +331,13 @@ export function WpWorkspace() {
     return () => window.removeEventListener(FIND_REVEAL_EVENT, applyPending);
   }, [paneCount, setPaneSlots]);
 
-  const annexureMode = useWatch({ control: form.control, name: "wp.annexureMode" as any }) || "lod";
-
-  // Dot-active watches.
-  const synopsis = useWatch({ control: form.control, name: "synopsis" });
-  const lod = useWatch({ control: form.control, name: "listOfDates" });
-  const reliefs = useWatch({ control: form.control, name: "wp.reliefs" });
-  const facts = useWatch({ control: form.control, name: "wp.facts" });
-  const grounds = useWatch({ control: form.control, name: "grounds" });
-  const petitioners = useWatch({ control: form.control, name: "petitioners" });
-  const respondents = useWatch({ control: form.control, name: "respondents" });
-  const caseType = useWatch({ control: form.control, name: "caseType" });
-  const articleBasis = useWatch({ control: form.control, name: "wp.articleBasis" });
-  const listingDate = useWatch({ control: form.control, name: "wp.listingDate" });
-  const wpAdv = useWatch({ control: form.control, name: "wp.advocate" });
-  const filingPlaceWatch = useWatch({ control: form.control, name: "advocate.filingPlace" });
-  const deponent = useWatch({ control: form.control, name: "deponent" });
-  const wpDisclosures = useWatch({ control: form.control, name: "wp.indexDisclosures" as any });
-
   // Auto-sync unedited preset CM body/prayer sentences between singular/plural when party counts change
+  const partyGrammarSyncedRef = useRef(false);
   useEffect(() => {
-    const g = getPartyGrammar({ petitioners, respondents, courtType: "dhc" });
+    const isInitial = !partyGrammarSyncedRef.current;
+    partyGrammarSyncedRef.current = true;
+    const vals = form.getValues();
+    const g = getPartyGrammar({ petitioners: vals.petitioners, respondents: vals.respondents, courtType: "dhc" });
     const paths = [
       "wp.cms.stay.body",
       "wp.cms.stay.prayers",
@@ -297,42 +358,17 @@ export function WpWorkspace() {
         return r;
       });
       if (changed) {
-        form.setValue(p as any, updated, { shouldDirty: true });
+        form.setValue(p as any, updated, { shouldDirty: !isInitial });
       }
     }
-  }, [petitioners, respondents, form]);
-  const hasAam = (rows: any[]) => Array.isArray(rows) && rows.some((r: any) => String(r?.particulars ?? "").trim().length > 0);
-  const hasLoD = (rows: any[]) => Array.isArray(rows) && rows.some((r: any) => String(r?.date ?? "").trim().length > 0 || String(r?.event ?? "").trim().length > 0);
-
-  // ── Preliminary nav-dot readiness ──────────────────────────────────────────
-  // Parties: every party has a name AND an address (Through is optional).
-  const partiesFilled = (rows: any[]) =>
-    Array.isArray(rows) && rows.length > 0 && rows.every((r: any) => String(r?.name ?? "").trim().length > 0 && String(r?.address ?? "").trim().length > 0);
-  const prelimPartiesReady = partiesFilled(petitioners) && partiesFilled(respondents);
-  // Details: type + article picked, and listing date is a future date (drawn-on optional).
-  const listingIsFuture = (() => {
-    if (!listingDate) return false;
-    const d = new Date(listingDate as any);
-    if (isNaN(d.getTime())) return false;
-    const today = new Date(); today.setHours(0, 0, 0, 0);
-    d.setHours(0, 0, 0, 0);
-    return d.getTime() > today.getTime();
-  })();
-  const prelimDetailsReady = !!caseType && !!articleBasis && listingIsFuture;
-  // Advocate: name and address are required (firm, enrolment, email, phone optional)
-  const prelimAdvocateReady = !!(String(wpAdv?.name ?? "").trim() && String(wpAdv?.address ?? "").trim());
-  // Disclosures: main law point is required
-  const prelimDisclosuresReady = Boolean(wpDisclosures?.mainLawPoint?.trim());
-  // Deponent: everything except "presently at" (location) is mandatory.
-  const prelimDeponentReady = (["name", "relationship", "fatherName", "age", "address", "role"] as const)
-    .every((k) => String((deponent as any)?.[k] ?? "").trim());
+  }, [petitionerCount, respondentCount, form]);
 
   const active: Record<EditorSection, boolean> = {
-    synopsis: !!String(synopsis ?? "").trim(),
-    listOfDates: hasLoD(lod),
-    reliefs: hasAam(reliefs),
-    facts: (factsRowsWatch || []).length > 0 || !!String(facts ?? "").trim(),
-    grounds: hasAam(grounds),
+    synopsis: derived.synopsisActive,
+    listOfDates: derived.lodActive,
+    reliefs: derived.reliefsActive,
+    facts: derived.factsActive,
+    grounds: derived.groundsActive,
   };
 
   // ── Section content renderers ──────────────────────────────────────────────
@@ -358,22 +394,15 @@ export function WpWorkspace() {
 
   const reliefsEditor = (
     <div className="space-y-2">
-      <div className="flex items-center justify-between gap-2">
-        <p className="text-xs text-muted-foreground">
-          Single source of truth — all rows (residuary prayer last) print in the top reliefs block, Para 1 (run together inline) and the final Prayers.
-          Type each relief&rsquo;s own punctuation (&ldquo;; and&rdquo; between, a full stop after the last) — nothing is added automatically.
-        </p>
-        <MayurButton section="reliefs" />
-      </div>
+      <p className="text-xs text-muted-foreground">
+        Synced to the opening reliefs block, Para 1, and final Prayers (residuary prayer last).
+      </p>
       <AamTable name="wp.reliefs" />
     </div>
   );
 
   const factsEditor = (
     <div className="space-y-2">
-      <div className="flex items-center justify-end">
-        <MayurButton section="facts" />
-      </div>
       <FactsSection />
     </div>
   );
@@ -461,44 +490,10 @@ export function WpWorkspace() {
               {editorContent[paneSlots[maximizedPane]]}
             </div>
           </div>
-        ) : paneCount === 2 ? (
-          <ResizablePanelGroup direction="horizontal" className="flex-grow rounded-lg border" autoSaveId="wp-editor-panels-2">
-            <ResizablePanel defaultSize={50} minSize={25}>
-              <div className="flex flex-col h-full p-1.5">
-                <WpPaneHeader
-                  paneIndex={0}
-                  section={paneSlots[0]}
-                  onSelectSection={(s) => handleSelectPane(0, s)}
-                  sections={editorSectionsList}
-                  isMaximized={false}
-                  onToggleMaximize={() => setMaximizedPane(0)}
-                />
-                <div key={paneSlots[0]} className="flex-grow overflow-auto min-h-0 pt-1">
-                  {editorContent[paneSlots[0]]}
-                </div>
-              </div>
-            </ResizablePanel>
-            <ResizableHandle withHandle />
-            <ResizablePanel defaultSize={50} minSize={25}>
-              <div className="flex flex-col h-full p-1.5">
-                <WpPaneHeader
-                  paneIndex={1}
-                  section={paneSlots[1]}
-                  onSelectSection={(s) => handleSelectPane(1, s)}
-                  sections={editorSectionsList}
-                  isMaximized={false}
-                  onToggleMaximize={() => setMaximizedPane(1)}
-                />
-                <div key={paneSlots[1]} className="flex-grow overflow-auto min-h-0 pt-1">
-                  {editorContent[paneSlots[1]]}
-                </div>
-              </div>
-            </ResizablePanel>
-          </ResizablePanelGroup>
         ) : (
-          <ResizablePanelGroup direction="horizontal" className="flex-grow rounded-lg border" autoSaveId="wp-editor-panels-3">
-            <ResizablePanel defaultSize={48} minSize={20}>
-              <div className="flex flex-col h-full p-1.5">
+          <ResizablePanelGroup direction="horizontal" className="flex-grow rounded-lg border overflow-hidden">
+            <ResizablePanel id="wp-p0" order={1} defaultSize={paneCount === 2 ? 50 : 42} minSize={20} className="min-w-0 overflow-hidden">
+              <div className="flex flex-col h-full p-1.5 min-w-0 overflow-hidden">
                 <WpPaneHeader
                   paneIndex={0}
                   section={paneSlots[0]}
@@ -513,8 +508,8 @@ export function WpWorkspace() {
               </div>
             </ResizablePanel>
             <ResizableHandle withHandle />
-            <ResizablePanel defaultSize={32} minSize={20}>
-              <div className="flex flex-col h-full p-1.5">
+            <ResizablePanel id="wp-p1" order={2} defaultSize={paneCount === 2 ? 50 : 33} minSize={20} className="min-w-0 overflow-hidden">
+              <div className="flex flex-col h-full p-1.5 min-w-0 overflow-hidden">
                 <WpPaneHeader
                   paneIndex={1}
                   section={paneSlots[1]}
@@ -528,22 +523,26 @@ export function WpWorkspace() {
                 </div>
               </div>
             </ResizablePanel>
-            <ResizableHandle withHandle />
-            <ResizablePanel defaultSize={20} minSize={15}>
-              <div className="flex flex-col h-full p-1.5">
-                <WpPaneHeader
-                  paneIndex={2}
-                  section={paneSlots[2]}
-                  onSelectSection={(s) => handleSelectPane(2, s)}
-                  sections={editorSectionsList}
-                  isMaximized={false}
-                  onToggleMaximize={() => setMaximizedPane(2)}
-                />
-                <div key={paneSlots[2]} className="flex-grow overflow-auto min-h-0 pt-1">
-                  {editorContent[paneSlots[2]]}
-                </div>
-              </div>
-            </ResizablePanel>
+            {paneCount === 3 && (
+              <>
+                <ResizableHandle withHandle />
+                <ResizablePanel id="wp-p2" order={3} defaultSize={25} minSize={18} className="min-w-0 overflow-hidden">
+                  <div className="flex flex-col h-full p-1.5 min-w-0 overflow-hidden">
+                    <WpPaneHeader
+                      paneIndex={2}
+                      section={paneSlots[2]}
+                      onSelectSection={(s) => handleSelectPane(2, s)}
+                      sections={editorSectionsList}
+                      isMaximized={false}
+                      onToggleMaximize={() => setMaximizedPane(2)}
+                    />
+                    <div key={paneSlots[2]} className="flex-grow overflow-auto min-h-0 pt-1">
+                      {editorContent[paneSlots[2]]}
+                    </div>
+                  </div>
+                </ResizablePanel>
+              </>
+            )}
           </ResizablePanelGroup>
         )}
       </div>
@@ -562,8 +561,8 @@ export function WpWorkspace() {
         <MayurButton section="parties" />
       </div>
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-        <div><p className="mb-1 text-xs font-medium">{countParties(petitioners) > 1 ? "Petitioners" : "Petitioner"}</p><VaadiTable name="petitioners" showPosition={false} showThrough throughPlaceholder={petitionerThrough} compactAdd /></div>
-        <div><p className="mb-1 text-xs font-medium">{countParties(respondents) > 1 ? "Respondents" : "Respondent"}</p><VaadiTable name="respondents" showPosition={false} showThrough throughPlaceholder={respondentThrough} compactAdd /></div>
+        <div><p className="mb-1 text-xs font-medium">{petitionerCount > 1 ? "Petitioners" : "Petitioner"}</p><VaadiTable name="petitioners" showPosition={false} showThrough throughPlaceholder={petitionerThrough} compactAdd /></div>
+        <div><p className="mb-1 text-xs font-medium">{respondentCount > 1 ? "Respondents" : "Respondent"}</p><VaadiTable name="respondents" showPosition={false} showThrough throughPlaceholder={respondentThrough} compactAdd /></div>
       </div>
     </div>
   );
@@ -619,39 +618,43 @@ export function WpWorkspace() {
         <UseFirstPartyButton />
       </div>
       The Deponent is
-      {depField("deponent.name", "Name", "w-[150px]")},
+      {depField("deponent.name", "Name", "w-[220px]")},
       <FormField control={form.control} name="deponent.relationship" render={({ field }) => (
         <FormItem className="inline-block">
           <Select onValueChange={field.onChange} value={field.value}>
-            <FormControl><SelectTrigger className="h-7 px-2 w-[120px]"><SelectValue /></SelectTrigger></FormControl>
+            <FormControl><SelectTrigger className="h-7 px-2 w-[125px]"><SelectValue /></SelectTrigger></FormControl>
             <SelectContent>
               <SelectItem value="son of">son of</SelectItem>
               <SelectItem value="daughter of">daughter of</SelectItem>
               <SelectItem value="wife of">wife of</SelectItem>
+              <SelectItem value="husband of">husband of</SelectItem>
             </SelectContent>
           </Select>
         </FormItem>
       )} />
-      {depField("deponent.fatherName", "Father's Name", "w-[150px]")},
+      {depField("deponent.fatherName", "Father's / Spouse's Name", "w-[180px]")},
       aged
-      {depField("deponent.age", "Age", "w-[50px]")}
+      {depField("deponent.age", "Age", "w-[55px]")}
       years, resident of
       <FormField control={form.control} name="deponent.address" render={({ field }) => (
-        <FormItem className="inline-block flex-grow"><FormControl>
+        <FormItem className="inline-block flex-grow min-w-[220px]"><FormControl>
           <Textarea {...field} ref={(el) => { field.ref(el); if (el) { el.style.height = 'auto'; el.style.height = el.scrollHeight + 'px'; } }} rows={1} placeholder="Address" className="px-2 min-h-0 text-xs overflow-hidden resize-none" onInput={(e) => { const t = e.currentTarget; t.style.height = 'auto'; t.style.height = t.scrollHeight + 'px'; }} />
         </FormControl></FormItem>
       )} />,
-      presently at
-      {depField("deponent.location", "Location", "w-[120px]")}.
-      The Deponent is the
-      <FormField control={form.control} name="deponent.role" render={({ field }) => (
-        <FormItem className="inline-block">
-          <Select onValueChange={field.onChange} value={field.value}>
-            <FormControl><SelectTrigger className="h-7 px-2 w-[240px]"><SelectValue /></SelectTrigger></FormControl>
-            <SelectContent>
-              <SelectItem value="Petitioner">Petitioner</SelectItem>
-              <SelectItem value="Petitioner No. 1">Petitioner No. 1</SelectItem>
-              <SelectItem value="Pairokar of the Petitioner">Pairokar of the Petitioner</SelectItem>
+      <span className="inline-flex items-center gap-1 whitespace-nowrap">
+        presently at
+        {depField("deponent.location", "Location", "w-[130px]")}.
+      </span>
+      <span className="inline-flex items-center gap-1 whitespace-nowrap">
+        The Deponent is the
+        <FormField control={form.control} name="deponent.role" render={({ field }) => (
+          <FormItem className="inline-block">
+            <Select onValueChange={field.onChange} value={field.value}>
+              <FormControl><SelectTrigger className="h-7 px-2 w-[240px]"><SelectValue /></SelectTrigger></FormControl>
+              <SelectContent>
+                <SelectItem value="Petitioner">Petitioner</SelectItem>
+                <SelectItem value="Petitioner No. 1">Petitioner No. 1</SelectItem>
+                <SelectItem value="Pairokar of the Petitioner">Pairokar of the Petitioner</SelectItem>
               <SelectItem value="Pairokar of the Petitioner No. 1">Pairokar of the Petitioner No. 1</SelectItem>
               <SelectItem value="Authorised Representative of the Petitioner">Authorised Representative of the Petitioner</SelectItem>
               <SelectItem value="Authorised Representative of Petitioner No. 1">Authorised Representative of Petitioner No. 1</SelectItem>
@@ -663,6 +666,7 @@ export function WpWorkspace() {
           </Select>
         </FormItem>
       )} />.
+      </span>
     </div>
   );
   const handleResetAdvocateToDefaults = () => {
@@ -820,7 +824,7 @@ export function WpWorkspace() {
               </div>
             )}
           />
-          {form.watch("wp.indexDisclosures.caveatReceived") && (
+          {derived.caveatReceived && (
             <FormField
               control={form.control}
               name="wp.indexDisclosures.caveatDetails"
@@ -855,7 +859,7 @@ export function WpWorkspace() {
             render={({ field }) => (
               <FormItem>
                 <Field
-                  label={form.watch("wp.indexDisclosures.hasAlternativeRemedy") ? "Reasons why alternative remedy is not efficacious / bypassed" : "Statement on alternative statutory remedy"}
+                  label={derived.hasAlternativeRemedy ? "Reasons why alternative remedy is not efficacious / bypassed" : "Statement on alternative statutory remedy"}
                   hint="Rule 1 of Practice Directions: This statement is also reproduced in the petition body"
                 >
                   <Textarea {...field} rows={2} placeholder="The Petitioner has no efficacious alternative statutory remedy available under law." className="text-xs" />
@@ -879,7 +883,7 @@ export function WpWorkspace() {
               </div>
             )}
           />
-          {form.watch("wp.indexDisclosures.constitutionalValidityChallenged") && (
+          {derived.constitutionalValidityChallenged && (
             <FormField
               control={form.control}
               name="wp.indexDisclosures.constitutionalValidityDetails"
@@ -935,7 +939,7 @@ export function WpWorkspace() {
               </div>
             )}
           />
-          {form.watch("wp.indexDisclosures.mpMlaInvolved") && (
+          {derived.mpMlaInvolved && (
             <FormField
               control={form.control}
               name="wp.indexDisclosures.mpMlaDetails"
@@ -1051,9 +1055,9 @@ export function WpWorkspace() {
   const cmNav: { id: typeof cmSection; label: string; active: boolean; content: React.ReactNode }[] = [
     // Available once an annexure is marked as the impugned order (or the
     // application is already switched on) — see wpIsIoWrit.
-    ...(isIoWrit ? [{ id: "stay" as const, label: "Stay of Impugned Order", active: !!form.watch("wp.cms.stay.active"), content: stayContent }] : []),
-    { id: "lengthySynopsis", label: "Lengthy Synopsis", active: !!form.watch("wp.cms.lengthySynopsis.active"), content: lengthyContent },
-    { id: "exemptionCopies", label: "Exemption of Copies", active: !!form.watch("wp.cms.exemptionCopies.active"), content: exemptionContent },
+    ...(isIoWrit ? [{ id: "stay" as const, label: "Stay of Impugned Order", active: derived.cmStayActive, content: stayContent }] : []),
+    { id: "lengthySynopsis", label: "Lengthy Synopsis", active: derived.cmLengthyActive, content: lengthyContent },
+    { id: "exemptionCopies", label: "Exemption of Copies", active: derived.cmExemptionActive, content: exemptionContent },
     { id: "custom", label: "Custom CMs", active: customCms.fields.length > 0, content: customContent },
   ];
   const cmActive = cmNav.find(c => c.id === cmSection) ?? cmNav[0];
@@ -1094,15 +1098,15 @@ export function WpWorkspace() {
   );
 
   return (
-    <Tabs value={wpTab} onValueChange={(v) => setWpTab(v as any)} className="p-1">
+    <Tabs value={wpTab} onValueChange={(v) => handleWpTabChange(v as any)} className="p-1">
       <TabsList className="grid w-full grid-cols-3">
         <TabsTrigger value="preliminary">Preliminary</TabsTrigger>
         <TabsTrigger value="petition">Petition</TabsTrigger>
         <TabsTrigger value="cms">Applications</TabsTrigger>
       </TabsList>
 
-      <TabsContent value="preliminary" className="mt-1">
-        {navLayout(
+      <TabsContent value="preliminary" forceMount className="mt-1 data-[state=inactive]:hidden">
+        {visitedTabs.has("preliminary") && navLayout(
           [
             { id: "parties", label: "Parties", active: prelimPartiesReady },
             { id: "details", label: "Petition Details", active: prelimDetailsReady },
@@ -1114,9 +1118,12 @@ export function WpWorkspace() {
         )}
       </TabsContent>
 
-      <TabsContent value="petition" className="mt-1">{petitionTab}</TabsContent>
+      <TabsContent value="petition" forceMount className="mt-1 data-[state=inactive]:hidden">
+        {visitedTabs.has("petition") && petitionTab}
+      </TabsContent>
 
-      <TabsContent value="cms" className="mt-1">
+      <TabsContent value="cms" forceMount className="mt-1 data-[state=inactive]:hidden">
+        {visitedTabs.has("cms") && (
         <EditorProvider>
           {navLayout(
             // Included applications above, the rest below and dulled — with a
@@ -1132,6 +1139,7 @@ export function WpWorkspace() {
             cmSection, setCmSection, cmActive.content, "wp-cm-nav",
           )}
         </EditorProvider>
+        )}
       </TabsContent>
     </Tabs>
   );

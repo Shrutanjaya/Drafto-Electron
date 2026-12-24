@@ -768,7 +768,7 @@ export function WelcomeHub({ onOpenPath, onOpenFile, onNewProject }: WelcomeHubP
                       {folderItems.length === 0
                         ? defaultFolderPath
                           ? "All projects from your default save folder are already listed above (or the folder is empty)."
-                          : "No additional projects in the default folder. You can set a preferred folder anytime in Settings → General."
+                          : "No additional projects in the default folder. You can set a preferred folder anytime in Settings → Save Locations."
                         : "No other folder projects match your current search or court filter."}
                     </div>
                   ) : (
@@ -789,7 +789,7 @@ export function WelcomeHub({ onOpenPath, onOpenFile, onNewProject }: WelcomeHubP
                 <h2 className="text-sm font-bold tracking-tight">Start a New Draft</h2>
               </div>
               <p className="text-[11px] text-muted-foreground">
-                One click to begin a fresh petition — no untitled clutter.
+                Choose a forum and petition type to begin.
               </p>
             </div>
 

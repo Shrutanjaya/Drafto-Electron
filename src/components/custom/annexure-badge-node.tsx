@@ -1,11 +1,12 @@
 import React from 'react';
 import { Node, mergeAttributes } from '@tiptap/core';
 import { ReactNodeViewRenderer, NodeViewWrapper, type NodeViewProps } from '@tiptap/react';
-import { useFormContext, useWatch, type UseFormReturn } from 'react-hook-form';
+import { useFormContext } from 'react-hook-form';
 import type { DraftoProject } from '@/lib/schema';
 import { annexureRowsOf } from '@/lib/wp/facts-mode';
 import { annexPrefixFor } from '@/lib/annex-prefix';
 import { annexureNumbering } from '@/lib/annexure-numbering';
+import { useAnnexureNumbering } from '@/lib/annexure-numbering-context';
 import { Bookmark, AlertTriangle } from 'lucide-react';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
@@ -42,20 +43,19 @@ export function resolveAnnexureBadgeInfo(project: Partial<DraftoProject>, annexu
   const num = numberMap.get(annexureId);
   const label = num !== undefined ? `Annexure ${prefix}-${num}` : `Annexure ${prefix}-?`;
   const parts: string[] = [];
-  if (foundAnnex.particulars?.trim()) parts.push(foundAnnex.particulars.trim());
+  const rawTitle = (foundAnnex.title || foundAnnex.particulars || '').trim();
+  if (rawTitle) parts.push(rawTitle);
   if (foundAnnex.date?.trim()) parts.push(`dated ${foundAnnex.date.trim()}`);
-  const details = parts.join(' ') || 'No particulars';
+  const details = parts.join(' ') || 'No title';
 
   return { label, details, exists: true };
 }
 
 function renderBadgePill(
-  proj: Partial<DraftoProject>,
-  annexureId: string,
+  info: { label: string; details: string; exists: boolean },
   fallbackLabel: string,
   selected: boolean
 ) {
-  const info = resolveAnnexureBadgeInfo(proj, annexureId);
   const displayLabel = info.exists ? info.label : (fallbackLabel || info.label);
 
   return (
@@ -90,44 +90,23 @@ function renderBadgePill(
   );
 }
 
-const AnnexureBadgeLive: React.FC<{
-  form: UseFormReturn<DraftoProject>;
-  annexureId: string;
-  fallbackLabel: string;
-  selected: boolean;
-}> = ({ form, annexureId, fallbackLabel, selected }) => {
-  // Subscribe to annexure-bearing fields so reordering/editing/deleting an
-  // annexure updates the badge number & tooltip live in open editors.
-  useWatch({
-    control: form.control,
-    name: [
-      'courtType',
-      'listOfDates',
-      'wp.factsRows',
-      'wp.annexureMode',
-      'oa.factsRows',
-      'oa.annexureMode',
-    ] as any,
-  });
-  return renderBadgePill(form.getValues() || {}, annexureId, fallbackLabel, selected);
+const REMOVED_INFO = {
+  label: 'Annexure [Removed]',
+  details: 'The referenced annexure was deleted from the List of Dates / Facts.',
+  exists: false,
 };
 
 const AnnexureBadgeComponent: React.FC<NodeViewProps> = ({ node, selected }) => {
   const annexureId = node.attrs.annexureId || '';
   const fallbackLabel = node.attrs.fallbackLabel || '';
+  const { byId } = useAnnexureNumbering();
   const form = useFormContext<DraftoProject>();
 
-  if (form) {
-    return (
-      <AnnexureBadgeLive
-        form={form}
-        annexureId={annexureId}
-        fallbackLabel={fallbackLabel}
-        selected={selected}
-      />
-    );
-  }
-  return renderBadgePill({}, annexureId, fallbackLabel, selected);
+  const info =
+    byId.get(annexureId) ??
+    (byId.size > 0 || !form ? REMOVED_INFO : resolveAnnexureBadgeInfo(form.getValues() || {}, annexureId));
+
+  return renderBadgePill(info, fallbackLabel, selected);
 };
 
 export const AnnexureBadge = Node.create({

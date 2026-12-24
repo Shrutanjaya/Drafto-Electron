@@ -6,8 +6,15 @@ import type { DraftoProject } from '@/lib/schema';
 import { isEqual, cloneDeepWith } from 'lodash-es';
 
 const MAX_HISTORY = 50;
-const DEBOUNCE_MS = 250;
+const STRUCTURAL_DEBOUNCE_MS = 250;
+const TEXT_DEBOUNCE_MS = 950;
 const DEEP_DIFF_KEYS = new Set(['wp', 'oa', 'standardIas']);
+
+function isSingleTextEditPath(name?: string): boolean {
+  if (!name) return false;
+  if (name === 'synopsis' || name === 'wp.facts' || name === 'oa.facts') return true;
+  return /\.(event|particulars|date|heading|title|name|address|customText|para2|firstPrayer)$/.test(name);
+}
 
 function cloneValue<T>(val: T): T {
   return cloneDeepWith(val, (v) => {
@@ -93,17 +100,18 @@ export function useUndoRedo(form: UseFormReturn<DraftoProject>) {
   }, [form, syncFlags]);
 
   useEffect(() => {
-    const subscription = watch(() => {
+    const subscription = watch((_values, info) => {
       if (isUndoRedoRef.current) return;
 
       if (timerRef.current) {
         clearTimeout(timerRef.current);
       }
 
+      const delay = isSingleTextEditPath(info?.name) ? TEXT_DEBOUNCE_MS : STRUCTURAL_DEBOUNCE_MS;
       timerRef.current = setTimeout(() => {
         timerRef.current = null;
         commitCurrentSnapshot();
-      }, DEBOUNCE_MS);
+      }, delay);
     });
 
     const handleResetHistory = () => {

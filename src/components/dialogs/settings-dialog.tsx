@@ -76,7 +76,7 @@ function CourtPillGroup<T extends string>({
   options: { value: T; label: string; tag?: CourtTag }[];
 }) {
   return (
-    <div className="flex items-center gap-1 p-1 bg-muted/40 rounded-lg border mb-3 overflow-x-auto shrink-0">
+    <div className="flex flex-wrap items-center gap-1 p-1 bg-muted/40 rounded-lg border mb-3 shrink-0">
       {options.map((opt) => {
         const isSelected = value === opt.value;
         return (
@@ -769,6 +769,57 @@ const SignatureLiabilityNote = () => (
 );
 
 export function SettingsDialog({ children }: { children: React.ReactNode }) {
+  const [open, setOpen] = useState(false);
+  const [initialSection, setInitialSection] = useState<SettingsSection>('app-ui');
+
+  // Apply persisted UI/input fonts & theme once on app mount without mounting
+  // the 3,600-line Settings dialog body while closed.
+  useEffect(() => {
+    const s = getSettings();
+    applyUiFont(s.uiFont || DEFAULT_UI_FONT);
+    applyUiFontSize(s.uiFontSize ?? DEFAULT_UI_FONT_SIZE);
+    applyInputFont(s.inputFont || DEFAULT_INPUT_FONT);
+    applyInputFontSize(s.inputFontSize ?? DEFAULT_INPUT_FONT_SIZE);
+    const savedTheme = typeof window !== 'undefined' ? (localStorage.getItem("theme") || "light") : "light";
+    if (savedTheme === "dark") document.documentElement.classList.add("dark");
+    else document.documentElement.classList.remove("dark");
+  }, []);
+
+  // Allow any Mayur button across the app to open Settings directly to a tab
+  useEffect(() => {
+    const handler = (e: Event) => {
+      const detail = (e as CustomEvent<{ section?: SettingsSection }>).detail;
+      let targetSection: SettingsSection = detail?.section || 'customize';
+      if (targetSection === 'support') targetSection = 'about';
+      else if (targetSection === 'interface') targetSection = 'app-ui';
+      else if (['headings', 'slp', 'sc-wp', 'wp', 'oa'].includes(targetSection)) targetSection = 'formatting';
+      setInitialSection(targetSection);
+      setOpen(true);
+    };
+    window.addEventListener('drafto-open-settings', handler);
+    return () => window.removeEventListener('drafto-open-settings', handler);
+  }, []);
+
+  return (
+    <Dialog open={open} onOpenChange={(next) => { if (next) setInitialSection('app-ui'); setOpen(next); }}>
+      <DialogTrigger asChild>{children}</DialogTrigger>
+      {open && (
+        <SettingsDialogModal
+          initialSection={initialSection}
+          onClose={() => setOpen(false)}
+        />
+      )}
+    </Dialog>
+  );
+}
+
+function SettingsDialogModal({
+  initialSection,
+  onClose,
+}: {
+  initialSection: SettingsSection;
+  onClose: () => void;
+}) {
   const { toast } = useToast();
   // Subscription facts for the Support page (plan, status, covered courts).
   const {
@@ -777,8 +828,9 @@ export function SettingsDialog({ children }: { children: React.ReactNode }) {
     refresh: refreshEntitlement,
     openManageSubscription,
   } = useEntitlement();
-  const [open, setOpen] = useState(false);
-  const [selectedSection, setSelectedSection] = useState<SettingsSection>('about');
+  const open = true;
+  const setOpen = (next: boolean) => { if (!next) onClose(); };
+  const [selectedSection, setSelectedSection] = useState<SettingsSection>(initialSection);
   const [formattingCourt, setFormattingCourt] = useState<'all' | 'slp' | 'sc-wp' | 'wp' | 'oa'>('all');
   const [paperbookCourt, setPaperbookCourt] = useState<'all' | 'slp' | 'sc-wp' | 'wp' | 'oa'>('all');
   const [advocateCourt, setAdvocateCourt] = useState<'sc' | 'wp' | 'oa'>('sc');
@@ -1265,63 +1317,80 @@ export function SettingsDialog({ children }: { children: React.ReactNode }) {
     }
   }, [open]);
 
-  // Register auto-update event listeners
+  // Register auto-update event listeners with clean unsubscribe
   useEffect(() => {
     if (!window.electron) return;
     window.electron.auGetState?.().then((s: { status: string; version: string | null } | null) => { if (!s) return; if (s.version) setUpdateVersion(s.version); if (s.status === 'downloaded' || s.status === 'downloading' || s.status === 'available') setUpdateStatus(s.status as any); });
-    window.electron.onAuUpdateAvailable?.((info: { version: string }) => {
-      userCheckInProgress.current = false;
-      setUpdateVersion(info.version);
-      setUpdateStatus('downloading');
-    });
-    window.electron.onAuUpdateNotAvailable?.(() => {
-      // Only surface "up-to-date" if the user explicitly asked
-      if (userCheckInProgress.current) {
-        setUpdateStatus('up-to-date');
-      }
-      userCheckInProgress.current = false;
-    });
-    window.electron.onAuDownloadProgress?.((prog: { percent: number }) => {
-      setDownloadPercent(Math.round(prog.percent));
-      setUpdateStatus('downloading');
-    });
-    window.electron.onAuUpdateDownloaded?.(() => {
-      setUpdateStatus('downloaded');
-    });
-    window.electron.onAuError?.(() => {
-      // Silently ignore background startup errors; only show error for user-initiated checks
-      if (userCheckInProgress.current) {
-        setUpdateStatus('error');
+    const disposers: Array<(() => void) | void> = [
+      window.electron.onAuUpdateAvailable?.((info: { version: string }) => {
         userCheckInProgress.current = false;
+        setUpdateVersion(info.version);
+        setUpdateStatus('downloading');
+      }),
+      window.electron.onAuUpdateNotAvailable?.(() => {
+        if (userCheckInProgress.current) {
+          setUpdateStatus('up-to-date');
+        }
+        userCheckInProgress.current = false;
+      }),
+      window.electron.onAuDownloadProgress?.((prog: { percent: number }) => {
+        setDownloadPercent(Math.round(prog.percent));
+        setUpdateStatus('downloading');
+      }),
+      window.electron.onAuUpdateDownloaded?.(() => {
+        setUpdateStatus('downloaded');
+      }),
+      window.electron.onAuError?.(() => {
+        if (userCheckInProgress.current) {
+          setUpdateStatus('error');
+          userCheckInProgress.current = false;
+        }
+      }),
+    ];
+    return () => {
+      for (const dispose of disposers) {
+        if (typeof dispose === 'function') dispose();
       }
-    });
+    };
   }, []);
 
-  // Snapshot of the persisted state captured when the dialog opens, so Cancel
-  // (button, Escape, or clicking outside) can fully discard unsaved edits —
-  // including the ones that were applied live (fonts, theme).
-  const openSnapshotRef = useRef<{ settings: SettingsData; theme: string; headingSettings: HeadingSettings } | null>(null);
+  // Capture persisted state on modal mount so Cancel (or Escape/backdrop close)
+  // fully reverts live-applied edits (fonts, theme, heading styles).
+  const openSnapshotRef = useRef<{ settings: SettingsData; theme: string; headingSettings: HeadingSettings }>({
+    settings: getSettings(),
+    theme: typeof window !== 'undefined' ? (localStorage.getItem("theme") || "light") : "light",
+    headingSettings: getHeadingSettings(),
+  });
+  const savedRef = useRef(false);
 
   const revertUnsaved = () => {
     const snap = openSnapshotRef.current;
     if (!snap) return;
     setSettings(snap.settings);
-    setTheme(snap.theme); // its effect re-applies the class AND rewrites localStorage('theme')
-    if (snap.headingSettings) setHeadingSettings(snap.headingSettings);
+    setTheme(snap.theme);
+    setHeadingSettings(snap.headingSettings);
     applyUiFont(snap.settings.uiFont);
     applyUiFontSize(snap.settings.uiFontSize);
     applyInputFont(snap.settings.inputFont);
     applyInputFontSize(snap.settings.inputFontSize);
   };
 
-  // Snapshot on open; discard-and-revert on any close that isn't a Save.
+  useEffect(() => {
+    return () => {
+      if (!savedRef.current) revertUnsaved();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const handleOpenChange = (o: boolean) => {
-    if (o) openSnapshotRef.current = { settings, theme, headingSettings };
-    else revertUnsaved();
-    setOpen(o);
+    if (!o) {
+      if (!savedRef.current) revertUnsaved();
+      onClose();
+    }
   };
 
   const handleSave = () => {
+    savedRef.current = true;
     localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
     saveHeadingSettings(headingSettings);
     window.dispatchEvent(new CustomEvent('drafto-settings-changed'));
@@ -1843,26 +1912,10 @@ export function SettingsDialog({ children }: { children: React.ReactNode }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, selectedSection]);
 
-  // Allow any Mayur button across the app to open Settings directly to the Mayur (AI) tab
+  // Sync section if external opener updates initialSection while already open
   useEffect(() => {
-    const handler = (e: Event) => {
-      const detail = (e as CustomEvent<{ section?: SettingsSection }>).detail;
-      if (!open) {
-        const current = getSettings();
-        const currentTheme = typeof window !== 'undefined' ? (localStorage.getItem("theme") || "light") : "light";
-        openSnapshotRef.current = { settings: current, theme: currentTheme };
-        setSettings(current);
-      }
-      let targetSection = detail?.section || 'customize';
-      if (targetSection === 'support') targetSection = 'about';
-      else if (targetSection === 'interface') targetSection = 'app-ui';
-      else if (['headings', 'slp', 'sc-wp', 'wp', 'oa'].includes(targetSection)) targetSection = 'formatting';
-      setSelectedSection(targetSection);
-      setOpen(true);
-    };
-    window.addEventListener('drafto-open-settings', handler);
-    return () => window.removeEventListener('drafto-open-settings', handler);
-  }, [open]);
+    setSelectedSection(initialSection);
+  }, [initialSection]);
 
   const handleReachOut = () => {
     const url = "https://drafto.quindoph.com/support";
@@ -1874,9 +1927,7 @@ export function SettingsDialog({ children }: { children: React.ReactNode }) {
   };
 
   return (
-    <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogTrigger asChild>{children}</DialogTrigger>
-      <DialogContent className="settings-dialog-content max-w-2xl flex flex-col text-[12px]" style={{ height: 'min(520px, calc(100vh - 4rem))' }}>
+      <DialogContent className="settings-dialog-content max-w-4xl flex flex-col text-[12px]" style={{ height: 'min(620px, calc(100vh - 3rem))' }}>
         <DialogHeader className="shrink-0 pb-2">
           <DialogTitle>Settings</DialogTitle>
         </DialogHeader>
@@ -4934,7 +4985,6 @@ export function SettingsDialog({ children }: { children: React.ReactNode }) {
           <Button onClick={handleSave}>Save Settings</Button>
         </div>
       </DialogContent>
-    </Dialog>
   );
 }
 

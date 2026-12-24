@@ -20,6 +20,15 @@ const {
 // ── Environment ─────────────────────────────────────────────────────────────
 const isDev = !app.isPackaged;
 
+// Sandbox-safe synchronous hostname lookup for preload.js
+ipcMain.on("get-device-hostname", (event) => {
+  try {
+    event.returnValue = os.hostname() || "";
+  } catch {
+    event.returnValue = "";
+  }
+});
+
 // ── Project file extensions ───────────────────────────────────────────────────
 // .drafto = SLP; .scappeal = Statutory Appeal; .scwp = SC Writ Petition;
 // .scpil = SC PIL; .dhcwp = Delhi HC Writ Petition; .catoa = CAT OA.

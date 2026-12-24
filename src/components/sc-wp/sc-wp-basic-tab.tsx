@@ -251,7 +251,7 @@ export function ScWpBasicTab() {
                         name="deponent.name"
                         render={({ field }) => (
                           <FormItem className="inline-block">
-                            <FormControl><Input {...field} placeholder="Name" className="h-7 px-2 w-[150px]" /></FormControl>
+                            <FormControl><Input {...field} placeholder="Name" className="h-7 px-2 w-[220px]" /></FormControl>
                           </FormItem>
                         )}
                       />,
@@ -260,12 +260,13 @@ export function ScWpBasicTab() {
                         name="deponent.relationship"
                         render={({ field }) => (
                           <FormItem className="inline-block">
-                            <Select onValueChange={field.onChange} defaultValue={field.value}>
-                              <FormControl><SelectTrigger className="h-7 px-2 w-[120px]"><SelectValue /></SelectTrigger></FormControl>
+                            <Select onValueChange={field.onChange} value={field.value}>
+                              <FormControl><SelectTrigger className="h-7 px-2 w-[125px]"><SelectValue /></SelectTrigger></FormControl>
                               <SelectContent>
                                 <SelectItem value="son of">son of</SelectItem>
                                 <SelectItem value="daughter of">daughter of</SelectItem>
                                 <SelectItem value="wife of">wife of</SelectItem>
+                                <SelectItem value="husband of">husband of</SelectItem>
                               </SelectContent>
                             </Select>
                           </FormItem>
@@ -276,7 +277,7 @@ export function ScWpBasicTab() {
                         name="deponent.fatherName"
                         render={({ field }) => (
                           <FormItem className="inline-block">
-                            <FormControl><Input {...field} placeholder="Father's Name" className="h-7 px-2 w-[150px]" /></FormControl>
+                            <FormControl><Input {...field} placeholder="Father's / Spouse's Name" className="h-7 px-2 w-[180px]" /></FormControl>
                           </FormItem>
                         )}
                       />,
@@ -286,7 +287,7 @@ export function ScWpBasicTab() {
                         name="deponent.age"
                         render={({ field }) => (
                           <FormItem className="inline-block">
-                            <FormControl><Input {...field} placeholder="Age" className="h-7 px-2 w-[50px]" /></FormControl>
+                            <FormControl><Input {...field} placeholder="Age" className="h-7 px-2 w-[55px]" /></FormControl>
                           </FormItem>
                         )}
                       />
@@ -295,8 +296,8 @@ export function ScWpBasicTab() {
                         control={form.control}
                         name="deponent.address"
                         render={({ field }) => (
-                          <FormItem className="inline-block flex-grow">
-                            <FormControl><Textarea {...field} ref={(el) => { field.ref(el); if (el) { el.style.height = 'auto'; el.style.height = el.scrollHeight + 'px'; } }} rows={1} className="px-2 min-h-0 text-xs overflow-hidden resize-none" onInput={(e) => { const t = e.currentTarget; t.style.height = 'auto'; t.style.height = t.scrollHeight + 'px'; }} /></FormControl>
+                          <FormItem className="inline-block flex-grow min-w-[220px]">
+                            <FormControl><Textarea {...field} placeholder="Address" ref={(el) => { field.ref(el); if (el) { el.style.height = 'auto'; el.style.height = el.scrollHeight + 'px'; } }} rows={1} className="px-2 min-h-0 text-xs overflow-hidden resize-none" onInput={(e) => { const t = e.currentTarget; t.style.height = 'auto'; t.style.height = t.scrollHeight + 'px'; }} /></FormControl>
                           </FormItem>
                         )}
                       />,
@@ -316,7 +317,7 @@ export function ScWpBasicTab() {
                         name="deponent.role"
                         render={({ field }) => (
                           <FormItem className="inline-block">
-                            <Select onValueChange={field.onChange} defaultValue={field.value}>
+                            <Select onValueChange={field.onChange} value={field.value}>
                               <FormControl><SelectTrigger className="h-7 px-2 w-[240px]"><SelectValue /></SelectTrigger></FormControl>
                               <SelectContent>
                                 <SelectItem value="Petitioner">Petitioner</SelectItem>
