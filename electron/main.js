@@ -1351,8 +1351,8 @@ ipcMain.handle("write-lock-file", (_event, filePath) => {
     try { if (fs.existsSync(activeLockFilePath)) fs.unlinkSync(activeLockFilePath); } catch {}
     activeLockFilePath = null;
   }
-  // Check for an existing, non-stale lock
-  if (fs.existsSync(lockPath)) {
+  // Check for an existing, non-stale lock held by someone else (allow our own 5-min heartbeat)
+  if (fs.existsSync(lockPath) && activeLockFilePath !== lockPath) {
     try {
       const existing = JSON.parse(fs.readFileSync(lockPath, "utf-8"));
       if (Date.now() - existing.since < LOCK_STALE_MS) {
@@ -1360,12 +1360,34 @@ ipcMain.handle("write-lock-file", (_event, filePath) => {
       }
     } catch {}
   }
-  fs.writeFileSync(lockPath, JSON.stringify({
-    user: os.userInfo().username,
-    since: Date.now(),
-  }), "utf-8");
-  activeLockFilePath = lockPath;
+  try {
+    fs.writeFileSync(lockPath, JSON.stringify({
+      user: os.userInfo().username,
+      since: Date.now(),
+    }), "utf-8");
+    activeLockFilePath = lockPath;
+  } catch {}
   return { locked: false };
+});
+
+ipcMain.handle("scan-folder-pdfs", (_event, folderPath) => {
+  if (!folderPath || typeof folderPath !== "string" || !fs.existsSync(folderPath)) return [];
+  const results = [];
+  const walk = (dir, depth) => {
+    if (depth > 3 || results.length > 2000) return;
+    let entries;
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const ent of entries) {
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) {
+        if (!ent.name.startsWith(".")) walk(full, depth + 1);
+      } else if (ent.isFile() && ent.name.toLowerCase().endsWith(".pdf")) {
+        results.push({ name: ent.name, path: full });
+      }
+    }
+  };
+  walk(folderPath, 0);
+  return results;
 });
 
 ipcMain.handle("delete-lock-file", (_event, filePath) => {

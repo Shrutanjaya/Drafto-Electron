@@ -20,7 +20,9 @@ import {
   FileUp,
   Pencil,
   Home,
+  Archive,
 } from "lucide-react";
+import { attachRelativePaths, resolveAgainstProject, baseNameOf, exportPortablePack } from "@/lib/utils/portable-paths";
 import { saveAs } from "file-saver";
 
 import { Button } from "@/components/ui/button";
@@ -548,6 +550,19 @@ export function Header({
   const [savingBeforeContinue, setSavingBeforeContinue] = useState(false);
   const pendingUnsavedActionRef = useRef<(() => void | Promise<void>) | null>(null);
 
+  // OneDrive / shared-drive conflict guard + 5-min lock heartbeat
+  const lastKnownMtimeRef = useRef<number | null>(null);
+  const [conflictDialogOpen, setConflictDialogOpen] = useState(false);
+  const pendingConflictSaveRef = useRef<{ jsonString: string; targetRev: number; silent: boolean } | null>(null);
+
+  useEffect(() => {
+    if (!currentFilePath || !window.electron?.writeLockFile) return;
+    const id = setInterval(() => {
+      window.electron?.writeLockFile?.(currentFilePath).catch(() => {});
+    }, 5 * 60 * 1000);
+    return () => clearInterval(id);
+  }, [currentFilePath]);
+
   const guardUnsaved = (action: () => void | Promise<void>) => {
     if (dirtyRevRef.current <= savedRevRef.current) {
       void action();
@@ -800,14 +815,26 @@ export function Header({
       const data = form.getValues();
       const petitionerName = projectName;
 
-      // Extract file paths and serialize (File objects are stripped; paths are preserved)
+      // Extract file paths and attach companion relative paths for cross-laptop portability
       const dataWithPaths = extractFilePaths(data);
+      attachRelativePaths(dataWithPaths, currentFilePath);
       const jsonString = JSON.stringify(dataWithPaths, null, 2);
 
-      // Shared-path save (overwrite file in-place atomically)
+      // Shared-path save (overwrite file in-place atomically, with OneDrive mtime conflict guard)
       if (currentFilePath && window.electron?.saveProjectToPath) {
+        if (lastKnownMtimeRef.current !== null && window.electron.getFileMtime) {
+          const diskMtime = await window.electron.getFileMtime(currentFilePath).catch(() => null);
+          if (diskMtime !== null && diskMtime > lastKnownMtimeRef.current + 2000) {
+            pendingConflictSaveRef.current = { jsonString, targetRev, silent };
+            setConflictDialogOpen(true);
+            return false;
+          }
+        }
         try {
           await window.electron.saveProjectToPath({ filePath: currentFilePath, content: jsonString });
+          if (window.electron.getFileMtime) {
+            lastKnownMtimeRef.current = await window.electron.getFileMtime(currentFilePath).catch(() => Date.now());
+          }
           finishSuccess();
           return true;
         } catch (err) {
@@ -1012,7 +1039,7 @@ export function Header({
       }
       const content = await window.electron.loadProjectFromPath(filePath);
       const data = JSON.parse(content);
-      if (window.electron.readFileByPath) await restoreFilesFromPaths(data);
+      if (window.electron.readFileByPath) await restoreFilesFromPaths(data, filePath);
       sanitizeLoadedProjectEnums(data);
       const validatedData = draftoProjectSchema.parse(data);
       bumpStaleAdvocateDates(validatedData);
@@ -1022,6 +1049,9 @@ export function Header({
       markClean();
       window.dispatchEvent(new CustomEvent('drafto-reset-history'));
       setCurrentFilePath(filePath);
+      if (window.electron.getFileMtime) {
+        lastKnownMtimeRef.current = await window.electron.getFileMtime(filePath).catch(() => Date.now());
+      }
       setNameOverride(null);
       noticeIfUncovered(validatedData);
       toast({ title: "Project Loaded", description: filePath.split(/[\\/]/).pop() });
@@ -1077,36 +1107,66 @@ export function Header({
 
   // Helper function to restore File objects from saved paths (Electron only).
   // restoreFileFromPath never throws — it returns null on any failure.  // Missing files are silently skipped; a single summary toast is shown at the end.
-  const restoreFilesFromPaths = async (data: any) => {
+  const restoreFilesFromPaths = async (data: any, projectFilePath?: string | null) => {
     if (!window.electron?.readFileByPath) return;
 
     const missing: string[] = [];
 
-    const tryRestore = async (filePath: string | undefined, label: string): Promise<File | null> => {
-      if (!filePath) return null;
-      const file = await restoreFileFromPath(filePath);
-      if (!file) {
-        console.warn(`[RESTORE] FAILED: "${filePath}" (${label})`);
-        missing.push(filePath.split('\\').pop() || filePath.split('/').pop() || filePath);
-        // The path stays in the project — it will resolve again on the machine
-        // the file lives on — but this session knows the document is not here,
-        // so nothing downstream reports it as attached. See lib/file-availability.
-        markFileUnavailable(filePath);
-      } else {
-        markFileAvailable(filePath);
+    const tryRestore = async (
+      filePath: string | undefined,
+      relPath: string | undefined,
+      label: string,
+      onResolvedPath?: (resolved: string) => void
+    ): Promise<File | null> => {
+      if (!filePath && !relPath) return null;
+      // 1. Try stored absolute path first
+      if (filePath) {
+        const file = await restoreFileFromPath(filePath);
+        if (file) {
+          markFileAvailable(filePath);
+          return file;
+        }
       }
-      return file;
+      // 2. Fallback: resolve companion relative path against opened project folder
+      if (projectFilePath && relPath) {
+        const relCandidate = resolveAgainstProject(projectFilePath, relPath);
+        if (relCandidate) {
+          const file = await restoreFileFromPath(relCandidate);
+          if (file) {
+            markFileAvailable(relCandidate);
+            onResolvedPath?.(relCandidate);
+            return file;
+          }
+        }
+      }
+      // 3. Fallback: check portable `annexures/<basename>` right next to the project file
+      if (projectFilePath && filePath) {
+        const bundledCandidate = resolveAgainstProject(projectFilePath, `annexures/${baseNameOf(filePath)}`);
+        if (bundledCandidate) {
+          const file = await restoreFileFromPath(bundledCandidate);
+          if (file) {
+            markFileAvailable(bundledCandidate);
+            onResolvedPath?.(bundledCandidate);
+            return file;
+          }
+        }
+      }
+      const display = filePath || relPath || "";
+      console.warn(`[RESTORE] FAILED: "${display}" (${label})`);
+      missing.push(display.split('\\').pop() || display.split('/').pop() || display);
+      if (filePath) markFileUnavailable(filePath);
+      return null;
     };
 
     const needsTypedOrTranslated = (copyType: string) =>
       copyType === 'true and typed copy' || copyType === 'true and translated copy';
 
-    const FILE_PAIRS: Array<[string, string]> = [
-      ["file", "filePath"],
-      ["typedOrTranslatedFile", "typedOrTranslatedFilePath"],
-      ["userFile", "userFilePath"],
-      ["receiptFile", "receiptFilePath"],
-      ["appendixFile", "appendixFilePath"],
+    const FILE_PAIRS: Array<[string, string, string]> = [
+      ["file", "filePath", "relativeFilePath"],
+      ["typedOrTranslatedFile", "typedOrTranslatedFilePath", "relativeTypedOrTranslatedFilePath"],
+      ["userFile", "userFilePath", "relativeUserFilePath"],
+      ["receiptFile", "receiptFilePath", "relativeReceiptFilePath"],
+      ["appendixFile", "appendixFilePath", "relativeAppendixFilePath"],
     ];
 
     const walkRestore = async (node: any, pathTrace: string): Promise<void> => {
@@ -1117,7 +1177,7 @@ export function Header({
         }
         return;
       }
-      for (const [fileKey, pathKey] of FILE_PAIRS) {
+      for (const [fileKey, pathKey, relKey] of FILE_PAIRS) {
         if (
           fileKey === "typedOrTranslatedFile" &&
           typeof node.copyType === "string" &&
@@ -1125,9 +1185,12 @@ export function Header({
         ) {
           continue;
         }
-        const fp = node[pathKey];
-        if (typeof fp === "string" && fp && !(node[fileKey] instanceof File)) {
-          node[fileKey] = await tryRestore(fp, `${pathTrace}.${fileKey}`);
+        const fp = typeof node[pathKey] === "string" ? node[pathKey] : undefined;
+        const rp = typeof node[relKey] === "string" ? node[relKey] : undefined;
+        if ((fp || rp) && !(node[fileKey] instanceof File)) {
+          node[fileKey] = await tryRestore(fp, rp, `${pathTrace}.${fileKey}`, (resolved) => {
+            node[pathKey] = resolved;
+          });
         }
       }
       for (const [k, v] of Object.entries(node)) {
@@ -1751,6 +1814,24 @@ export function Header({
             <DropdownMenuItem onSelect={() => setShowImportDialog(true)}>
               <FileUp className="mr-2 h-4 w-4" />Import Data from Project…
             </DropdownMenuItem>
+            <DropdownMenuItem
+              onSelect={async () => {
+                try {
+                  const raw = form.getValues();
+                  const serialized = extractFilePaths(raw);
+                  const res = await exportPortablePack(raw, serialized, projectName, projectExtensionFor(raw));
+                  toast({
+                    variant: "success",
+                    title: "Portable Pack Exported",
+                    description: `${res.fileName} (${res.fileCount} attached PDF${res.fileCount === 1 ? "" : "s"} bundled).`,
+                  });
+                } catch (err) {
+                  toast({ variant: "destructive", title: "Export Failed", description: String(err) });
+                }
+              }}
+            >
+              <Archive className="mr-2 h-4 w-4" />Export Portable Pack (.zip)
+            </DropdownMenuItem>
             <DropdownMenuSeparator />
             {currentFilePath && (
               <DropdownMenuItem disabled className="text-xs text-muted-foreground max-w-[280px] truncate">
@@ -2057,6 +2138,78 @@ export function Header({
             >
               {savingBeforeContinue && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />}
               Save &amp; Continue
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      {/* OneDrive / Shared-Drive File Conflict Guard */}
+      <AlertDialog open={conflictDialogOpen} onOpenChange={setConflictDialogOpen}>
+        <AlertDialogContent className="sm:max-w-[460px]">
+          <AlertDialogHeader>
+            <AlertDialogTitle>File changed on disk by another user</AlertDialogTitle>
+            <AlertDialogDescription className="text-xs leading-relaxed">
+              <span className="font-medium text-foreground">{currentFilePath?.split(/[\\/]/).pop()}</span> was modified on disk since you opened it (for example via OneDrive or a colleague&apos;s laptop). How would you like to proceed?
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter className="gap-2 sm:gap-2 flex-wrap">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={async () => {
+                setConflictDialogOpen(false);
+                const pending = pendingConflictSaveRef.current;
+                pendingConflictSaveRef.current = null;
+                if (!pending || !currentFilePath || !window.electron?.saveProjectToPath) return;
+                const ext = projectExtensionFor(form.getValues());
+                const dir = currentFilePath.replace(/[\\/][^\\/]+$/, "");
+                const copyStem = `${projectName} (Copy ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }).replace(/[:\s]/g, "-")})`;
+                const { path: copyPath } = await freeFilePath(dir, copyStem, ext);
+                await window.electron.saveProjectToPath({ filePath: copyPath, content: pending.jsonString });
+                setCurrentFilePath(copyPath);
+                lastKnownMtimeRef.current = await window.electron.getFileMtime?.(copyPath).catch(() => Date.now()) ?? Date.now();
+                savedRevRef.current = Math.max(savedRevRef.current, pending.targetRev);
+                dirtySinceRef.current = null;
+                setSaveStatusText(`Saved copy`);
+                toast({ variant: "success", title: "Saved as Copy", description: copyPath });
+              }}
+            >
+              Save as Copy
+            </Button>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={async () => {
+                setConflictDialogOpen(false);
+                pendingConflictSaveRef.current = null;
+                if (currentFilePath) {
+                  await handleLoadFromPath(currentFilePath, { skipConfirm: true });
+                }
+              }}
+            >
+              Reload Their Version
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              size="sm"
+              onClick={async () => {
+                setConflictDialogOpen(false);
+                const pending = pendingConflictSaveRef.current;
+                pendingConflictSaveRef.current = null;
+                if (!pending || !currentFilePath || !window.electron?.saveProjectToPath) return;
+                await window.electron.saveProjectToPath({ filePath: currentFilePath, content: pending.jsonString });
+                lastKnownMtimeRef.current = await window.electron.getFileMtime?.(currentFilePath).catch(() => Date.now()) ?? Date.now();
+                savedRevRef.current = Math.max(savedRevRef.current, pending.targetRev);
+                dirtySinceRef.current = null;
+                const timeStr = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+                setSaveStatusText(`Saved ${timeStr}`);
+                toast({ variant: "success", title: "Overwritten Disk Copy" });
+              }}
+            >
+              Overwrite Disk Copy
             </Button>
           </AlertDialogFooter>
         </AlertDialogContent>

@@ -42,6 +42,7 @@ interface ElectronAPI {
   readFileByPath: (filePath: string) => Promise<{ path: string; name: string; data: string; type: string } | null>;
   openFileDialog: () => Promise<{ path: string; name: string; data: string; type: string } | null>;
   selectDirectory: () => Promise<string | null>;
+  scanFolderPdfs?: (folderPath: string) => Promise<{ name: string; path: string }[]>;
 
   // Save files
   saveDocx: (data: { fileName: string; content: string; defaultPath?: string; projectFolder?: string }) => Promise<string | null>;

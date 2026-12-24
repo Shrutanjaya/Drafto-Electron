@@ -31,6 +31,7 @@ contextBridge.exposeInMainWorld("electron", {
   readFileByPath:   (filePath)   => ipcRenderer.invoke("read-file-by-path", filePath),
   openFileDialog:   ()           => ipcRenderer.invoke("open-file-dialog"),
   selectDirectory:  ()           => ipcRenderer.invoke("select-directory"),
+  scanFolderPdfs:   (folderPath) => ipcRenderer.invoke("scan-folder-pdfs", folderPath),
 
   // Save files
   saveDocx: (data) => ipcRenderer.invoke("save-docx", data),

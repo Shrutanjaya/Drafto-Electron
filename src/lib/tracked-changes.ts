@@ -365,3 +365,189 @@ export function applyChangeToValue(value: string, isHtml: boolean, change: Match
   }
   return value;
 }
+
+// ── Word Margin Comments (`word/comments.xml`) ───────────────────────────────
+export interface WordComment {
+  id: string;
+  author: string;
+  date?: string;
+  text: string;
+  anchorText?: string;
+  path?: string;
+  group?: SearchGroup;
+}
+
+export async function parseWordComments(buffer: ArrayBuffer): Promise<WordComment[]> {
+  const zip = await JSZip.loadAsync(buffer);
+  const commentsEntry = zip.file("word/comments.xml");
+  if (!commentsEntry) return [];
+
+  const commentsXml = await commentsEntry.async("string");
+  const cDoc = new DOMParser().parseFromString(commentsXml, "application/xml");
+  const cNodes = Array.from(cDoc.getElementsByTagName("*")).filter((el) => el.localName === "comment");
+  if (!cNodes.length) return [];
+
+  // Map comment id -> anchored paragraph text from word/document.xml
+  const anchorById = new Map<string, string>();
+  const docEntry = zip.file("word/document.xml");
+  if (docEntry) {
+    const docXml = await docEntry.async("string");
+    const dDoc = new DOMParser().parseFromString(docXml, "application/xml");
+    const paras = Array.from(dDoc.getElementsByTagName("*")).filter((el) => el.localName === "p");
+    for (const p of paras) {
+      const markers = Array.from(p.getElementsByTagName("*")).filter(
+        (el) => el.localName === "commentRangeStart" || el.localName === "commentReference"
+      );
+      if (!markers.length) continue;
+      const paraText = collapse(extractParaText(p, "accepted"));
+      for (const m of markers) {
+        const cid = m.getAttribute("w:id") || m.getAttribute("id");
+        if (cid && paraText && !anchorById.has(cid)) {
+          anchorById.set(cid, paraText);
+        }
+      }
+    }
+  }
+
+  const out: WordComment[] = [];
+  for (const c of cNodes) {
+    const id = c.getAttribute("w:id") || c.getAttribute("id") || `c_${out.length}`;
+    const author = c.getAttribute("w:author") || c.getAttribute("author") || "Reviewer";
+    const date = c.getAttribute("w:date") || c.getAttribute("date") || undefined;
+    const text = collapse(extractParaText(c, "accepted"));
+    if (!text) continue;
+    out.push({
+      id,
+      author,
+      date,
+      text,
+      anchorText: anchorById.get(id),
+    });
+  }
+  return out;
+}
+
+export function matchWordComments(values: unknown, comments: WordComment[]): WordComment[] {
+  if (!comments.length) return [];
+  const fields = buildSearchableFields(values as any);
+  const getVal = (path: string): string | undefined => {
+    const v = path.split(".").reduce<any>((acc, k) => (acc == null ? undefined : acc[k]), values);
+    return typeof v === "string" ? v : undefined;
+  };
+  const prepared = fields
+    .map((f) => {
+      const raw = getVal(f.path);
+      if (!raw) return null;
+      const plain = f.isHtml ? stripHtml(raw) : collapse(raw);
+      return plain ? { field: f, plain } : null;
+    })
+    .filter((x): x is { field: (typeof fields)[number]; plain: string } => x !== null);
+
+  return comments.map((c) => {
+    if (!c.anchorText) return c;
+    const anchorLower = c.anchorText.toLowerCase();
+    // Exact substring or first-40-chars prefix match
+    const probe = anchorLower.slice(0, 48);
+    let best: (typeof prepared)[number] | null = null;
+    for (const p of prepared) {
+      const pl = p.plain.toLowerCase();
+      if (pl.includes(anchorLower) || anchorLower.includes(pl) || (probe.length >= 16 && pl.includes(probe))) {
+        if (!best || p.plain.length < best.plain.length) best = p;
+      }
+    }
+    return best ? { ...c, path: best.field.path, group: best.field.group } : c;
+  });
+}
+
+// ── Untracked Senior DOCX Comparison (when Track Changes was left OFF) ───────
+function tokenizeWords(s: string): Set<string> {
+  return new Set(
+    s
+      .toLowerCase()
+      .replace(/[^a-z0-9\s]/g, " ")
+      .split(/\s+/)
+      .filter((w) => w.length >= 3)
+  );
+}
+
+function jaccardSimilarity(a: Set<string>, b: Set<string>): number {
+  if (a.size === 0 || b.size === 0) return 0;
+  let inter = 0;
+  for (const w of a) if (b.has(w)) inter++;
+  const union = a.size + b.size - inter;
+  return union === 0 ? 0 : inter / union;
+}
+
+/**
+ * Fallback when a returned `.docx` has zero `<w:ins>`/`<w:del>` revisions:
+ * compares every substantial paragraph in the Word doc against Drafto's fields
+ * using token-set similarity to surface Senior's untracked prose edits.
+ */
+export async function parseUntrackedDiffChanges(
+  buffer: ArrayBuffer,
+  values: unknown
+): Promise<MatchedChange[]> {
+  const zip = await JSZip.loadAsync(buffer);
+  const entry = zip.file("word/document.xml");
+  if (!entry) return [];
+  const xml = await entry.async("string");
+  const doc = new DOMParser().parseFromString(xml, "application/xml");
+  const paras = Array.from(doc.getElementsByTagName("*"))
+    .filter((el) => el.localName === "p")
+    .map((p) => collapse(extractParaText(p, "accepted")))
+    .filter((t) => t.length >= 25);
+
+  if (!paras.length) return [];
+
+  const fields = buildSearchableFields(values as any);
+  const getVal = (path: string): string | undefined => {
+    const v = path.split(".").reduce<any>((acc, k) => (acc == null ? undefined : acc[k]), values);
+    return typeof v === "string" ? v : undefined;
+  };
+
+  const docEntries = paras.map((text) => ({ text, tokens: tokenizeWords(text) }));
+  const matched: MatchedChange[] = [];
+  let idx = 0;
+
+  for (const f of fields) {
+    const raw = getVal(f.path);
+    if (!raw) continue;
+    const plain = f.isHtml ? stripHtml(raw) : collapse(raw);
+    if (plain.length < 25) continue;
+
+    // Skip if exact match already exists in the Word doc (unedited!)
+    if (docEntries.some((d) => d.text === plain || d.text.includes(plain))) continue;
+
+    const fieldTokens = tokenizeWords(plain);
+    if (fieldTokens.size < 4) continue;
+
+    let bestDoc: (typeof docEntries)[number] | null = null;
+    let bestSim = 0;
+    for (const d of docEntries) {
+      // Rough length guard to prevent matching tiny headings to huge paragraphs
+      const ratio = Math.min(d.text.length, plain.length) / Math.max(d.text.length, plain.length);
+      if (ratio < 0.45) continue;
+      const sim = jaccardSimilarity(fieldTokens, d.tokens);
+      if (sim > bestSim) {
+        bestSim = sim;
+        bestDoc = d;
+      }
+    }
+
+    if (bestDoc && bestSim >= 0.55 && bestSim < 0.995 && bestDoc.text !== plain) {
+      const ctx = computeContextualDiff(plain, bestDoc.text);
+      matched.push({
+        id: `ut_${idx++}`,
+        original: plain,
+        accepted: bestDoc.text,
+        ...(ctx ? { diffOriginal: ctx.diffOriginal, diffAccepted: ctx.diffAccepted } : {}),
+        authors: ["Untracked edit"],
+        path: f.path,
+        group: f.group,
+        isHtml: f.isHtml,
+      });
+    }
+  }
+
+  return matched;
+}

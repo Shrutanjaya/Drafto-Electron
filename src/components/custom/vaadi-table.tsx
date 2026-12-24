@@ -9,7 +9,7 @@ import {
   FormItem,
 } from "@/components/ui/form"
 import { Button } from "@/components/ui/button"
-import { PlusCircle, Trash2, GripVertical } from "lucide-react"
+import { PlusCircle, Trash2, GripVertical, Copy } from "lucide-react"
 import {
   DndContext,
   closestCenter,
@@ -96,6 +96,7 @@ const SortableCard = ({
   index,
   name,
   onRemove,
+  onDuplicate,
   showPosition = true,
   showThrough = false,
   throughPlaceholder,
@@ -106,6 +107,7 @@ const SortableCard = ({
   index: number;
   name: string;
   onRemove: () => void;
+  onDuplicate: () => void;
   showPosition?: boolean;
   showThrough?: boolean;
   throughPlaceholder?: string;
@@ -173,7 +175,18 @@ const SortableCard = ({
           type="button"
           variant="ghost"
           size="icon"
-          className="h-6 w-6 text-destructive hover:text-destructive"
+          className="h-6 w-6 text-muted-foreground hover:text-foreground cursor-pointer"
+          title="Duplicate party (copies address & designation)"
+          onClick={onDuplicate}
+        >
+          <Copy className="h-3.5 w-3.5" />
+        </Button>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          className="h-6 w-6 text-destructive hover:text-destructive cursor-pointer"
+          title="Remove party"
           onClick={onRemove}
         >
           <Trash2 className="h-3.5 w-3.5" />
@@ -245,6 +258,20 @@ function VaadiTableInner({ name, disabled = false, showPosition = true, showThro
     form.setValue(name as any, [...before, item] as any, { shouldDirty: true });
   };
 
+  const duplicateAt = (index: number) => {
+    const before = snapshotParties();
+    const src = before[index];
+    if (!src) return;
+    const copy = {
+      ...src,
+      id: `vaadi_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      name: "",
+    };
+    const next = [...before.slice(0, index + 1), copy, ...before.slice(index + 1)];
+    append(copy as any);
+    form.setValue(name as any, next as any, { shouldDirty: true });
+  };
+
   const sensors = useSensors(
     useSensor(PointerSensor),
     useSensor(KeyboardSensor, {
@@ -285,6 +312,7 @@ function VaadiTableInner({ name, disabled = false, showPosition = true, showThro
                     index={index}
                     name={name}
                     onRemove={() => removeAt(index)}
+                    onDuplicate={() => duplicateAt(index)}
                     showPosition={showPosition}
                     showThrough={showThrough}
                     showPilDetails={showPilDetails}

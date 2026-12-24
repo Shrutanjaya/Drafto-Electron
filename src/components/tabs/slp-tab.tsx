@@ -23,6 +23,7 @@ import { SectionDialog } from "@/components/custom/section-dialog";
 import { EditorToolbar } from "../custom/editor-toolbar";
 import { SectionPillStrip } from "@/components/custom/section-pill-strip";
 import { SectionTunePopover } from "@/components/custom/section-tune-popover";
+import { SectionPageStats } from "@/components/custom/section-page-stats";
 import { EditorProvider } from "@/components/custom/editor-provider";
 import { BadhiyaBox } from "../custom/badhiya-box";
 import { FormControl, FormField, FormItem } from "../ui/form";
@@ -522,6 +523,7 @@ export function SlpTab() {
             <DeclarationsDialog />
           )}
 
+          <SectionPageStats court="slp" />
           <div className="flex-grow"></div>
           <EditorToolbar />
         </div>

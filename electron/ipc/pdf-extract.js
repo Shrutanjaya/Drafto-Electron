@@ -810,10 +810,100 @@ async function extractRichPdf(pdfPath) {
     page.cleanup();
   }
 
-  // If macOS Vision OCR is available and some pages were scanned, recover them
-  if (scannedPages.length > 0 && macSupportsVision()) {
+function findWindowsPythonAndTesseract() {
+  if (process.platform !== "win32") return null;
+  const local = process.env.LOCALAPPDATA || "";
+  const appRoot = path.join(__dirname, "..", "..");
+  const resRoot = process.resourcesPath || appRoot;
+  const tessCandidates = [
+    path.join(appRoot, "python", "tesseract", "tesseract.exe"),
+    path.join(resRoot, "python", "tesseract", "tesseract.exe"),
+    "C:\\Program Files\\Tesseract-OCR\\tesseract.exe",
+    "C:\\Program Files (x86)\\Tesseract-OCR\\tesseract.exe",
+    path.join(local, "Programs", "Tesseract-OCR", "tesseract.exe"),
+  ];
+  const tesseractExe = tessCandidates.find((c) => fs.existsSync(c));
+  if (!tesseractExe) return null;
+
+  const pyCandidates = [
+    path.join(appRoot, "python", "python.exe"),
+    path.join(resRoot, "python", "python.exe"),
+    "python",
+    "py",
+  ];
+  const pythonCmd = pyCandidates.find((c) => c === "python" || c === "py" || fs.existsSync(c));
+  if (!pythonCmd) return null;
+  return { pythonCmd, tesseractExe, tesseractDir: path.dirname(tesseractExe) };
+}
+
+function recognisePdfPagesWindows(pdfPath, pageNumbers) {
+  return new Promise((resolve) => {
+    const tools = findWindowsPythonAndTesseract();
+    if (!tools || !pageNumbers || !pageNumbers.length) return resolve({});
+    const { spawn } = require("child_process");
+    // Cap batch to 40 pages per file so Mayur intake stays responsive
+    const pagesArg = pageNumbers.slice(0, 40).join(",");
+    const pyCode = [
+      "import sys, io, json, fitz, pytesseract",
+      "from PIL import Image",
+      "pytesseract.pytesseract.tesseract_cmd = sys.argv[3]",
+      "doc = fitz.open(sys.argv[1])",
+      "pages = [int(x) for x in sys.argv[2].split(',') if x.strip()]",
+      "mat = fitz.Matrix(180/72, 180/72)",
+      "out = {}",
+      "for pno in pages:",
+      "    if 1 <= pno <= len(doc):",
+      "        try:",
+      "            pix = doc[pno-1].get_pixmap(matrix=mat, colorspace=fitz.csRGB)",
+      "            txt = pytesseract.image_to_string(Image.open(io.BytesIO(pix.tobytes('png'))), lang='eng').strip()",
+      "            if txt: out[str(pno)] = txt",
+      "        except Exception: pass",
+      "print(json.dumps(out))",
+    ].join("\n");
+
+    const env = {
+      ...process.env,
+      TESSDATA_PREFIX: path.join(tools.tesseractDir, "tessdata"),
+      TESSERACT_EXE: tools.tesseractExe,
+    };
+    let stdout = "";
+    const proc = spawn(tools.pythonCmd, ["-c", pyCode, pdfPath, pagesArg, tools.tesseractExe], {
+      env,
+      windowsHide: true,
+    });
+    const timer = setTimeout(() => { try { proc.kill(); } catch {} resolve({}); }, 180000);
+    proc.stdout.on("data", (d) => { stdout += d.toString(); });
+    proc.on("error", () => { clearTimeout(timer); resolve({}); });
+    proc.on("close", (code) => {
+      clearTimeout(timer);
+      if (code !== 0) return resolve({});
+      try {
+        const parsed = JSON.parse(stdout.trim());
+        const mapped = {};
+        for (const [k, v] of Object.entries(parsed || {})) mapped[Number(k)] = v;
+        resolve(mapped);
+      } catch {
+        resolve({});
+      }
+    });
+  });
+}
+
+async function recognisePdfPagesCrossPlatform(pdfPath, pageNumbers) {
+  if (!pageNumbers || pageNumbers.length === 0) return {};
+  if (macSupportsVision()) {
+    return recognisePdfPages(pdfPath, pageNumbers);
+  }
+  if (process.platform === "win32") {
+    return recognisePdfPagesWindows(pdfPath, pageNumbers);
+  }
+  return {};
+}
+
+  // If local OCR (macOS Vision or Windows Tesseract) is available and some pages were scanned, recover them
+  if (scannedPages.length > 0) {
     try {
-      const recognised = await recognisePdfPages(pdfPath, scannedPages);
+      const recognised = await recognisePdfPagesCrossPlatform(pdfPath, scannedPages);
       for (const pno of scannedPages) {
         if (recognised[pno]) {
           pageBlocks.push(`<!-- Page ${pno} (OCR) -->\n<p>${escapeHtml(recognised[pno])}</p>`);
@@ -955,9 +1045,9 @@ async function processSources(sources) {
           .map((t, i) => (t.length < SCANNED_TEXT_THRESHOLD ? i + 1 : 0))
           .filter(Boolean);
         let recognised = {};
-        if (noTextPages.length > 0 && macSupportsVision()) {
+        if (noTextPages.length > 0) {
           try {
-            recognised = await recognisePdfPages(full, noTextPages);
+            recognised = await recognisePdfPagesCrossPlatform(full, noTextPages);
           } catch { /* fall through to the image path */ }
         }
 

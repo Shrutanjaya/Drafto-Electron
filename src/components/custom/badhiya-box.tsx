@@ -576,6 +576,14 @@ const BadhiyaBoxInner = ({ value, onChange, disabled: disabledProp, onTab, onCtr
   // NotFoundError: removeChild). Untouched rows still allocate zero tippy instances.
   const [hasFocused, setHasFocused] = useState(false);
 
+  // Smart PDF / SCC OnLine paste cleanup pill: appears only when a multi-line
+  // plain-text paste looks like it came from a court PDF with hard line wraps.
+  const [messyPaste, setMessyPaste] = useState<{
+    cleaned: string;
+    from: number;
+    to: number;
+  } | null>(null);
+
   const editor = useEditor({
     extensions: [
       ...BADHIYA_EXTENSIONS,
@@ -604,6 +612,7 @@ const BadhiyaBoxInner = ({ value, onChange, disabled: disabledProp, onTab, onCtr
       setActiveEditor(editor);
     },
     onBlur: ({ editor }) => {
+      setMessyPaste(null);
       const rawHtml = editor.getHTML();
       if (rawHtml.includes('<table')) {
         const annotated = annotateTableColRatios(rawHtml, editor.view.dom as HTMLElement);
@@ -729,9 +738,86 @@ const BadhiyaBoxInner = ({ value, onChange, disabled: disabledProp, onTab, onCtr
     }
   };
 
+  const handlePasteCapture = (e: React.ClipboardEvent) => {
+    if (disabled || !editor) return;
+    const plain = e.clipboardData?.getData("text/plain") || "";
+    const html = e.clipboardData?.getData("text/html") || "";
+    // Only inspect messy plain-text pastes (or PDF clipboard snippets without rich semantic HTML)
+    if (!plain || (html && /<(table|ol|ul|blockquote)\b/i.test(html))) return;
+    const lines = plain.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    if (lines.length < 3) return;
+    const midSentenceBreaks = lines.slice(0, -1).filter((l) => !/[.!?:;”"'\]]$/.test(l) && l.length > 25).length;
+    const hasPageHeader = lines.some((l) => /^(?:page\s+\d+(?:\s+of\s+\d+)?|scc\s+online|manu\/|printed\s+for)/i.test(l));
+    if (midSentenceBreaks < 2 && !hasPageHeader) return;
+
+    const cleaned = lines
+      .filter((l) => !/^(?:page\s+\d+(?:\s+of\s+\d+)?|scc\s+online\s+web\s+edition|©\s*\d{4}.*scc|printed\s+for:.*|https?:\/\/www\.scconline)/i.test(l))
+      .join(" ")
+      .replace(/-\s+/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+
+    if (!cleaned) return;
+    const startPos = editor.state.selection.from;
+    // Wait one tick for ProseMirror to finish inserting the pasted slice
+    requestAnimationFrame(() => {
+      if (!editor || editor.isDestroyed) return;
+      const endPos = editor.state.selection.to;
+      if (endPos > startPos) {
+        setMessyPaste({ cleaned, from: startPos, to: endPos });
+      }
+    });
+  };
+
   return (
-    <div onContextMenu={handleContextMenu} className="relative w-full">
+    <div onContextMenu={handleContextMenu} onPaste={handlePasteCapture} className="relative w-full">
       <EditorContent editor={editor} />
+      {messyPaste && editor && (
+        <div
+          onMouseDown={(e) => e.preventDefault()}
+          className="mt-1 inline-flex flex-wrap items-center gap-1 rounded-md border border-primary/30 bg-popover px-2 py-1 text-[11px] shadow-sm"
+        >
+          <span className="text-muted-foreground mr-0.5">PDF line breaks detected:</span>
+          <button
+            type="button"
+            onClick={() => {
+              editor
+                .chain()
+                .focus()
+                .deleteRange({ from: messyPaste.from, to: messyPaste.to })
+                .insertContent(messyPaste.cleaned)
+                .run();
+              setMessyPaste(null);
+            }}
+            className="rounded bg-primary/10 px-1.5 py-0.5 font-medium text-primary hover:bg-primary/20 cursor-pointer"
+          >
+            Join broken lines
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              editor
+                .chain()
+                .focus()
+                .deleteRange({ from: messyPaste.from, to: messyPaste.to })
+                .insertContent(`<blockquote><p>${messyPaste.cleaned.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")}</p></blockquote>`)
+                .run();
+              setMessyPaste(null);
+            }}
+            className="rounded bg-muted px-1.5 py-0.5 font-medium text-foreground hover:bg-accent cursor-pointer"
+          >
+            Join &amp; Quote
+          </button>
+          <button
+            type="button"
+            onClick={() => setMessyPaste(null)}
+            className="px-1 text-muted-foreground hover:text-foreground cursor-pointer"
+            title="Dismiss"
+          >
+            ✕
+          </button>
+        </div>
+      )}
       {contextMenu && editor && editor.isActive("table") && (
         <div
           ref={contextMenuRef}

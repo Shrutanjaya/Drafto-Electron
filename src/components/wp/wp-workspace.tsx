@@ -28,6 +28,7 @@ import { BadhiyaBox } from "@/components/custom/badhiya-box";
 import { EditorProvider } from "@/components/custom/editor-provider";
 import { EditorToolbar } from "@/components/custom/editor-toolbar";
 import { SectionPillStrip } from "@/components/custom/section-pill-strip";
+import { SectionPageStats } from "@/components/custom/section-page-stats";
 import { DateInput } from "@/components/custom/date-input";
 import { getSettings } from "@/components/dialogs/settings-dialog";
 import { UseFirstPartyButton } from "@/components/custom/use-first-party-button";
@@ -502,6 +503,7 @@ export function WpWorkspace() {
             }}
           />
 
+          <SectionPageStats court="wp" />
           <div className="flex-grow" />
           <EditorToolbar />
         </div>

@@ -1301,11 +1301,17 @@ export async function executeMayurTask(opts: RunMayurOptions): Promise<RunMayurR
   // ── Mode [ii]: Master Multi-Pass Construction from Raw Material ────────────
   if (mode === "construct" && sectionId === "master") {
     const draftMode = draftModeFor(courtType);
+    const isScWp = courtType === "WritPetitionSC" || courtType === "WritPetitionPIL";
+    const isScAppeal = courtType === "Appeal";
     const pipeline: MayurSectionId[] =
       draftMode === "WritPetitionDHC"
         ? ["parties", "deponent", "lod", "reliefs", "facts", "synopsis", "grounds"]
         : draftMode === "OriginalApplicationCAT"
         ? ["parties", "deponent", "oa-jurisdiction", "lod", "reliefs", "facts", "synopsis", "grounds"]
+        : isScWp
+        ? ["parties", "deponent", "lod", "reliefs", "facts", "synopsis", "grounds", "proforma"]
+        : isScAppeal
+        ? ["impugned", "parties", "deponent", "lod", "facts", "synopsis", "grounds", "qol", "proforma"]
         : ["impugned", "parties", "deponent", "lod", "synopsis", "grounds", "qol", "interim", "proforma"];
 
     const allApplied: string[] = [];

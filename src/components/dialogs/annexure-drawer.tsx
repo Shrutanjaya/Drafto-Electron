@@ -18,11 +18,13 @@ import {
   CheckCircle2,
   AlertTriangle,
   Search,
+  FolderSearch,
 } from "lucide-react";
 import type { DraftoProject } from "@/lib/schema";
 import { annexureModeOf } from "@/lib/wp/facts-mode";
 import { useAnnexureNumbering } from "@/lib/annexure-numbering-context";
-import { pickFile } from "@/lib/utils/pick-file";
+import { pickFile, restoreFileFromPath } from "@/lib/utils/pick-file";
+import { useToast } from "@/hooks/use-toast";
 import { PdfPreviewModal, type PdfPreviewTarget } from "@/components/dialogs/pdf-preview-modal";
 import { cn } from "@/lib/utils";
 
@@ -67,10 +69,12 @@ export function AnnexureDrawer({
   onOpenSplitter?: () => void;
 }) {
   const form = useFormContext<DraftoProject>();
+  const { toast } = useToast();
   const { numberMap, prefix } = useAnnexureNumbering();
   const [filter, setFilter] = useState<"all" | "missing" | "attached">("all");
   const [query, setQuery] = useState("");
   const [revision, setRevision] = useState(0);
+  const [relinking, setRelinking] = useState(false);
   const [dragTarget, setDragTarget] = useState<string | null>(null);
   const [previewTarget, setPreviewTarget] = useState<PdfPreviewTarget | null>(null);
   const webPickerTargetRef = useRef<string | null>(null);
@@ -169,6 +173,45 @@ export function AnnexureDrawer({
     }
   };
 
+  const handleRelinkMissingFolder = async () => {
+    if (!window.electron?.selectDirectory || !window.electron?.scanFolderPdfs) return;
+    const folder = await window.electron.selectDirectory();
+    if (!folder) return;
+    setRelinking(true);
+    try {
+      const found = await window.electron.scanFolderPdfs(folder);
+      const byName = new Map<string, string>();
+      for (const f of found || []) {
+        byName.set(f.name.toLowerCase(), f.path);
+      }
+
+      let relinked = 0;
+      const missingEntries = entries.filter((e) => !e.hasPdf || (e.filePath && !e.file));
+      for (const entry of missingEntries) {
+        const expectedName = entry.fileName?.toLowerCase();
+        if (!expectedName) continue;
+        const matchPath = byName.get(expectedName);
+        if (!matchPath) continue;
+        const restored = await restoreFileFromPath(matchPath);
+        if (restored) {
+          form.setValue(`${entry.basePath}.file` as any, restored, { shouldDirty: true });
+          form.setValue(`${entry.basePath}.filePath` as any, matchPath, { shouldDirty: true });
+          relinked++;
+        }
+      }
+      setRevision((r) => r + 1);
+      toast({
+        title: relinked > 0 ? `Relinked ${relinked} PDF${relinked === 1 ? "" : "s"}` : "No matching filenames found",
+        description:
+          relinked > 0
+            ? `Matched and restored from ${folder}`
+            : `Scanned ${found?.length || 0} PDF(s) in ${folder}.`,
+      });
+    } finally {
+      setRelinking(false);
+    }
+  };
+
   const handleDetach = (basePath: string) => {
     form.setValue(`${basePath}.file` as any, undefined, { shouldDirty: true });
     form.setValue(`${basePath}.filePath` as any, undefined, { shouldDirty: true });
@@ -189,21 +232,37 @@ export function AnnexureDrawer({
                 {attachedCount}/{entries.length} PDFs attached
               </span>
             </div>
-            {onOpenSplitter && (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                className="h-7 text-xs gap-1.5 cursor-pointer shrink-0"
-                onClick={() => {
-                  onOpenChange(false);
-                  onOpenSplitter();
-                }}
-              >
-                <Scissors className="h-3.5 w-3.5 text-primary" />
-                Split PDF Bundle…
-              </Button>
-            )}
+            <div className="flex items-center gap-1.5 shrink-0">
+              {window.electron?.scanFolderPdfs && entries.length > 0 && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={relinking}
+                  className="h-7 text-xs gap-1.5 cursor-pointer shrink-0"
+                  title="Pick a folder on this computer to automatically relink missing annexure PDFs by filename"
+                  onClick={handleRelinkMissingFolder}
+                >
+                  <FolderSearch className="h-3.5 w-3.5 text-primary" />
+                  {relinking ? "Relinking…" : "Relink Folder…"}
+                </Button>
+              )}
+              {onOpenSplitter && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="h-7 text-xs gap-1.5 cursor-pointer shrink-0"
+                  onClick={() => {
+                    onOpenChange(false);
+                    onOpenSplitter();
+                  }}
+                >
+                  <Scissors className="h-3.5 w-3.5 text-primary" />
+                  Split PDF Bundle…
+                </Button>
+              )}
+            </div>
           </DialogHeader>
 
           {/* Filter & Search Bar */}
