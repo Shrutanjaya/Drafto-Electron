@@ -192,7 +192,7 @@ export const createListingProforma = (data: DraftoProject, includeSignature = fa
     const firstIo = data.impugnedOrders[0];
     const hcName = firstIo?.court ? getOfficialCourtName(firstIo.court, firstIo.customCourt) : '';
 
-    const formatDate = (dateStr: string | Date) => { try { return format(new Date(dateStr), "dd.MM.yyyy"); } catch { return String(dateStr); } };
+    const formatDate = (dateStr: string | Date) => { try { const cleaned = typeof dateStr === "string" ? dateStr.replace(/<[^>]*>/g, "").trim() : dateStr; const d = new Date(cleaned); return Number.isNaN(d.getTime()) ? String(cleaned || "") : format(d, "dd.MM.yyyy"); } catch { return String(dateStr); } };
     const interimOrder = data.impugnedOrders.find(o => o.type === "Interim Order");
     const finalOrder = data.impugnedOrders.find(o => o.type.includes("Final"));
     const interimDate = interimOrder?.date ? formatDate(interimOrder.date) : '';

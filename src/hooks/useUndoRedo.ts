@@ -126,6 +126,7 @@ export function useUndoRedo(form: UseFormReturn<DraftoProject>) {
     };
     window.addEventListener('drafto-new-project', handleResetHistory);
     window.addEventListener('drafto-reset-history', handleResetHistory);
+    window.addEventListener('drafto-commit-undo-snapshot', commitCurrentSnapshot);
 
     return () => {
       subscription.unsubscribe();
@@ -135,6 +136,7 @@ export function useUndoRedo(form: UseFormReturn<DraftoProject>) {
       }
       window.removeEventListener('drafto-new-project', handleResetHistory);
       window.removeEventListener('drafto-reset-history', handleResetHistory);
+      window.removeEventListener('drafto-commit-undo-snapshot', commitCurrentSnapshot);
     };
   }, [watch, form, syncFlags, commitCurrentSnapshot]);
 

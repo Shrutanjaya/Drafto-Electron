@@ -139,4 +139,19 @@ contextBridge.exposeInMainWorld("electron", {
     ipcRenderer.on("open-file-path", h);
     return () => ipcRenderer.removeListener("open-file-path", h);
   },
+
+  // Local MCP Server Bridge (Claude Desktop / Antigravity live sync)
+  mcpGetStatus:       ()     => ipcRenderer.invoke("mcp-get-status"),
+  mcpConfigureClient: (opts) => ipcRenderer.invoke("mcp-configure-client", opts),
+  mcpSendToolResponse: (payload) => ipcRenderer.send("mcp-tool-response", payload),
+  onMcpToolRequest: (cb) => {
+    const h = (_e, req) => cb(req);
+    ipcRenderer.on("mcp-tool-request", h);
+    return () => ipcRenderer.removeListener("mcp-tool-request", h);
+  },
+  onMcpActivity: (cb) => {
+    const h = (_e, entry) => cb(entry);
+    ipcRenderer.on("mcp-activity", h);
+    return () => ipcRenderer.removeListener("mcp-activity", h);
+  },
 });

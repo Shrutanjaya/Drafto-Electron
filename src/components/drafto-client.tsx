@@ -27,6 +27,7 @@ import { getSettings } from "@/components/dialogs/settings-dialog";
 import { getRecentProjects } from "@/lib/recent-projects";
 import { useUndoRedo } from "@/hooks/useUndoRedo";
 import { useToast } from "@/hooks/use-toast";
+import { useMcpBridge } from "@/hooks/use-mcp-bridge";
 
 export function DraftoClient() {
   return (
@@ -164,6 +165,17 @@ function DraftoClientInner() {
     setPendingOpen(null);
     setViewMode("welcome");
   }, []);
+
+  // Expose the live open petition to Claude Desktop / Antigravity over Drafto's
+  // authenticated local MCP bridge (no API keys required).
+  useMcpBridge({
+    form,
+    viewMode,
+    readOnly,
+    undo,
+    onOpenPath: handleOpenPathFromHub,
+    onNewProject: handleNewProjectFromHub,
+  });
 
   if (viewMode === "welcome") {
     return (

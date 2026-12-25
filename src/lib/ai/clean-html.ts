@@ -244,103 +244,36 @@ export function stripHtml(input: unknown): string {
     .trim();
 }
 
-const NON_RICH_TEXT_KEYS = new Set([
-  "id",
-  "date",
-  "path",
-  "kind",
-  "type",
-  "copyType",
-  "title",
-  "caseNumber",
-  "caseType",
-  "court",
-  "customCourt",
-  "courtType",
-  "effect",
-  "cin",
-  "email",
-  "phone",
-  "mobile",
-  "pinCode",
-  "state",
-  "gender",
-  "age",
-  "name",
-  "address",
-  "religion",
-  "partyType",
-  "role",
-  "relationship",
-  "fatherName",
-  "location",
-  "positionInEarlierCourt",
-  "serviceDesignation",
-  "through",
-  "filePath",
-  "typedOrTranslatedFilePath",
-  "firstPrayer",
-  "provision",
-  "provisionCustom",
-  "orderDate",
-  "aorName",
-  "aorCode",
-  "filingPlace",
-  "drawnByName",
-  "drawnByPlace",
-  "settledByName",
-  "settledByPlace",
-  "advocateName",
-  "advocateCode",
-  "heading",
-  "bench",
-  "coram",
-  "policeStation",
-  "firNumber",
-  "firDate",
-  "place",
-  "act",
-  "section",
-  "description",
-  "aadhaar",
-  "occupation",
-  "annualIncome",
-  "pan",
-  "intraCourtAppealStatus",
-  "numbering",
-  "annexureList",
-  "mainCategory",
-  "subCategory",
-  "judgesPassedImpugned",
-  "specialCategory",
-  "notToListBefore",
-  "similarDisposed",
-  "similarPending",
-  "litigationOnSamePoint",
-  "surrenderStatus",
-  "firNoAndDate",
-  "sentenceAwarded",
-  "sentenceUndergone",
-  "taxEffect",
-  "vehicleNo",
-  "landAcqS4",
-  "landAcqS6",
-  "landAcqS17",
-  "earlierCaseSameParties",
+/**
+ * Explicit allowlist of keys whose UI controls are TipTap rich-text editors
+ * (<BadhiyaBox>). Every other string key in Drafto (dates, single-line inputs,
+ * plain textareas like customIas[].para2 / para1BContent / indexDisclosures.*,
+ * enums, party names, file paths, headings) MUST stay plain text and must
+ * NEVER be wrapped in <p>...</p>.
+ */
+export const RICH_TEXT_KEYS = new Set([
+  "synopsis",
+  "facts",
+  "injuryToPublic",
+  "manualEntry",
+  "event",
+  "particulars",
 ]);
 
 /**
- * Deep-cleans all rich-text string fields within an operation object or list items.
- * Non-rich-text metadata (IDs, dates, copyType, enums, party names, addresses, headings)
- * are completely stripped of HTML tags so plain text fields are never polluted with <p>, <b>, etc.
+ * Deep-cleans all values within an operation object or list items.
+ * - Rich-text BadhiyaBox keys are normalized via cleanDraftoHtml().
+ * - All other string keys (plain text, dates, enums, headings, para2, paths)
+ *   are stripped of any accidental HTML tags so <p>...</p> never leaks into
+ *   plain <Input>, <Textarea>, or <DateInput> controls.
  */
 export function cleanOpValues<T>(val: T, key?: string): T {
   const effectiveKey = key ? (key.includes(".") ? key.split(".").pop()! : key) : "";
-  if (effectiveKey && NON_RICH_TEXT_KEYS.has(effectiveKey)) {
-    return stripHtml(val) as unknown as T;
-  }
   if (typeof val === "string") {
-    return cleanDraftoHtml(val) as unknown as T;
+    if (effectiveKey && RICH_TEXT_KEYS.has(effectiveKey)) {
+      return cleanDraftoHtml(val) as unknown as T;
+    }
+    return stripHtml(val) as unknown as T;
   }
   if (Array.isArray(val)) {
     return val.map((item) => cleanOpValues(item, key)) as unknown as T;
@@ -348,10 +281,10 @@ export function cleanOpValues<T>(val: T, key?: string): T {
   if (val && typeof val === "object") {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(val)) {
-      if (NON_RICH_TEXT_KEYS.has(k)) {
-        out[k] = stripHtml(v);
-      } else if (typeof v === "boolean" || typeof v === "number") {
+      if (typeof v === "boolean" || typeof v === "number" || v === null || v === undefined) {
         out[k] = v;
+      } else if (typeof v === "string") {
+        out[k] = RICH_TEXT_KEYS.has(k) ? cleanDraftoHtml(v) : stripHtml(v);
       } else {
         out[k] = cleanOpValues(v, k);
       }

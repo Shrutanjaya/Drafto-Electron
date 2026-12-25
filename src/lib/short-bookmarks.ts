@@ -4,6 +4,12 @@ import { isAppeal } from "./court-family";
 import { annexureRowsOf } from "./wp/facts-mode";
 import { getIaList } from "./ia-list-utils";
 import { getScWpIaList } from "./sc-wp/sc-wp-actions";
+import {
+  appendixItemIdFromComponentId,
+  appendixLabel,
+  getActiveAppendixItems,
+  isAppendixComponentId,
+} from "./appendix";
 
 /**
  * Truncates an annexure title to a short, readable phrase (~30-35 characters max).
@@ -155,6 +161,29 @@ export function getShortBookmarkTitle(
     else if (projectData.courtType === "WritPetitionPIL") name = "Writ Petition (PIL)";
     else if (projectData.courtType === "OriginalApplicationCAT") name = "OA";
     return `${name}${atPage}`;
+  }
+
+  // Appendices (mandatory in Short Bookmarks every time)
+  if (isAppendixComponentId(meta.id) || meta.id === "appendix") {
+    const items = getActiveAppendixItems(projectData);
+    const itemId = isAppendixComponentId(meta.id) ? appendixItemIdFromComponentId(meta.id) : "";
+    const index = itemId ? items.findIndex((i) => i.id === itemId) : 0;
+    const item = index >= 0 ? items[index] : undefined;
+    const label = index >= 0 ? appendixLabel(index, items.length) : "Appendix";
+
+    let rawDesc = (item?.description || item?.indexTextOverride || "").trim();
+    if (!rawDesc && meta.label) {
+      rawDesc = meta.label.replace(/^Appendix(?:-[A-Z]+)?\s*[:–—-]?\s*/i, "").trim();
+    }
+    rawDesc = rawDesc
+      .replace(
+        /^(?:true\s+copy\s+of\s+(?:the\s+)?)?(?:judgment\s+in|relevant\s+provisions\s+of(?:\s+the)?|provisions\s+of(?:\s+the)?)\s+/i,
+        ""
+      )
+      .trim();
+
+    const shortDesc = rawDesc ? shortAnnexureTitle(rawDesc) : "";
+    return shortDesc ? `${label}: ${shortDesc}${atPage}` : `${label}${atPage}`;
   }
 
   // Annexures: Date Description @Page (or Date Description (Typed) @Page)

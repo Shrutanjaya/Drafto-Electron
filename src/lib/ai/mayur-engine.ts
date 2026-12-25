@@ -155,8 +155,18 @@ export function getMayurSectionMeta(
     case "reliefs":
       return {
         id: "reliefs",
-        title: mode === "OriginalApplicationCAT" ? "Main Prayers / Reliefs" : "Reliefs / Prayers",
-        targetPaths: mode === "OriginalApplicationCAT" ? ["oa.reliefs"] : ["wp.reliefs"],
+        title:
+          courtType === "Appeal"
+            ? "Appeal Prayers"
+            : mode === "OriginalApplicationCAT"
+              ? "Main Prayers / Reliefs"
+              : "Reliefs / Prayers",
+        targetPaths:
+          courtType === "Appeal"
+            ? ["appeal.prayers"]
+            : mode === "OriginalApplicationCAT"
+              ? ["oa.reliefs"]
+              : ["wp.reliefs"],
         supportsDeriveFromFields: true,
         deriveHint: "Draft Reliefs / Prayers from already-filled List of Dates & Grounds",
       };

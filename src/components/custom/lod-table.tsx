@@ -27,7 +27,7 @@ import { annexureNumbering } from "@/lib/annexure-numbering"
 import { useAnnexureNumbering } from "@/lib/annexure-numbering-context"
 import { annexPrefixFor } from "@/lib/annex-prefix"
 import { factsAnnexureSentenceParts } from "@/lib/wp/wp-facts"
-import { annexureRowsOf, annexureModeOf } from "@/lib/wp/facts-mode"
+import { annexureRowsOf, annexureModeOf, resolveFactsRowAnnexuresMap } from "@/lib/wp/facts-mode"
 import { FIND_REVEAL_EVENT, getPendingReveal } from "@/lib/find-reveal"
 import {
   DEFAULT_GROUNDS_HEADING_STYLE,
@@ -331,12 +331,18 @@ function LoDTableInner({
     return () => window.removeEventListener(FIND_REVEAL_EVENT, onReveal);
   }, []);
 
+  const linkedFactsAnnexuresMap = React.useMemo(() => {
+    if (name === "listOfDates") return null;
+    return resolveFactsRowAnnexuresMap(form.getValues());
+    // Recompute whenever fields or annexure numbering change
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [name, fields, allAnnexureItems]);
+
   const getRowAnnexures = (lod: any, index: number) => {
     const liveRow = (form.getValues(name as any) as any[] | undefined)?.[index] || lod;
     if (liveRow?.annexures && liveRow.annexures.length > 0) return liveRow.annexures;
-    if (liveRow?.id && name !== "listOfDates" && annexureModeOf(form.getValues()) === "lod") {
-      const match = (form.getValues("listOfDates") || []).find((l: any) => l?.id === liveRow.id);
-      return match?.annexures || [];
+    if (linkedFactsAnnexuresMap) {
+      return linkedFactsAnnexuresMap.get(index) || [];
     }
     return [];
   };

@@ -27,6 +27,8 @@ import type { EnumStyle } from "@/lib/wp/wp-numbering";
 import { getHeadingSettings, saveHeadingSettings, DEFAULT_HEADING_SETTINGS, type HeadingSettings, type HeadingLevelStyle } from "@/lib/heading-settings";
 import { formatHeadingNumber } from "@/lib/heading-smart";
 import { LICENSE_TEXT, TERMS_TEXT } from "@/lib/legal";
+import { McpConnectCard } from "@/components/custom/mcp-connect-card";
+import { ApiConnectCard } from "@/components/custom/api-connect-card";
 import { cn } from "@/lib/utils";
 
 type SlpTabView = 'splitter' | 'navigation';
@@ -1937,7 +1939,7 @@ function SettingsDialogModal({
     { label: "Formatting — Original Application (CAT Bench)", keywords: "cat tribunal bench original application", section: "formatting", formatting: "oa" },
     { label: "Paperbook — PDF Stamping, Volumes & OCR", keywords: "pdf paperbook stamp page number true copy signature aor volume split bookmarks checklist proforma", section: "paperbook", paperbook: "all" },
     { label: "Advocate Info (AoR / Filed-by Defaults)", keywords: "advocate aor code name phone email address firm enrolment", section: "advocate" },
-    { label: "Mayur (AI Provider, API Key & Model)", keywords: "ai mayur gemini claude anthropic openai gpt api key model", section: "customize" },
+    { label: "Mayur (Live MCP Sync, AI Provider, API Key & Model)", keywords: "ai mayur mcp antigravity claude desktop subscription live sync gemini anthropic openai gpt api key model", section: "customize" },
     { label: "Save Locations (Default Folders)", keywords: "folder path save location docx pdf drafto project directory", section: "save" },
     { label: "Keyboard Shortcuts", keywords: "shortcut hotkey ctrl keybinding undo redo", section: "shortcuts" },
     { label: "About, Subscription & Active Devices", keywords: "version update subscription plan billing devices seats license terms", section: "about" },
@@ -4698,210 +4700,50 @@ function SettingsDialogModal({
 
             {/* ── MAYUR (AI) ── */}
             {selectedSection === 'customize' && (
-              <div className="space-y-4">
-                <SettingsGroup
-                  title="Mayur (AI Assistant)"
-                  beta
-                  icon={<Sparkles className="h-3.5 w-3.5 text-primary" />}
-                  info={"Mayur is Drafto's integrated legal drafting assistant. Instead of a complicated chatbot or command-line setup, Mayur places a dedicated button next to each substantive section heading (and a Master Mayur button in the top bar) so you can either:\n\n[i] Import verbatim from an existing .docx or .pdf draft (preserving bold/italics/underline, lists, headings, LoD cells & annexure details), or\n[ii] Construct from raw case material (Impugned Order + High Court / lower-court paperbook).\n\nSimply pick your preferred AI provider, paste your API key (encrypted and stored strictly on your computer), and choose a model."}
-                  action={
-                    <label
-                      htmlFor="ai-plugin-enabled"
-                      className="flex items-center gap-1.5 cursor-pointer select-none text-[12px] font-semibold uppercase tracking-wide text-foreground hover:text-primary transition-colors"
-                    >
-                      <input
-                        type="checkbox"
-                        id="ai-plugin-enabled"
-                        checked={settings.aiPluginEnabled}
-                        onChange={(e) => setSettings((prev) => ({ ...prev, aiPluginEnabled: e.target.checked }))}
-                        className="h-3.5 w-3.5 rounded border-muted-foreground/30 accent-primary text-primary focus:ring-1 focus:ring-primary cursor-pointer"
-                      />
-                      <span>Enable</span>
-                    </label>
-                  }
-                >
-                  <MayurTermsNote />
-                </SettingsGroup>
+              <div className="space-y-3">
+                <McpConnectCard />
 
-                {settings.aiPluginEnabled && (() => {
-                  const provider = settings.aiProvider;
-                  const keyStatus = aiKeysStatus?.[provider];
-                  const providerModels = aiModelsByProvider[provider] || [];
-                  const currentModelInList = providerModels.some((m) => m.id === settings.aiModel);
-                  const effectiveModel = currentModelInList ? settings.aiModel : (providerModels[0]?.id || settings.aiModel);
-                  const providerName = provider === 'gemini' ? 'Google Gemini' : provider === 'anthropic' ? 'Anthropic (Claude)' : 'OpenAI (ChatGPT)';
-                  const keyPlaceholder = provider === 'gemini' ? 'AIzaSy...' : provider === 'anthropic' ? 'sk-ant-...' : 'sk-proj-...';
-                  const keyPortalUrl =
-                    provider === 'gemini'
-                      ? 'https://aistudio.google.com/app/apikey'
-                      : provider === 'anthropic'
-                        ? 'https://console.anthropic.com/settings/keys'
-                        : 'https://platform.openai.com/api-keys';
+                <ApiConnectCard
+                  enabled={settings.aiPluginEnabled}
+                  onToggleEnabled={(next) => setSettings((prev) => ({ ...prev, aiPluginEnabled: next }))}
+                  activeProvider={settings.aiProvider}
+                  activeModel={settings.aiModel}
+                  onSelectProviderAndModel={(nextProvider, nextModel) => {
+                    setSettings((prev) => ({
+                      ...prev,
+                      aiProvider: nextProvider,
+                      aiModel: nextModel,
+                    }));
+                  }}
+                  onSelectModel={(nextModel) => {
+                    setSettings((prev) => ({ ...prev, aiModel: nextModel }));
+                  }}
+                  keysStatus={aiKeysStatus}
+                  modelsByProvider={aiModelsByProvider}
+                  refreshingModels={refreshingModels}
+                  onRefreshModels={(p) => handleRefreshModels(p, false)}
+                  onReloadKeys={loadAiKeysAndModels}
+                />
 
-                  return (
-                    <>
-                      <SettingsGroup
-                        title="1. Choose AI Provider"
-                        info="Select which LLM family Mayur should use. You can store an API key for one or all three and switch between them anytime."
-                      >
-                        <details className="rounded-md border border-border/70 bg-muted/25 px-3 py-2 text-[11px] text-muted-foreground">
-                          <summary className="cursor-pointer font-medium text-foreground select-none">
-                            How API keys &amp; free Google Gemini keys work
-                          </summary>
-                          <div className="mt-2 space-y-1.5 leading-relaxed">
-                            <p>
-                              Mayur connects directly from your computer to your chosen provider via API. Consumer chat plans (Gemini Advanced, Claude Pro, ChatGPT Plus) are billed separately from developer API keys.
-                            </p>
-                            <p>
-                              <strong className="text-foreground">Free option:</strong> Google Gemini offers a free-tier API key via{" "}
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const url = "https://aistudio.google.com/app/apikey";
-                                  if (window.electron?.openExternal) window.electron.openExternal(url);
-                                  else window.open(url, "_blank");
-                                }}
-                                className="font-medium text-primary underline underline-offset-2 hover:text-primary/80 inline-flex items-center gap-0.5 cursor-pointer"
-                              >
-                                Google AI Studio <ExternalLink className="h-3 w-3" />
-                              </button>
-                              .
-                            </p>
-                          </div>
-                        </details>
-
-                        <SettingRow label="Provider">
-                          <SegGroup
-                            value={provider}
-                            onChange={(nextProvider: AiProvider) => {
-                              const nextModels = aiModelsByProvider[nextProvider] || [];
-                              const nextDefaultModel = nextModels[0]?.id || normalizeAiModel('', nextProvider);
-                              setApiKeyDraft("");
-                              setSettings((prev) => ({
-                                ...prev,
-                                aiProvider: nextProvider,
-                                aiModel: nextDefaultModel,
-                              }));
-                            }}
-                            options={[
-                              { value: 'gemini', label: 'Google Gemini' },
-                              { value: 'anthropic', label: 'Claude (Anthropic)' },
-                              { value: 'openai', label: 'ChatGPT (OpenAI)' },
-                            ]}
-                          />
-                        </SettingRow>
-                      </SettingsGroup>
-
-                      <SettingsGroup
-                        title={`2. ${providerName} API Key`}
-                        info="Your API key is encrypted with your operating system's keychain (safeStorage) and stored strictly locally on this computer. It is never transmitted to Drafto or Quindoph."
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-1.5 text-[12px]">
-                            {keyStatus?.configured ? (
-                              <span className="inline-flex items-center gap-1 font-medium text-green-600 dark:text-green-400">
-                                <CheckCircle className="h-3.5 w-3.5 shrink-0" />
-                                Saved on this computer ({keyStatus.masked})
-                              </span>
-                            ) : (
-                              <span className="inline-flex items-center gap-1 text-amber-700 dark:text-amber-300">
-                                <AlertCircle className="h-3.5 w-3.5 shrink-0" />
-                                No {providerName} API key saved yet
-                              </span>
-                            )}
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (window.electron?.openExternal) window.electron.openExternal(keyPortalUrl);
-                              else window.open(keyPortalUrl, '_blank');
-                            }}
-                            className="inline-flex items-center gap-1 text-[12px] text-primary hover:underline"
-                          >
-                            Get {providerName} API Key <ExternalLink className="h-3 w-3" />
-                          </button>
-                        </div>
-
-                        <div className="flex items-center gap-2 pt-1">
-                          <Input
-                            type="password"
-                            value={apiKeyDraft}
-                            onChange={(e) => setApiKeyDraft(e.target.value)}
-                            placeholder={keyStatus?.configured ? `Enter new key to replace (${keyStatus.masked})` : `Paste your ${providerName} API key (${keyPlaceholder})`}
-                            className="h-7 flex-1 text-[12px] font-mono"
-                          />
-                          <Button
-                            type="button"
-                            size="sm"
-                            className="h-7 gap-1.5 text-[12px] shrink-0"
-                            disabled={savingApiKey || !apiKeyDraft.trim()}
-                            onClick={handleSaveApiKey}
-                          >
-                            {savingApiKey ? <Loader2 className="h-3 w-3 animate-spin" /> : <CheckCircle className="h-3 w-3" />}
-                            Save Key
-                          </Button>
-                          {keyStatus?.configured && (
-                            <Button
-                              type="button"
-                              variant="outline"
-                              size="sm"
-                              className="h-7 text-[12px] shrink-0 text-muted-foreground hover:text-destructive"
-                              disabled={savingApiKey}
-                              onClick={async () => {
-                                if (!window.electron?.aiSaveKey) return;
-                                setSavingApiKey(true);
-                                try {
-                                  await window.electron.aiSaveKey({ provider, apiKey: "" });
-                                  await loadAiKeysAndModels();
-                                  toast({ title: "API key removed", description: `Cleared stored ${providerName} key.` });
-                                } finally {
-                                  setSavingApiKey(false);
-                                }
-                              }}
-                            >
-                              Clear
-                            </Button>
-                          )}
-                        </div>
-                      </SettingsGroup>
-
-                      <SettingsGroup
-                        title="3. Choose Model"
-                        info="This list updates automatically from your provider's live Models API whenever you save a key or click Refresh Models, so newly launched models appear automatically."
-                      >
-                        <SettingRow label="Model">
-                          <div className="flex items-center gap-1.5">
-                            <Select
-                              value={effectiveModel}
-                              onValueChange={(v: AiModel) => setSettings((prev) => ({ ...prev, aiModel: v }))}
-                            >
-                              <SelectTrigger className="h-7 w-[270px] text-[12px]"><SelectValue /></SelectTrigger>
-                              <SelectContent>
-                                {providerModels.map((m) => (
-                                  <SelectItem key={m.id} value={m.id} className="text-[12px]">
-                                    {m.label}
-                                  </SelectItem>
-                                ))}
-                              </SelectContent>
-                            </Select>
-                            <Button
-                              type="button"
-                              variant="outline"
-                              size="sm"
-                              className="h-7 gap-1 px-2 text-[12px] shrink-0"
-                              onClick={() => handleRefreshModels(provider, false)}
-                              disabled={refreshingModels}
-                              title="Fetch latest launched models from provider"
-                            >
-                              {refreshingModels ? <Loader2 className="h-3 w-3 animate-spin" /> : <RefreshCw className="h-3 w-3" />}
-                              Refresh
-                            </Button>
-                          </div>
-                        </SettingRow>
-                      </SettingsGroup>
-                    </>
-                  );
-                })()}
+                <div className="flex items-center justify-between gap-2 px-1 pt-0.5 text-[11px] text-muted-foreground">
+                  <span>All keys &amp; live connections stay strictly local on this computer.</span>
+                  <TooltipProvider delayDuration={150}>
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <button
+                          type="button"
+                          className="inline-flex items-center gap-1 text-muted-foreground hover:text-foreground underline underline-offset-2 cursor-help shrink-0"
+                        >
+                          <Info className="h-3 w-3" />
+                          Terms &amp; privacy
+                        </button>
+                      </TooltipTrigger>
+                      <TooltipContent side="top" align="end" className="max-w-sm text-[11px] leading-relaxed">
+                        By using Mayur AI, you agree that you are fully responsible for all AI-generated content and shall independently verify everything before filing. Neither the developer nor Quindoph Legal Solutions Pvt. Ltd. is liable for AI output. Your API keys and MCP bridge tokens remain encrypted locally on your device and are never transmitted to Drafto or Quindoph.
+                      </TooltipContent>
+                    </Tooltip>
+                  </TooltipProvider>
+                </div>
               </div>
             )}
 

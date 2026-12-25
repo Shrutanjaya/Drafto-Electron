@@ -247,25 +247,47 @@ export const draftoProjectSchema = z.object({
   appeal: z.object({
     provision: z.string().default(""),
     provisionCustom: z.string().default(""),
+    prayers: z.array(aamTableItemSchema).default(() => []),
   }).default({}),
 
   advocate: z.object({
     aorName: z.string().default(""),
     aorCode: z.string().default(""),
     filingDate: z.preprocess((arg) => {
-      if (typeof arg == "string" || arg instanceof Date) return new Date(arg);
+      if (arg instanceof Date) return Number.isNaN(arg.getTime()) ? undefined : arg;
+      if (typeof arg === "string") {
+        const cleaned = arg.replace(/<[^>]*>/g, "").trim();
+        if (!cleaned) return undefined;
+        const d = new Date(cleaned);
+        return Number.isNaN(d.getTime()) ? undefined : d;
+      }
+      return undefined;
     }, z.date()).default(() => new Date()),
     filingPlace: z.string().default("New Delhi"),
     wantsDrawnBy: z.boolean().default(false),
     drawnByName: z.string().default(""),
     drawnByDate: z.preprocess((arg) => {
-      if (typeof arg == "string" || arg instanceof Date) return new Date(arg);
+      if (arg instanceof Date) return Number.isNaN(arg.getTime()) ? undefined : arg;
+      if (typeof arg === "string") {
+        const cleaned = arg.replace(/<[^>]*>/g, "").trim();
+        if (!cleaned) return undefined;
+        const d = new Date(cleaned);
+        return Number.isNaN(d.getTime()) ? undefined : d;
+      }
+      return undefined;
     }, z.date()).default(() => new Date()),
     drawnByPlace: z.string().default("New Delhi"),
     wantsSettledBy: z.boolean().default(false),
     settledByName: z.string().default(""),
     settledByDate: z.preprocess((arg) => {
-      if (typeof arg == "string" || arg instanceof Date) return new Date(arg);
+      if (arg instanceof Date) return Number.isNaN(arg.getTime()) ? undefined : arg;
+      if (typeof arg === "string") {
+        const cleaned = arg.replace(/<[^>]*>/g, "").trim();
+        if (!cleaned) return undefined;
+        const d = new Date(cleaned);
+        return Number.isNaN(d.getTime()) ? undefined : d;
+      }
+      return undefined;
     }, z.date()).default(() => new Date()),
     settledByPlace: z.string().default("New Delhi"),
   }).default({}),

@@ -1,6 +1,6 @@
 {
   "name": "drafto-slp",
-  "version": "3.1.0",
+  "version": "3.1.1",
   "private": true,
   "author": "Quindoph Legal Solutions Pvt. Ltd.",
   "description": "DraftoSLP – Supreme Court petition drafting tool",
@@ -109,7 +109,8 @@
     "beforePack": "./beforePack.js",
     "asar": true,
     "asarUnpack": [
-      "**/node_modules/pdfjs-dist/**"
+      "**/node_modules/pdfjs-dist/**",
+      "electron/mcp/**"
     ],
     "compression": "maximum",
     "copyright": "Copyright © 2026 Quindoph Legal Solutions Pvt. Ltd.",

@@ -57,10 +57,33 @@ const PARTY_FIELDS: LeafField[] = [
     description:
       "The party's exact numbered designation in the court below — e.g. \"Petitioner No. 1\", \"Petitioner No. 2\", \"Respondent No. 3\". Take the number from the source's memo of parties / cause title; the first petitioner is \"Petitioner No. 1\", the second \"Petitioner No. 2\", and so on. Never write just \"Petitioner\" or \"Respondent\" without the number.",
   },
+  { key: "isProforma", label: "Proforma Respondent (respondents only)", kind: "boolean" },
+  // PIL-only Petitioner particulars (Order XXXVIII Rule 12(1)(d))
+  { key: "phone", label: "Phone (PIL petitioner)", kind: "text" },
+  { key: "email", label: "Email (PIL petitioner)", kind: "text" },
+  { key: "aadhaar", label: "Aadhaar No. (PIL petitioner)", kind: "text" },
+  { key: "pan", label: "PAN (PIL petitioner)", kind: "text" },
+  { key: "cin", label: "CIN (PIL company petitioner)", kind: "text" },
+  { key: "occupation", label: "Occupation (PIL petitioner)", kind: "text" },
+  { key: "annualIncome", label: "Annual Income (PIL petitioner)", kind: "text" },
 ];
 
 // A bare one-column "particulars" list row, reused by Grounds-style tables.
 const PARTICULARS_FIELDS: LeafField[] = [{ key: "particulars", label: "Particulars", kind: "longtext" }];
+
+// IA / CM / MA ground row that may carry IA-specific annexures.
+const IA_GROUND_FIELDS: LeafField[] = [
+  { key: "particulars", label: "Ground paragraph", kind: "longtext" },
+  {
+    key: "annexures",
+    label: "IA Annexures attached to this ground (optional)",
+    kind: "longtext",
+    itemFields: [
+      { key: "title", label: "Annexure description/title", kind: "text" },
+      { key: "date", label: "Annexure date (free text)", kind: "text" },
+    ],
+  },
+];
 
 const DEPONENT_ROLES = [
   "Petitioner",
@@ -170,6 +193,46 @@ const BASE_CATALOG: CatalogEntry[] = [
     isList: false,
     kind: "longtext",
   },
+  {
+    path: "appeal.provision",
+    tab: "Preliminary",
+    label: "Statutory Appeal provision preset ID (SC Appeal only)",
+    description: "Preset ID from appeal-provisions.ts (e.g. 'ibc-62', 'electricity-125', 'consumer-67', 'ngt-22', 'sebi-15z', 'aft-30', 'other'). Use 'other' with appeal.provisionCustom for custom provisions.",
+    isList: false,
+    kind: "text",
+  },
+  {
+    path: "appeal.provisionCustom",
+    tab: "Preliminary",
+    label: "Statutory Appeal custom provision text (SC Appeal only)",
+    description: "Full statutory provision wording when appeal.provision is 'other' (e.g. 'Section 130E of the Customs Act, 1962').",
+    isList: false,
+    kind: "text",
+  },
+  {
+    path: "vakalatnamaWithBoardResolution",
+    tab: "Preliminary",
+    label: "Vakalatnama includes Board Resolution",
+    description: "Set true when a Board Resolution is filed along with the Vakalatnama.",
+    isList: false,
+    kind: "boolean",
+  },
+  {
+    path: "vakalatnamaWithAuthorityLetter",
+    tab: "Preliminary",
+    label: "Vakalatnama includes Authority Letter",
+    description: "Set true when an Authority Letter is filed along with the Vakalatnama.",
+    isList: false,
+    kind: "boolean",
+  },
+  {
+    path: "splitSynopsisAndLod",
+    tab: "Petition",
+    label: "Start List of Dates on a fresh page",
+    description: "Whether the List of Dates starts on a new page after the Synopsis.",
+    isList: false,
+    kind: "boolean",
+  },
   { path: "advocate.filingPlace", tab: "Preliminary", label: "Filing place", description: "Usually New Delhi.", isList: false, kind: "text" },
   { path: "advocate.filingDate", tab: "Preliminary", label: "Filing date (ISO yyyy-mm-dd)", description: "Date the petition is filed.", isList: false, kind: "date" },
   {
@@ -236,18 +299,21 @@ const BASE_CATALOG: CatalogEntry[] = [
     itemFields: [
       { key: "date", label: "Date (free text, e.g. 12.03.2021)", kind: "text" },
       { key: "event", label: "Particulars of the event", kind: "longtext" },
+      { key: "isHeading", label: "This row is a heading (not an event)", kind: "boolean" },
+      { key: "heading", label: "Heading text (heading rows only)", kind: "text" },
       {
         key: "annexures",
         label: "Annexure(s) for this event",
         kind: "longtext",
         description:
-          "Annexure(s) tied to this event. Put each annexure's DESCRIPTION here, NOT in the event/particulars text. This describes the annexure only — it does not attach a file (use the documents map for splitting/attaching).",
+          "Annexure(s) tied to this event. Put each annexure's DESCRIPTION here, NOT in the event/particulars text. This describes the annexure only — it does not attach a file (use drafto_attach_file / drafto_attach_annexure_pdf to attach PDFs).",
         itemFields: [
           { key: "title", label: "Annexure description/title", kind: "longtext" },
           { key: "date", label: "Annexure date (free text, e.g. 12.03.2021)", kind: "text" },
           { key: "copyType", label: "Copy type", kind: "enum", enumValues: ["true copy", "typed copy", "true and typed copy", "translated copy", "true and translated copy"] },
           { key: "customText", label: "Extra custom text (optional)", kind: "longtext" },
           { key: "isAdditionalDocument", label: "Additional Document (not before the court below)", kind: "boolean" },
+          { key: "isImpugnedOrder", label: "Impugned Order annexure (WP/PIL)", kind: "boolean" },
         ],
       },
     ],
@@ -302,6 +368,14 @@ const BASE_CATALOG: CatalogEntry[] = [
     isList: true,
     itemFields: [{ key: "particulars", label: "Interim relief prayer", kind: "longtext" }],
   },
+  {
+    path: "appeal.prayers",
+    tab: "Petition",
+    label: "Appeal — Main Prayers",
+    description: "Main prayers in a Supreme Court Statutory Appeal (Para 6). One prayer clause per row (a., b., c. ...).",
+    isList: true,
+    itemFields: [{ key: "particulars", label: "Prayer clause", kind: "longtext" }],
+  },
   // Appendix (rendered on the Petition tab)
   {
     path: "wantsAppendix",
@@ -340,7 +414,58 @@ const BASE_CATALOG: CatalogEntry[] = [
           "Only for provisions and other material. A judgment is always filed as a copy of the court's document, so it must be uploaded — leave this false for a judgment.",
       },
       { key: "manualEntry", label: "Appendix text (when typed out)", kind: "longtext" },
+      { key: "indexTextOverride", label: "Custom Index wording override (optional)", kind: "text" },
     ],
+  },
+  {
+    path: "wp.annexureMode",
+    tab: "Petition",
+    label: "Annexure storage mode (Appeal / SC WP / DHC WP)",
+    description: "Whether annexures are attached to List of Dates ('lod', default) or directly to Facts rows ('facts').",
+    isList: false,
+    kind: "enum",
+    enumValues: ["lod", "facts"],
+  },
+  {
+    path: "wp.facts",
+    tab: "Petition",
+    label: "Facts narrative HTML (Appeal / SC WP / PIL)",
+    description: "Rich-text Facts section HTML (used in SC Appeal, SC Writ Petition, and SC PIL).",
+    isList: false,
+    kind: "longtext",
+  },
+  {
+    path: "wp.factsRows",
+    tab: "Petition",
+    label: "Facts Table Rows (Appeal / SC WP / PIL)",
+    description: "Facts section stored as structured rows (one paragraph per row in `event`, or heading with `isHeading: true` + `heading`), with optional `annexures`.",
+    isList: true,
+    itemFields: [
+      { key: "event", label: "Fact paragraph text", kind: "longtext" },
+      { key: "isHeading", label: "This row is a heading", kind: "boolean" },
+      { key: "heading", label: "Heading text", kind: "text" },
+      {
+        key: "annexures",
+        label: "Annexure(s) for this fact paragraph",
+        kind: "longtext",
+        itemFields: [
+          { key: "title", label: "Annexure description/title", kind: "longtext" },
+          { key: "date", label: "Annexure date (free text)", kind: "text" },
+          { key: "copyType", label: "Copy type", kind: "enum", enumValues: ["true copy", "typed copy", "true and typed copy", "translated copy", "true and translated copy"] },
+          { key: "customText", label: "Extra custom text (optional)", kind: "longtext" },
+          { key: "isAdditionalDocument", label: "Additional Document", kind: "boolean" },
+          { key: "isImpugnedOrder", label: "Impugned Order", kind: "boolean" },
+        ],
+      },
+    ],
+  },
+  {
+    path: "wp.reliefs",
+    tab: "Petition",
+    label: "Writ Petition Reliefs / Prayers (SC WP / PIL)",
+    description: "Main reliefs / prayers for Supreme Court Writ Petition (Article 32) or PIL. One prayer per row.",
+    isList: true,
+    itemFields: [{ key: "particulars", label: "Relief / Prayer", kind: "longtext" }],
   },
   // Declarations (rendered on the Petition tab)
   {
@@ -408,7 +533,7 @@ const BASE_CATALOG: CatalogEntry[] = [
     label: "Condonation of delay — grounds",
     description: "Grounds explaining/justifying the delay. One per row.",
     isList: true,
-    itemFields: PARTICULARS_FIELDS,
+    itemFields: IA_GROUND_FIELDS,
   },
   {
     path: "standardIas.condonationOfDelayInRefiling.active",
@@ -432,7 +557,7 @@ const BASE_CATALOG: CatalogEntry[] = [
     label: "Condonation of delay in refiling — grounds",
     description: "Grounds explaining/justifying the delay in refiling. One per row.",
     isList: true,
-    itemFields: PARTICULARS_FIELDS,
+    itemFields: IA_GROUND_FIELDS,
   },
   {
     path: "standardIas.additionalDocuments",
@@ -513,7 +638,7 @@ const BASE_CATALOG: CatalogEntry[] = [
     label: "Exemption from surrendering — grounds",
     description: "Grounds for seeking exemption from surrendering. One per row.",
     isList: true,
-    itemFields: PARTICULARS_FIELDS,
+    itemFields: IA_GROUND_FIELDS,
   },
   {
     path: "standardIas.suspensionOfSentence.active",
@@ -529,7 +654,7 @@ const BASE_CATALOG: CatalogEntry[] = [
     label: "Suspension of sentence — grounds",
     description: "Grounds for seeking suspension of sentence. One per row.",
     isList: true,
-    itemFields: PARTICULARS_FIELDS,
+    itemFields: IA_GROUND_FIELDS,
   },
   {
     path: "pil.injuryToPublic",
@@ -548,7 +673,7 @@ const BASE_CATALOG: CatalogEntry[] = [
     itemFields: [
       { key: "title", label: "Application title (e.g. \"Application for ...\")", kind: "text" },
       { key: "para2", label: "Continuation of Para 2 (\"The present application is being filed by the Petitioner ...\")", kind: "longtext" },
-      { key: "grounds", label: "Grounds", kind: "longtext", itemFields: PARTICULARS_FIELDS },
+      { key: "grounds", label: "Grounds", kind: "longtext", itemFields: IA_GROUND_FIELDS },
       { key: "prayers", label: "Prayers", kind: "longtext", itemFields: PARTICULARS_FIELDS },
     ],
   },
@@ -638,15 +763,25 @@ const BASE_CATALOG: CatalogEntry[] = [
 // Generated from the canonical 15-point checklist so the labels stay in sync with
 // the UI. Display-only lead-in rows (e.g. the PIL preamble) carry no answer field
 // and are excluded.
-const CHECKLIST_ENTRIES: CatalogEntry[] = checklistQueries.filter((q) => !q.header).map((q) => ({
-  path: `checklist.${q.name}`,
-  tab: "Checklist",
-  label: q.label,
-  description: "Advocate's checklist answer (Supreme Court Rules compliance).",
-  isList: false,
-  kind: "enum" as const,
-  enumValues: q.options,
-}));
+const CHECKLIST_ENTRIES: CatalogEntry[] = [
+  ...checklistQueries.filter((q) => !q.header).map((q) => ({
+    path: `checklist.${q.name}`,
+    tab: "Checklist",
+    label: q.label,
+    description: "Advocate's checklist answer (Supreme Court Rules compliance).",
+    isList: false,
+    kind: "enum" as const,
+    enumValues: q.options,
+  })),
+  {
+    path: "checklist.declarationVerified",
+    tab: "Checklist",
+    label: "Advocate's checklist declaration verified",
+    description: "Ticks the mandatory AoR attestation checkbox on the Advocate's Checklist.",
+    isList: false,
+    kind: "boolean" as const,
+  },
+];
 
 export const FIELD_CATALOG: CatalogEntry[] = [...BASE_CATALOG, ...CHECKLIST_ENTRIES];
 
@@ -676,6 +811,7 @@ const WP_PARTY_FIELDS: LeafField[] = [
       "Shown under the name in the Memo of Parties for parties served through an officer/counsel — e.g. \"Through the Secretary, Ministry of Finance\", \"Through its Standing Counsel\". Leave empty for natural persons.",
   },
   { key: "address", label: "Address", kind: "longtext" },
+  { key: "isProforma", label: "Proforma Respondent (respondents only)", kind: "boolean" },
 ];
 
 const WP_RELIEF_DESCRIPTION =
@@ -757,6 +893,25 @@ export const WP_FIELD_CATALOG: CatalogEntry[] = [
     kind: "enum",
     enumValues: DEPONENT_ROLES,
   },
+  { path: "vakalatnamaWithBoardResolution", tab: "Preliminary", label: "Vakalatnama includes Board Resolution", description: "", isList: false, kind: "boolean" },
+  { path: "vakalatnamaWithAuthorityLetter", tab: "Preliminary", label: "Vakalatnama includes Authority Letter", description: "", isList: false, kind: "boolean" },
+  // Delhi HC Practice Direction Disclosures (Note (i)-(ix) beneath Index)
+  { path: "wp.indexDisclosures.mainLawPoint", tab: "Preliminary", label: "Index Disclosure (i): Main law point involved", description: "", isList: false, kind: "text" },
+  { path: "wp.indexDisclosures.lawPointPageAndPara", tab: "Preliminary", label: "Index Disclosure (i): Page & para reference", description: "", isList: false, kind: "text" },
+  { path: "wp.indexDisclosures.relevantStatutes", tab: "Preliminary", label: "Index Disclosure (ii): Relevant statutes & rules", description: "", isList: false, kind: "text" },
+  { path: "wp.indexDisclosures.previousCaseDetails", tab: "Preliminary", label: "Index Disclosure (iii): Previous case details", description: "", isList: false, kind: "text" },
+  { path: "wp.indexDisclosures.caveatReceived", tab: "Preliminary", label: "Index Disclosure (iv): Caveat received?", description: "", isList: false, kind: "boolean" },
+  { path: "wp.indexDisclosures.caveatDetails", tab: "Preliminary", label: "Index Disclosure (iv): Caveat details", description: "", isList: false, kind: "text" },
+  { path: "wp.indexDisclosures.hasAlternativeRemedy", tab: "Preliminary", label: "Index Disclosure (v): Alternative remedy exists?", description: "", isList: false, kind: "boolean" },
+  { path: "wp.indexDisclosures.alternativeRemedyDetails", tab: "Preliminary", label: "Index Disclosure (v): Alternative remedy explanation", description: "", isList: false, kind: "text" },
+  { path: "wp.indexDisclosures.constitutionalValidityChallenged", tab: "Preliminary", label: "Index Disclosure (vi): Constitutional validity challenged?", description: "", isList: false, kind: "boolean" },
+  { path: "wp.indexDisclosures.constitutionalValidityDetails", tab: "Preliminary", label: "Index Disclosure (vi): Constitutional validity details", description: "", isList: false, kind: "text" },
+  { path: "wp.indexDisclosures.copySuppliedToOfficialRespondents", tab: "Preliminary", label: "Index Disclosure (vii): Advance copy supplied?", description: "", isList: false, kind: "boolean" },
+  { path: "wp.indexDisclosures.copySuppliedDetails", tab: "Preliminary", label: "Index Disclosure (vii): Advance service details", description: "", isList: false, kind: "text" },
+  { path: "wp.indexDisclosures.mpMlaInvolved", tab: "Preliminary", label: "Index Disclosure (viii): Sitting/former MP/MLA involved?", description: "", isList: false, kind: "boolean" },
+  { path: "wp.indexDisclosures.mpMlaDetails", tab: "Preliminary", label: "Index Disclosure (viii): MP/MLA details", description: "", isList: false, kind: "text" },
+  { path: "wp.indexDisclosures.hardAndSoftCopySame", tab: "Preliminary", label: "Index Disclosure (ix): Hard & soft copy same", description: "", isList: false, kind: "boolean" },
+  { path: "wp.annexureMode", tab: "Petition", label: "Annexure storage mode ('lod' or 'facts')", description: "", isList: false, kind: "enum", enumValues: ["lod", "facts"] },
 
   // ── Petition tab ──
   {
@@ -777,16 +932,29 @@ export const WP_FIELD_CATALOG: CatalogEntry[] = [
     itemFields: [
       { key: "date", label: "Date (free text, e.g. 12.03.2021)", kind: "text" },
       { key: "event", label: "Particulars of the event", kind: "longtext" },
+      { key: "isHeading", label: "This row is a heading", kind: "boolean" },
+      { key: "heading", label: "Heading text", kind: "text" },
       {
         key: "annexures",
         label: "Annexure(s) for this event",
         kind: "longtext",
         description:
-          "Annexure(s) tied to this event. Put each annexure's DESCRIPTION here, NOT in the event/particulars text. This describes the annexure only — it does not attach a file (use the documents map for splitting/attaching).",
+          "Annexure(s) tied to this event. Put each annexure's DESCRIPTION here, NOT in the event/particulars text. This describes the annexure only — it does not attach a file (use drafto_attach_file to attach PDFs).",
         itemFields: [
           { key: "title", label: "Annexure description/title", kind: "longtext" },
           { key: "date", label: "Annexure date (free text, e.g. 12.03.2021)", kind: "text" },
           { key: "copyType", label: "Copy type", kind: "enum", enumValues: ["true copy", "typed copy", "true and typed copy", "translated copy", "true and translated copy"] },
+          { key: "customText", label: "Extra custom text (optional)", kind: "longtext" },
+          { key: "isColly", label: "Colly annexure (multiple constituent documents under one P-number)", kind: "boolean" },
+          {
+            key: "collyDocuments",
+            label: "Constituent documents of a Colly annexure",
+            kind: "longtext",
+            itemFields: [
+              { key: "title", label: "Document title", kind: "text" },
+              { key: "date", label: "Document date", kind: "text" },
+            ],
+          },
           {
             key: "isImpugnedOrder",
             label: "This annexure IS the impugned order",
@@ -973,7 +1141,7 @@ export const WP_FIELD_CATALOG: CatalogEntry[] = [
     itemFields: [
       { key: "title", label: "Application title (e.g. \"Application under Section 151 CPC for ...\")", kind: "text" },
       { key: "para2", label: "\"This application is being filed praying that…\" paragraph", kind: "longtext" },
-      { key: "grounds", label: "Grounds", kind: "longtext", itemFields: PARTICULARS_FIELDS },
+      { key: "grounds", label: "Grounds", kind: "longtext", itemFields: IA_GROUND_FIELDS },
       { key: "prayers", label: "Prayers", kind: "longtext", itemFields: PARTICULARS_FIELDS },
     ],
   },
@@ -996,6 +1164,10 @@ const OA_PARTY_FIELDS: LeafField[] = [
       "Shown under the name in the Memo of Parties for parties served through an officer — e.g. \"Through the Secretary, Ministry of Defence\". Leave empty for natural persons.",
   },
   { key: "address", label: "Address", kind: "longtext" },
+  { key: "isProforma", label: "Proforma Respondent (respondents only)", kind: "boolean" },
+  { key: "relationship", label: "Relationship (e.g. son of / daughter of / wife of — Applicants)", kind: "text" },
+  { key: "fatherName", label: "Father's / Husband's Name (Applicants)", kind: "text" },
+  { key: "age", label: "Age (Applicants)", kind: "text" },
 ];
 
 export const OA_FIELD_CATALOG: CatalogEntry[] = [
@@ -1024,6 +1196,13 @@ export const OA_FIELD_CATALOG: CatalogEntry[] = [
     isList: false,
     kind: "boolean",
   },
+  { path: "oa.authorityLetters", tab: "Preliminary", label: "Multi-applicant authority letters", description: "Applicants 2+ authorise Applicant No. 1.", isList: false, kind: "boolean" },
+  { path: "oa.separateLastPages", tab: "Preliminary", label: "Separate last page per Applicant", description: "", isList: false, kind: "boolean" },
+  { path: "oa.separateVakalatnamas", tab: "Preliminary", label: "Separate Vakalatnama per Applicant", description: "", isList: false, kind: "boolean" },
+  { path: "vakalatnamaWithBoardResolution", tab: "Preliminary", label: "Vakalatnama includes Board Resolution", description: "", isList: false, kind: "boolean" },
+  { path: "vakalatnamaWithAuthorityLetter", tab: "Preliminary", label: "Vakalatnama includes Authority Letter", description: "", isList: false, kind: "boolean" },
+  { path: "oa.annexureMode", tab: "Application", label: "Annexure storage mode ('lod' or 'facts')", description: "", isList: false, kind: "enum", enumValues: ["lod", "facts"] },
+  { path: "oa.splitSynopsisAndLod", tab: "Application", label: "Start List of Dates on a fresh page", description: "", isList: false, kind: "boolean" },
   { path: "advocate.filingPlace", tab: "Preliminary", label: "Filing place", description: "Usually New Delhi.", isList: false, kind: "text" },
   { path: "advocate.filingDate", tab: "Preliminary", label: "Filing date (ISO yyyy-mm-dd)", description: "Date the OA is filed.", isList: false, kind: "date" },
   { path: "deponent.name", tab: "Preliminary", label: "Deponent name", description: "Person swearing the affidavit. Defaults to the first Applicant if blank.", isList: false, kind: "text" },
@@ -1107,17 +1286,20 @@ export const OA_FIELD_CATALOG: CatalogEntry[] = [
     itemFields: [
       { key: "date", label: "Date (free text, e.g. 12.03.2021)", kind: "text" },
       { key: "event", label: "Particulars of the event", kind: "longtext" },
+      { key: "isHeading", label: "This row is a heading", kind: "boolean" },
+      { key: "heading", label: "Heading text", kind: "text" },
       {
         key: "annexures",
         label: "Annexure(s) for this event",
         kind: "longtext",
         description:
-          "Annexure(s) tied to this event. Put each annexure's DESCRIPTION here, NOT in the event text. Describes the annexure only — it does not attach a file.",
+          "Annexure(s) tied to this event. Put each annexure's DESCRIPTION here, NOT in the event text. Describes the annexure only — it does not attach a file (use drafto_attach_file to attach PDFs).",
         itemFields: [
           { key: "title", label: "Annexure description/title", kind: "longtext" },
           { key: "date", label: "Annexure date (free text)", kind: "text" },
           { key: "copyType", label: "Copy type", kind: "enum", enumValues: ["true copy", "typed copy", "true and typed copy", "translated copy", "true and translated copy"] },
           { key: "customText", label: "Extra custom text (optional)", kind: "longtext" },
+          { key: "isImpugnedOrder", label: "Impugned Order annexure", kind: "boolean" },
         ],
       },
     ],
@@ -1212,13 +1394,21 @@ export const OA_FIELD_CATALOG: CatalogEntry[] = [
     tab: "Applications",
     label: "Miscellaneous Applications",
     description:
-      "Applications filed with the OA (condonation of delay, exemption, interim relief, Petition for Transfer, and bespoke ones). Each has a title, a praying paragraph, grounds and prayers.",
+      "Applications filed with the OA (condonation of delay, joinder, exemption from copies/translation, Petition for Transfer, and custom MAs).",
     isList: true,
     itemFields: [
-      { key: "title", label: "Application title", kind: "text" },
-      { key: "para2", label: "\"This application is being filed praying that…\" paragraph", kind: "longtext" },
-      { key: "grounds", label: "Grounds", kind: "longtext", itemFields: [{ key: "particulars", label: "Ground", kind: "longtext" }] },
-      { key: "prayers", label: "Prayers", kind: "longtext", itemFields: [{ key: "particulars", label: "Prayer", kind: "longtext" }] },
+      { key: "kind", label: "Application kind", kind: "enum", enumValues: ["delay", "joinder", "exemptCopies", "exemptTranslation", "custom", "pt"] },
+      { key: "provision", label: "Provision text ('under <provision>') for custom/PT", kind: "text" },
+      { key: "firstPrayer", label: "First prayer text (custom MAs)", kind: "longtext" },
+      { key: "annexureList", label: "Annexure list (exemption MAs, e.g. 'A-1, A-3')", kind: "text" },
+      { key: "delayWithoutPrejudice", label: "Delay condonation without prejudice", kind: "boolean" },
+      { key: "numbering", label: "Paragraph numbering style", kind: "enum", enumValues: ["lower-roman", "upper-roman", "lower-alpha", "upper-alpha"] },
+      {
+        key: "body",
+        label: "Editable middle paragraphs (with optional annexures)",
+        kind: "longtext",
+        itemFields: IA_GROUND_FIELDS,
+      },
     ],
   },
 ];

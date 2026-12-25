@@ -116,6 +116,9 @@ function validateListItem(
   path: string
 ): { ok: true; item: SafeRow } | { ok: false; reason: string } {
   const item: SafeRow = {};
+  if (typeof raw.id === "string" && raw.id.trim()) {
+    item.id = raw.id.trim();
+  }
   for (const f of fields) {
     if (!(f.key in raw) || raw[f.key] == null || raw[f.key] === "") continue; // partial rows allowed
     if (f.itemFields) {

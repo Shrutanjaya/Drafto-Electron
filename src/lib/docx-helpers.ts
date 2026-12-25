@@ -584,12 +584,53 @@ const getFiledBySignature = (isScWp = false): { data: Uint8Array; widthPx: numbe
     }
 };
 
+/**
+ * Safely parse a Date, ISO string, dd.MM.yyyy / dd/MM/yyyy string, or an
+ * accidentally HTML-wrapped date string (e.g. "<p>2026-12-26</p>").
+ * Returns null instead of an Invalid Date so date-fns format() never throws.
+ */
+export function safeParseDate(input: unknown): Date | null {
+    if (!input) return null;
+    if (input instanceof Date) return Number.isNaN(input.getTime()) ? null : input;
+    if (typeof input === "number") {
+        const d = new Date(input);
+        return Number.isNaN(d.getTime()) ? null : d;
+    }
+    if (typeof input === "string") {
+        const cleaned = input.replace(/<[^>]*>/g, "").trim();
+        if (!cleaned) return null;
+        const dmy = cleaned.match(/^(\d{1,2})[./-](\d{1,2})[./-](\d{4})$/);
+        if (dmy) {
+            const day = Number(dmy[1]);
+            const month = Number(dmy[2]);
+            const year = Number(dmy[3]);
+            if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+                const d = new Date(year, month - 1, day);
+                if (!Number.isNaN(d.getTime())) return d;
+            }
+        }
+        const d = new Date(cleaned);
+        return Number.isNaN(d.getTime()) ? null : d;
+    }
+    return null;
+}
+
+export function safeFormatDate(input: unknown, pattern = "dd.MM.yyyy", fallback = ""): string {
+    const d = safeParseDate(input);
+    if (!d) return fallback;
+    try {
+        return format(d, pattern);
+    } catch {
+        return fallback;
+    }
+}
+
 export const createFiledByTable = (
-    filingDate: Date,
+    filingDate: Date | string | null | undefined,
     aorName: string,
     opts?: { fontSizePt?: number; lineSpacing?: number; paraSpacingPt?: number; includeSignature?: boolean; isScWp?: boolean; trailingParagraph?: boolean; partyNoun?: string; filingPlace?: string }
 ) => {
-    const formattedDate = filingDate ? format(new Date(filingDate), "dd.MM.yyyy") : "";
+    const formattedDate = safeFormatDate(filingDate, "dd.MM.yyyy", "");
     const noBorders = {
         top: { style: BorderStyle.NONE, size: 0, color: "auto" },
         bottom: { style: BorderStyle.NONE, size: 0, color: "auto" },

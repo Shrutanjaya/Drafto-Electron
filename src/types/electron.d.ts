@@ -77,6 +77,18 @@ interface ElectronAPI {
   signalRendererReady?: () => void;
   onOpenFilePath: (cb: (filePath: string) => void) => (() => void) | void;
 
+  // Local MCP Server Bridge (Claude Desktop / Antigravity live sync)
+  mcpGetStatus?: () => Promise<McpStatus>;
+  mcpConfigureClient?: (opts: {
+    client: "antigravity" | "claudeDesktop";
+    action: "connect" | "disconnect";
+  }) => Promise<{ ok: boolean; configPath?: string; status?: McpStatus; error?: string }>;
+  mcpSendToolResponse?: (payload: { requestId: string; result: McpToolBridgeResult }) => void;
+  onMcpToolRequest?: (
+    cb: (req: { requestId: string; tool: string; args: Record<string, unknown> }) => void
+  ) => (() => void) | void;
+  onMcpActivity?: (cb: (entry: McpActivityEntry) => void) => (() => void) | void;
+
   // Auto-update
   auCheck: () => Promise<{ status: string } | null>;
   auGetState: () => Promise<{ status: string; version: string | null } | null>;
@@ -212,6 +224,45 @@ interface AiPrerequisites {
   loggedIn: boolean | null;   // null = binary not found
   authMethod?: string;
   needsLogin?: boolean;
+}
+
+interface McpClientStatus {
+  detected: boolean;
+  connected: boolean;
+  needsUpdate: boolean;
+  configPath: string;
+  parseError?: string;
+}
+
+interface McpActivityEntry {
+  id: string;
+  timestamp: string;
+  tool: string;
+  ok: boolean;
+  summary: string;
+}
+
+interface McpStatus {
+  bridgeRunning: boolean;
+  port: number | null;
+  scriptPath: string | null;
+  command: string;
+  args: string[];
+  env: Record<string, string>;
+  clients: {
+    antigravity: McpClientStatus;
+    claudeDesktop: McpClientStatus;
+  };
+  genericConfigSnippet: string;
+  recentActivity: McpActivityEntry[];
+}
+
+interface McpToolBridgeResult {
+  ok: boolean;
+  data?: unknown;
+  text?: string;
+  error?: string;
+  activitySummary?: string;
 }
 
 interface Window {

@@ -1,6 +1,6 @@
 
 import { Packer } from "docx";
-import { createSlpHeader, createPartiesHeader, createWithTable, getPartyHeader, createAnnexureText, createIaAnnexureText, createFiledByTable, createIaHeader, base64ToBuffer, convertToSmartQuotes, smartTextRun, isLodRowNonEmpty, computeCoverPageSpacing } from "@/lib/docx-helpers";
+import { createSlpHeader, createPartiesHeader, createWithTable, getPartyHeader, createAnnexureText, createIaAnnexureText, createFiledByTable, createIaHeader, base64ToBuffer, convertToSmartQuotes, smartTextRun, isLodRowNonEmpty, computeCoverPageSpacing, safeParseDate, safeFormatDate } from "@/lib/docx-helpers";
 import { cleanAnnexureTitle } from "@/lib/annexure-details";
 import { getPartyGrammar, adaptPartyText } from "@/lib/party-grammar";
 import type { DraftoProject, Annexure } from "@/lib/schema";
@@ -78,7 +78,7 @@ const calculateIoText = (projectData: DraftoProject) => {
     return sortedOrders
       .map(order => {
         const courtName = getOfficialCourtName(order.court, order.customCourt);
-        const orderDate = order.date ? format(new Date(order.date), "dd.MM.yyyy") : '[date]';
+        const orderDate = safeFormatDate(order.date, "dd.MM.yyyy", '[date]');
         return `the Impugned ${order.type} dated ${orderDate} passed by the ${courtName || '[Court]'} in ${order.caseNumber || '[Case No.]'}`;
       })
       .join(' and ');
@@ -105,7 +105,7 @@ const calculateIoActionText = (projectData: DraftoProject) => {
 
     const clauses = sortedOrders.map(order => {
         const courtName = getOfficialCourtName(order.court, order.customCourt);
-        const orderDate = order.date ? format(new Date(order.date), "dd.MM.yyyy") : '[date]';
+        const orderDate = safeFormatDate(order.date, "dd.MM.yyyy", '[date]');
         const desc = `the Impugned ${order.type} dated ${orderDate} passed by the ${courtName || '[Court]'} in ${order.caseNumber || '[Case No.]'}`;
         const effect = (order.effect || '').trim().replace(/[.;,]+$/, '');
         return `${desc}${byWhich}${effect}`;
@@ -811,14 +811,15 @@ export async function generateCiDocx(projectData: DraftoProject, pageRanges?: Ma
     projectData.advocate.filingDate &&
     !(projectData.standardIas?.condonationOfDelay?.delayDays > 0)
   ) {
+    const parsedFilingDate = safeParseDate(projectData.advocate.filingDate);
     const validOrders = projectData.impugnedOrders
-      .map(o => ({ order: o, parsed: o.date ? new Date(o.date) : null }))
-      .filter(x => x.parsed && !isNaN(x.parsed.getTime()));
-    if (validOrders.length > 0) {
+      .map(o => ({ order: o, parsed: safeParseDate(o.date) }))
+      .filter(x => x.parsed !== null);
+    if (validOrders.length > 0 && parsedFilingDate) {
       const earliestOrder = validOrders.reduce((earliest, current) =>
         earliest.parsed! <= current.parsed! ? earliest : current
       );
-      const daysDifference = differenceInDays(new Date(projectData.advocate.filingDate), earliestOrder.parsed!);
+      const daysDifference = differenceInDays(parsedFilingDate, earliestOrder.parsed!);
       const lim = getAppealLimitation(
         projectData.courtType,
         projectData.caseType,
@@ -862,7 +863,7 @@ export async function generateCiDocx(projectData: DraftoProject, pageRanges?: Ma
       
       sortedOrders.forEach(order => {
           const courtName = getOfficialCourtName(order.court, order.customCourt);
-          const orderDate = order.date ? format(new Date(order.date), "dd.MM.yyyy") : '[date]';
+          const orderDate = safeFormatDate(order.date, "dd.MM.yyyy", '[date]');
           const singleIoText = `the Impugned ${order.type || '[Order Type]'}`;
           particularsList.push(`Impugned ${order.type || '[Order Type]'}: True copy of ${singleIoText} dated ${orderDate} passed by the ${courtName || '[Court]'} in ${order.caseNumber || '[Case No.]'}`);
       });
@@ -987,7 +988,8 @@ export async function generateCiDocx(projectData: DraftoProject, pageRanges?: Ma
     // Add certified copy receipt entry (Annexure-A) for exemptionCertifiedCopy IA
     if (ia.id === 'exemptionCertifiedCopy' && projectData.standardIas?.exemptionCertifiedCopy?.hasApplied === 'yes') {
         const receiptDate = projectData.standardIas.exemptionCertifiedCopy.receiptDate;
-        const dateText = receiptDate ? ` dated ${format(new Date(receiptDate), 'dd.MM.yyyy')}` : '';
+        const formattedReceipt = safeFormatDate(receiptDate, 'dd.MM.yyyy');
+        const dateText = formattedReceipt ? ` dated ${formattedReceipt}` : '';
         particularsList.push([
             smartTextRun({ text: 'Annexure-A', bold: true }),
             convertToSmartQuotes(`: True copy of the Receipt of application for certified copy${dateText}.`)
@@ -1283,7 +1285,8 @@ export async function generateOrDocx(projectData: DraftoProject, includeSignatur
           ...(() => {
             const ioDates = (projectData.impugnedOrders || [])
               .filter(o => o?.date)
-              .map(o => format(new Date(o.date), "dd.MM.yyyy"));
+              .map(o => safeFormatDate(o.date, "dd.MM.yyyy"))
+              .filter(Boolean);
             const ioDateText = ioDates.length > 0 ? ioDates.join(" and ") : "____";
             const cod = projectData.standardIas?.condonationOfDelay;
             const filingDelayStr = (cod?.active && cod.delayDays > 0) ? String(cod.delayDays) : "__";
@@ -1668,7 +1671,7 @@ export async function generateSlpDocx(
         const currentYear = new Date().getFullYear();
         const mainOrder = projectData.impugnedOrders?.[0];
         const courtName = getOfficialCourtName(mainOrder?.court, mainOrder?.customCourt);
-        const orderDate = mainOrder?.date ? format(new Date(mainOrder.date), "dd.MM.yyyy") : '[date]';
+        const orderDate = safeFormatDate(mainOrder?.date, "dd.MM.yyyy", '[date]');
 
         // Title block: IN THE SUPREME COURT OF INDIA + jurisdiction (shown once).
         // Follows the same Settings choice as the single-order header.
@@ -1944,10 +1947,35 @@ export async function generateSlpDocx(
         },
     }) : null;
 
+    const appealPrayersRows = isAppealDoc
+        ? (projectData.appeal?.prayers || [])
+            .filter(p => (p?.particulars || "").replace(/<[^>]+>/g, "").trim() !== "")
+            .map((p, index) => {
+                const { paragraphs, numbering } = parseHtml(p.particulars);
+                if (numbering.length > 0) {
+                    allNumberingConfigs.push(...numbering);
+                }
+                return new TableRow({
+                    children: [
+                        new TableCell({
+                            children: [new Paragraph({ text: `${getAlphabeticalLabel(index).toLowerCase()}.`, style: "Normal" })],
+                            borders: noBorders,
+                            width: { size: 8, type: WidthType.PERCENTAGE },
+                        }),
+                        new TableCell({
+                            children: paragraphs,
+                            borders: noBorders,
+                            width: { size: 92, type: WidthType.PERCENTAGE },
+                        }),
+                    ],
+                });
+            })
+        : [];
+
     const mainPrayersTable = new Table({
         width: { size: 91.66, type: WidthType.PERCENTAGE },
         columnWidths: [800, 9200],
-        rows: [
+        rows: appealPrayersRows.length > 0 ? appealPrayersRows : [
             new TableRow({
                 children: [
                     new TableCell({
@@ -2113,14 +2141,14 @@ export async function generateSlpDocx(
                     children: [
                         new TableCell({
                             children: [
-                                ...(advocate.wantsSettledBy ? [new Paragraph({ text: `Settled on: ${advocate.settledByDate ? format(advocate.settledByDate, 'dd.MM.yyyy') : ''}`, spacing: paraSpacing })] : []),
+                                ...(advocate.wantsSettledBy ? [new Paragraph({ text: `Settled on: ${safeFormatDate(advocate.settledByDate, 'dd.MM.yyyy')}`, spacing: paraSpacing })] : []),
                                 ...(advocate.wantsSettledBy ? [new Paragraph({ text: `Settled by: ${advocate.settledByName}`, spacing: paraSpacing })] : [])
                             ],
                             borders: noBorders,
                         }),
                         new TableCell({
                             children: [
-                                ...(advocate.wantsDrawnBy ? [new Paragraph({ text: `Drawn on: ${advocate.drawnByDate ? format(advocate.drawnByDate, 'dd.MM.yyyy') : ''}`, alignment: AlignmentType.RIGHT, spacing: paraSpacing })] : []),
+                                ...(advocate.wantsDrawnBy ? [new Paragraph({ text: `Drawn on: ${safeFormatDate(advocate.drawnByDate, 'dd.MM.yyyy')}`, alignment: AlignmentType.RIGHT, spacing: paraSpacing })] : []),
                                 ...(advocate.wantsDrawnBy ? [new Paragraph({ text: `Drawn by: ${advocate.drawnByName}`, alignment: AlignmentType.RIGHT, spacing: paraSpacing })] : [])
                             ],
                              borders: noBorders,
@@ -2184,7 +2212,7 @@ export async function generateSlpDocx(
 
     const b64string = await Packer.toBase64String(doc);
     setDocxExportContext(null);
-    return { success: true, docx: b64string, fileName: `SLP.docx` };
+    return { success: true, docx: b64string, fileName: isAppealDoc ? `Appeal.docx` : `SLP.docx` };
 }
 
 // Builds the typed-out Appendix documents. With an itemId it produces that one
@@ -2573,7 +2601,7 @@ export async function generateIaDocx(
                 let certParaText = `This application seeks exemption from filing certified copy of${ioText}. `;
                 if (projectData.standardIas.exemptionCertifiedCopy.hasApplied === 'yes') {
                     const receiptDate = projectData.standardIas.exemptionCertifiedCopy.receiptDate;
-                    const formattedDate = receiptDate ? format(new Date(receiptDate), "dd.MM.yyyy") : '[date]';
+                    const formattedDate = safeFormatDate(receiptDate, "dd.MM.yyyy", '[date]');
                     certParaText += `It is most respectfully submitted that the ${g.Pet} ${g.has} applied for a certified copy of${ioText}. Annexure-A is a true copy of the Receipt dated ${formattedDate} reflecting the application for certified copy made by/on behalf of the ${g.Pet}. `;
                 } else {
                     certParaText += `It is most respectfully submitted that the ${g.Pet} ${g.has} not been able to apply for a certified copy of${ioText}. ${projectData.standardIas.exemptionCertifiedCopy.reasonForNotApplying || ''} `;
@@ -3751,7 +3779,7 @@ export async function generatePdf(formData: FormData, signal?: AbortSignal, onPr
             const order = projectData.impugnedOrders?.find(o => o.id === orderId);
             if (order) {
                 const courtName = getOfficialCourtName(order.court, order.customCourt);
-                const orderDate = order.date ? format(new Date(order.date), "dd.MM.yyyy") : '[date]';
+                const orderDate = safeFormatDate(order.date, "dd.MM.yyyy", '[date]');
                 const singleIoText = `the Impugned ${order.type || '[Order Type]'}`;
                 return `Impugned ${order.type || '[Order Type]'}: True copy of ${singleIoText} dated ${orderDate} passed by the ${courtName || '[Court]'} in ${order.caseNumber || '[Case No.]'}`;
             }
@@ -3807,7 +3835,8 @@ export async function generatePdf(formData: FormData, signal?: AbortSignal, onPr
         // Certified Copy Receipt
         if (meta.id === 'certified_copy_receipt') {
             const receiptDate = projectData.standardIas?.exemptionCertifiedCopy?.receiptDate;
-            const dateText = receiptDate ? ` dated ${format(new Date(receiptDate), 'dd.MM.yyyy')}` : '';
+            const formattedReceipt = safeFormatDate(receiptDate, 'dd.MM.yyyy');
+            const dateText = formattedReceipt ? ` dated ${formattedReceipt}` : '';
             return `Annexure-A: True copy of the Receipt of application for certified copy${dateText}`;
         }
         
@@ -4196,7 +4225,12 @@ export async function generatePdf(formData: FormData, signal?: AbortSignal, onPr
 
     // Apply a list of BookmarkEntry objects to a PDFDocument (entries already have remapped pageIndex)
     const applyBookmarksToPdf = async (pdf: PDFDocument, entries: BookmarkEntry[]) => {
-        if (entries.length === 0) return;
+        if (entries.length === 0) {
+            try {
+                (pdf.context.lookup(pdf.context.trailerInfo.Root) as PDFDict).delete(PDFName.of('Outlines'));
+            } catch { /* ignore */ }
+            return;
+        }
         try {
             const ctx = pdf.context;
             const pdfPages = pdf.getPages();
@@ -4728,7 +4762,7 @@ export async function generatePdf(formData: FormData, signal?: AbortSignal, onPr
             if (projectData.impugnedOrders && projectData.impugnedOrders.length > 0) {
                 [...projectData.impugnedOrders].sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime()).forEach(order => {
                     const cn = getOfficialCourtName(order.court, order.customCourt);
-                    const od = order.date ? format(new Date(order.date), 'dd.MM.yyyy') : '[date]';
+                    const od = safeFormatDate(order.date, 'dd.MM.yyyy', '[date]');
                     _pl.push(`Impugned ${order.type || '[Order Type]'}: True copy of the Impugned ${order.type || '[Order Type]'} dated ${od} passed by the ${cn || '[Court]'} in ${order.caseNumber || '[Case No.]'}`);
                 });
             } else {
@@ -4776,7 +4810,8 @@ export async function generatePdf(formData: FormData, signal?: AbortSignal, onPr
                 _allIaAnn.filter(a => a.iaId === ia.id).forEach(a => { const n = _iaAnnMap.get(a.id); if (n) _pl.push(createIaAnnexureText(n, a, true)); });
                 if (ia.id === 'exemptionCertifiedCopy' && projectData.standardIas?.exemptionCertifiedCopy?.hasApplied === 'yes') {
                     const rd = projectData.standardIas.exemptionCertifiedCopy.receiptDate;
-                    const dt = rd ? ` dated ${format(new Date(rd), 'dd.MM.yyyy')}` : '';
+                    const formattedRd = safeFormatDate(rd, 'dd.MM.yyyy');
+                    const dt = formattedRd ? ` dated ${formattedRd}` : '';
                     _pl.push([smartTextRun({ text: 'Annexure-A', bold: true }), convertToSmartQuotes(`: True copy of the Receipt of application for certified copy${dt}.`)]);
                 }
             });
@@ -5494,6 +5529,7 @@ export async function generatePdf(formData: FormData, signal?: AbortSignal, onPr
 
             const volShortBookmarkEntries: BookmarkEntry[] = [];
             for (const bm of shortBookmarks) {
+                if (v === 1 && bm.pageIndex < checklistPageCount) continue;
                 if (bm.pageIndex >= contentStart && bm.pageIndex < contentEnd) {
                     const remappedIdx = ciStartInVol + ciPageCount + (bm.pageIndex - restStart);
                     volShortBookmarkEntries.push({ ...bm, pageIndex: remappedIdx });
@@ -5502,8 +5538,28 @@ export async function generatePdf(formData: FormData, signal?: AbortSignal, onPr
 
             const label = `Volume ${toRomanNumeral(v)}`;
             const volBase64 = await pdfToBase64(volPdf);
-            volumeResults.push({ pdf: volBase64, volumeNum: v, label, bookmarkEntries: volBookmarkEntries, shortBookmarkEntries: volShortBookmarkEntries } as any);
+
+            let volShortBase64: string | undefined;
+            if (separateVolumePdfs) {
+                try {
+                    await applyBookmarksToPdf(volPdf, volShortBookmarkEntries);
+                    volShortBase64 = await pdfToBase64(volPdf);
+                } catch (err) {
+                    console.warn(`Failed to build short bookmarks PDF for ${label}:`, err);
+                }
+            }
+
+            volumeResults.push({
+                pdf: volBase64,
+                shortPdf: volShortBase64,
+                volumeNum: v,
+                label,
+                bookmarkEntries: volBookmarkEntries,
+                shortBookmarkEntries: volShortBookmarkEntries,
+            } as any);
         }
+
+        const shortBookmarksFileName = getPaperbookFileName(projectData, "Paperbook (Short Bookmarks)");
 
         // If consolidated: merge all volumes and carry the full detailed bookmarks
         if (!separateVolumePdfs) {
@@ -5538,16 +5594,12 @@ export async function generatePdf(formData: FormData, signal?: AbortSignal, onPr
 
             let shortPdfBase64: string | undefined;
             try {
-                const shortConsolidated = await PDFDocument.create();
-                const pages = await shortConsolidated.copyPages(consolidated, consolidated.getPageIndices());
-                pages.forEach(p => shortConsolidated.addPage(p));
-                await applyBookmarksToPdf(shortConsolidated, allShortEntries);
-                shortPdfBase64 = await pdfToBase64(shortConsolidated);
+                await applyBookmarksToPdf(consolidated, allShortEntries);
+                shortPdfBase64 = await pdfToBase64(consolidated);
             } catch (err) {
                 console.warn('Failed to build short bookmarks PDF:', err);
             }
 
-            const shortBookmarksFileName = getPaperbookFileName(projectData, "Paperbook (Short Bookmarks)");
             return {
                 success: true,
                 pdf: consolidatedBase64,
@@ -5558,7 +5610,49 @@ export async function generatePdf(formData: FormData, signal?: AbortSignal, onPr
             };
         }
 
-        return { success: true, volumes: volumeResults.map(({ bookmarkEntries: _, ...rest }) => rest), annexureFirstPages: firstPagesOf(annexurePageRanges, detailedAnnexurePageStrings) };
+        // Separate volumes: also build a single consolidated Hearing Copy with Short Bookmarks
+        let consolidatedShortPdfBase64: string | undefined;
+        try {
+            const shortConsolidated = await PDFDocument.create();
+            const allShortEntries: BookmarkEntry[] = [];
+
+            for (const vr of volumeResults) {
+                const vPdf = await PDFDocument.load(Uint8Array.from(atob(vr.pdf), c => c.charCodeAt(0)));
+                const startIdx = shortConsolidated.getPageCount();
+
+                if (vr.volumeNum > 1) {
+                    allShortEntries.push({ title: `VOLUME ${toRomanNumeral(vr.volumeNum)}`, pageIndex: startIdx, isPaginated: false });
+                }
+                for (const bm of (vr as any).shortBookmarkEntries || []) {
+                    allShortEntries.push({ ...bm, pageIndex: startIdx + bm.pageIndex });
+                }
+
+                const pages = await shortConsolidated.copyPages(vPdf, vPdf.getPageIndices());
+                pages.forEach(p => shortConsolidated.addPage(p));
+            }
+
+            await applyBookmarksToPdf(shortConsolidated, allShortEntries);
+            consolidatedShortPdfBase64 = await pdfToBase64(shortConsolidated);
+        } catch (err) {
+            console.warn('Failed to build consolidated short bookmarks PDF:', err);
+        }
+
+        const shortVolumes = volumeResults
+            .filter((vr: any) => Boolean(vr.shortPdf))
+            .map((vr: any) => ({
+                pdf: vr.shortPdf as string,
+                volumeNum: vr.volumeNum as number,
+                label: vr.label as string,
+            }));
+
+        return {
+            success: true,
+            volumes: volumeResults.map(({ bookmarkEntries: _, shortBookmarkEntries: __, shortPdf: ___, ...rest }: any) => rest),
+            shortPdf: consolidatedShortPdfBase64,
+            shortBookmarksFileName,
+            shortVolumes,
+            annexureFirstPages: firstPagesOf(annexurePageRanges, detailedAnnexurePageStrings),
+        };
     }
 
     const pdfBytes = await mergedPdf.save();

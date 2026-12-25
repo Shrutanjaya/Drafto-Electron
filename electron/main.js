@@ -16,6 +16,7 @@ const {
   runLlm,
   cancelActiveLlm,
 } = require("./ipc/ai-llm");
+const { startMcpBridge, stopMcpBridge } = require("./ipc/mcp-bridge");
 
 // ── Environment ─────────────────────────────────────────────────────────────
 const isDev = !app.isPackaged;
@@ -375,10 +376,47 @@ if (!gotSingleInstanceLock) {
       });
     }
     createWindow();
+    // Start local authenticated MCP bridge so Claude Desktop / Antigravity can
+    // connect to the live Drafto window without API keys.
+    startMcpBridge({
+      getMainWindow: () => mainWindow,
+      listProjects: (limit) => {
+        const seen = new Set();
+        const combined = [];
+        const addFile = (p, source) => {
+          if (!p || seen.has(p) || !fs.existsSync(p)) return;
+          seen.add(p);
+          try {
+            const stats = fs.statSync(p);
+            const sub = draftoSubtitle(p);
+            combined.push({
+              name: stripProjectExt(path.basename(p)),
+              fileName: path.basename(p),
+              path: p,
+              modifiedDate: stats.mtime.toISOString(),
+              courtType: sub.courtType || "SLP",
+              parties: sub.parties || "",
+              caseNumber: sub.caseNumber || "",
+              source,
+            });
+          } catch {}
+        };
+        for (const p of loadRecentFilePaths()) addFile(p, "recent");
+        try {
+          const dir = projectsDir();
+          for (const f of fs.readdirSync(dir).filter(isProjectFile)) {
+            addFile(path.join(dir, f), "folder");
+          }
+        } catch {}
+        combined.sort((a, b) => new Date(b.modifiedDate) - new Date(a.modifiedDate));
+        return combined.slice(0, limit);
+      },
+    });
   });
 }
 
 app.on("before-quit", () => {
+  stopMcpBridge();
   if (activeLockFilePath) {
     try { if (fs.existsSync(activeLockFilePath)) fs.unlinkSync(activeLockFilePath); } catch {}
     activeLockFilePath = null;

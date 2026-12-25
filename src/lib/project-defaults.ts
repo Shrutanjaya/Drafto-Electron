@@ -32,6 +32,20 @@ export function newBlankProject(courtType: DraftoProject["courtType"] = "SLP"): 
     if (isAppeal(courtType)) {
       project.checklist.q1_form28 = "NA";
       project.checklist.q3_papersArranged = "NA";
+      project.appeal.prayers = [
+        {
+          id: `item_${Date.now()}_1`,
+          particulars: "Allow the present Appeal and set aside the Impugned Order; and",
+          isHeading: false,
+          heading: "",
+        },
+        {
+          id: `item_${Date.now()}_2`,
+          particulars: "Pass any such other or further order(s) as this Hon'ble Court may deem fit in the facts and circumstances of this case.",
+          isHeading: false,
+          heading: "",
+        },
+      ];
     }
     // Pre-fill advocate details from court settings defaults
     project.wp.advocate = { ...project.wp.advocate, ...getWpFiledBy() };

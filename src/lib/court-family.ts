@@ -182,7 +182,11 @@ export function convertProjectCourtType(
   // carry Facts-mode annexures back onto listOfDates.
   if (isSlpFamily(currentCourtType) && isSlpFamily(targetCourtType)) {
     if (targetCourtType === "Appeal") {
-      next.appeal = next.appeal || { provision: "", provisionCustom: "" };
+      next.appeal = {
+        provision: next.appeal?.provision || "",
+        provisionCustom: next.appeal?.provisionCustom || "",
+        prayers: Array.isArray(next.appeal?.prayers) ? next.appeal.prayers : [],
+      };
     } else if (targetCourtType === "SLP" && next.wp?.annexureMode === "facts") {
       const fRows = next.wp.factsRows || [];
       if (fRows.some((r) => (r.annexures || []).length > 0)) {
@@ -213,7 +217,11 @@ export function convertProjectCourtType(
       next.synopsis = next.wp.facts;
     }
     if (targetCourtType === "Appeal") {
-      next.appeal = next.appeal || { provision: "", provisionCustom: "" };
+      next.appeal = {
+        provision: next.appeal?.provision || "",
+        provisionCustom: next.appeal?.provisionCustom || "",
+        prayers: Array.isArray(next.appeal?.prayers) ? next.appeal.prayers : [],
+      };
     } else if (targetCourtType === "SLP" && next.wp?.annexureMode === "facts") {
       // SLP uses List of Dates as its single annexure source; carry Facts-mode annexures back onto listOfDates
       const fRows = next.wp.factsRows || [];

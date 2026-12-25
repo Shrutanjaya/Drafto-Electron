@@ -38,7 +38,8 @@ import {
 import { ScrollArea, ScrollBar } from "../ui/scroll-area";
 import type { DraftoProject, Annexure } from "@/lib/schema";
 import { getIaList } from "@/lib/ia-list-utils";
-import { isScWpFamily, annexurePrefix } from "@/lib/court-family";
+import { isScWpFamily, isAppeal, annexurePrefix } from "@/lib/court-family";
+import { safeParseDate } from "@/lib/docx-helpers";
 import { getScWpIaList } from "@/lib/sc-wp/sc-wp-actions";
 import { wpAnnexureOrderFromLods } from "@/lib/wp/wp-annexures";
 import { annexureRowsOf, annexureModeOf, factsRowsOf, factsRowsPath } from "@/lib/wp/facts-mode";
@@ -86,7 +87,7 @@ function validateProjectForPdf(data: DraftoProject): ValidationResult {
 
     // Filing date check
     const today = new Date();
-    const fd = data.advocate?.filingDate ? new Date(data.advocate.filingDate) : null;
+    const fd = safeParseDate(data.advocate?.filingDate);
     if (fd && (
         fd.getFullYear() !== today.getFullYear() ||
         fd.getMonth() !== today.getMonth() ||
@@ -141,7 +142,7 @@ function validateProjectForPdf(data: DraftoProject): ValidationResult {
             }
         });
     }
-    if (slpIssues.length) issues.push({ tab: isScWp ? 'Petition' : 'SLP', items: slpIssues });
+    if (slpIssues.length) issues.push({ tab: isScWp ? 'Petition' : isAppeal(data.courtType) ? 'Appeal' : 'SLP', items: slpIssues });
 
     // IAs
     const iaIssues: string[] = [];
@@ -395,6 +396,7 @@ function PdfGenerationDialogContent({ onClose, onGeneratingChange }: { onClose: 
         const list: Omit<MergeItem, 'userFile' | 'useSystem'>[] = [];
 
         const isScWp = isScWpFamily(projectData.courtType);
+        const isAppealDoc = isAppeal(projectData.courtType);
         if (isRefiling) list.push({ id: 'refiling', label: 'Refiling Declaration' });
         list.push({ id: 'advocateChecklist', label: "Advocate's Checklist" });
         list.push({ id: 'ci', label: "Cover Page and Index" });
@@ -408,8 +410,8 @@ function PdfGenerationDialogContent({ onClose, onGeneratingChange }: { onClose: 
             });
         }
 
-        list.push({ id: 'slp', label: isScWp ? "Writ Petition" : "SLP with Certificate" });
-        list.push({ id: 'slpAffidavit', label: isScWp ? "Writ Petition Affidavit (Executed)" : "SLP Affidavit (Executed)" });
+        list.push({ id: 'slp', label: isScWp ? "Writ Petition" : isAppealDoc ? "Appeal with Certificate" : "SLP with Certificate" });
+        list.push({ id: 'slpAffidavit', label: isScWp ? "Writ Petition Affidavit (Executed)" : isAppealDoc ? "Appeal Affidavit (Executed)" : "SLP Affidavit (Executed)" });
 
         // One merge component per configured Appendix document, in the same order
         // (and with the same labels) as the Index rows.
@@ -1103,11 +1105,17 @@ function PdfGenerationDialogContent({ onClose, onGeneratingChange }: { onClose: 
                 }
                 incrementGenerationCount('paperbook');
                 toast({ title: 'PDF Generated', description: `${result.volumes.length} volumes saved.` });
+                const shortVolumes = ((result as any).shortVolumes || []).map((v: { pdf: string; volumeNum: number; label: string }) => ({
+                    pdf: v.pdf,
+                    label: v.label,
+                    fileName: `${caseName} Paperbook (Short Bookmarks) – ${v.label}.pdf`,
+                }));
                 window.dispatchEvent(new CustomEvent("drafto-offer-briefing", {
                     detail: {
                         pageByAnnexId: (result as any).annexureFirstPages || {},
                         shortBookmarksPdf: (result as any).shortPdf,
                         shortBookmarksFileName: (result as any).shortBookmarksFileName,
+                        shortBookmarksVolumes: shortVolumes,
                     }
                 }));
                 onClose();
@@ -1245,7 +1253,7 @@ function PdfGenerationDialogContent({ onClose, onGeneratingChange }: { onClose: 
         // date) into the IA and the Annexure-A description.
         if (cc?.active && cc?.hasApplied === 'yes') {
             // Saved projects carry the date as a string, so re-parse before formatting.
-            const parsed = cc.receiptDate ? new Date(cc.receiptDate as any) : null;
+            const parsed = safeParseDate(cc.receiptDate);
             reqs.push({
                 id: 'certified_copy_receipt_date',
                 label: 'Certified Copy Receipt: date of the receipt',

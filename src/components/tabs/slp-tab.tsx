@@ -1,7 +1,7 @@
 
 "use client";
 
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import { useFormContext, useWatch } from "react-hook-form";
 import { useDerivedFormState } from "@/hooks/use-derived-form-state";
 import { useStickyState } from "@/hooks/useStickyState";
@@ -57,19 +57,20 @@ import { FactsSection } from "@/components/custom/facts-section";
 import { FIND_REVEAL_EVENT, getPendingReveal } from "@/lib/find-reveal";
 import { MayurButton } from "@/components/custom/mayur-button";
 
-type SlpSection = 'synopsis' | 'listOfDates' | 'facts' | 'grounds' | 'questionsOfLaw' | 'interimRelief' | 'appendix' | 'declarations';
-const EDITOR_SECTIONS: SlpSection[] = ['synopsis', 'listOfDates', 'facts', 'grounds', 'questionsOfLaw', 'interimRelief', 'appendix'];
+type SlpSection = 'synopsis' | 'listOfDates' | 'facts' | 'grounds' | 'questionsOfLaw' | 'reliefs' | 'interimRelief' | 'appendix' | 'declarations';
+const EDITOR_SECTIONS: SlpSection[] = ['synopsis', 'listOfDates', 'facts', 'grounds', 'questionsOfLaw', 'reliefs', 'interimRelief', 'appendix'];
 
 
 
 
-function mayurSectionFor(section: SlpSection): "synopsis" | "lod" | "facts" | "grounds" | "qol" | "interim" | null {
+function mayurSectionFor(section: SlpSection): "synopsis" | "lod" | "facts" | "grounds" | "qol" | "reliefs" | "interim" | null {
   switch (section) {
     case "synopsis": return "synopsis";
     case "listOfDates": return "lod";
     case "facts": return "facts";
     case "grounds": return "grounds";
     case "questionsOfLaw": return "qol";
+    case "reliefs": return "reliefs";
     case "interimRelief": return "interim";
     default: return null;
   }
@@ -125,6 +126,8 @@ function SectionContent({
       return <AamTable name="grounds" defaultRows={10} allowHeadings />;
     case 'questionsOfLaw':
       return <AamTable name="questionsOfLaw" defaultRows={10} />;
+    case 'reliefs':
+      return isAppealProject ? <AamTable name="appeal.prayers" defaultRows={2} /> : null;
     case 'interimRelief':
       return !isAppealProject ? <InterimReliefContent /> : null;
     case 'appendix':
@@ -245,6 +248,48 @@ export function SlpTab() {
     }
   }, [ioText, form]);
 
+  // SC Appeal: pre-populate default Prayers when empty (including legacy .scappeal files)
+  // and keep prayer (a) synced with Impugned Order details unless the user edited it.
+  const lastAutoAppealPrayerRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!isAppealProject) return;
+    const defaultPlaceholder = "Allow the present Appeal and set aside the Impugned Order; and";
+    const defaultResiduary = "Pass any such other or further order(s) as this Hon'ble Court may deem fit in the facts and circumstances of this case.";
+    const autoFirstPrayer = ioText
+      ? `Allow the present Appeal and set aside ${ioText}; and`
+      : defaultPlaceholder;
+
+    const current = form.getValues("appeal.prayers");
+    if (!Array.isArray(current) || current.length === 0) {
+      lastAutoAppealPrayerRef.current = autoFirstPrayer;
+      form.setValue(
+        "appeal.prayers",
+        [
+          { id: `item_${Date.now()}_1`, particulars: autoFirstPrayer, isHeading: false, heading: "" },
+          { id: `item_${Date.now()}_2`, particulars: defaultResiduary, isHeading: false, heading: "" },
+        ],
+        { shouldDirty: false }
+      );
+      return;
+    }
+
+    const firstRaw = String(current[0]?.particulars || "");
+    const firstPlain = firstRaw.replace(/<[^>]+>/g, "").trim();
+    const isUneditedAuto =
+      firstPlain === defaultPlaceholder ||
+      (lastAutoAppealPrayerRef.current !== null && firstPlain === lastAutoAppealPrayerRef.current);
+
+    if (isUneditedAuto && firstPlain !== autoFirstPrayer) {
+      lastAutoAppealPrayerRef.current = autoFirstPrayer;
+      const updated = [...current];
+      updated[0] = { ...updated[0], particulars: autoFirstPrayer };
+      form.setValue("appeal.prayers", updated, { shouldDirty: false });
+      window.dispatchEvent(new CustomEvent("drafto-table-reload", { detail: { path: "appeal.prayers" } }));
+    } else if (firstPlain === autoFirstPrayer) {
+      lastAutoAppealPrayerRef.current = autoFirstPrayer;
+    }
+  }, [isAppealProject, ioText, form]);
+
   // Auto-sync unedited preset interim relief grounds between singular/plural when party counts change
   const watchedPetitioners = useWatch({ control: form.control, name: "petitioners" });
   const watchedRespondents = useWatch({ control: form.control, name: "respondents" });
@@ -308,6 +353,7 @@ export function SlpTab() {
       listOfDatesActive: hasLoDRow(vals.listOfDates),
       groundsActive: hasAamRow(vals.grounds),
       questionsOfLawActive: hasAamRow(vals.questionsOfLaw),
+      appealPrayersActive: hasAamRow((vals as any).appeal?.prayers),
       interimReliefActive: !vals.wantsInterimRelief || hasAamRow(vals.interimReliefPrayers),
       appendixActive: appendixRows.length === 0 || appendixRows.every(appendixHasContent),
       factsActive: (Array.isArray(factsRows) && factsRows.length > 0) || !!String(vals.wp?.facts ?? "").trim(),
@@ -327,6 +373,7 @@ export function SlpTab() {
     listOfDatesActive,
     groundsActive,
     questionsOfLawActive,
+    appealPrayersActive,
     interimReliefActive,
     appendixActive,
     factsActive,
@@ -350,6 +397,7 @@ export function SlpTab() {
     ];
     if (isAppealProject) {
       list.push({ id: 'facts', label: 'Facts', active: factsActive });
+      list.push({ id: 'reliefs', label: 'Prayers', active: appealPrayersActive });
     } else {
       list.push({ id: 'interimRelief', label: 'Interim Relief', active: interimReliefActive });
     }
@@ -362,26 +410,55 @@ export function SlpTab() {
     questionsOfLawActive,
     isAppealProject,
     factsActive,
+    appealPrayersActive,
     interimReliefActive,
     appendixActive,
   ]);
 
-  // Sanitize any legacy slot state containing declarations
+  // Sanitize any legacy or cross-court slot state (e.g. declarations, or
+  // switching between SLP and Statutory Appeal which have different sections).
   useEffect(() => {
-    if (paneSlots.includes('declarations')) {
-      setPaneSlots((prev) =>
-        prev.map((s) => (s === 'declarations' ? 'appendix' : s)) as [SlpSection, SlpSection, SlpSection]
-      );
+    const allowedIds = new Set(availableSections.map((s) => s.id));
+    if (paneSlots.some((s) => !allowedIds.has(s))) {
+      setPaneSlots((prev) => {
+        const used = new Set<SlpSection>();
+        const pick = (preferred: SlpSection[]): SlpSection => {
+          for (const c of preferred) {
+            if (allowedIds.has(c) && !used.has(c)) {
+              used.add(c);
+              return c;
+            }
+          }
+          for (const s of availableSections) {
+            if (!used.has(s.id)) {
+              used.add(s.id);
+              return s.id;
+            }
+          }
+          return availableSections[0]?.id ?? 'listOfDates';
+        };
+        return prev.map((s) => {
+          if (allowedIds.has(s) && !used.has(s)) {
+            used.add(s);
+            return s;
+          }
+          if (s === 'declarations') return pick(['appendix', 'synopsis']);
+          if (s === 'interimRelief' && isAppealProject) return pick(['reliefs', 'facts', 'synopsis']);
+          if ((s === 'reliefs' || s === 'facts') && !isAppealProject) return pick(['synopsis', 'interimRelief', 'appendix']);
+          return pick(['synopsis', 'appendix', 'listOfDates']);
+        }) as [SlpSection, SlpSection, SlpSection];
+      });
     }
-  }, [paneSlots, setPaneSlots]);
+  }, [paneSlots, availableSections, isAppealProject, setPaneSlots]);
 
-  // Sequences for "View Next" cycling (6 modular sections)
+  // Sequences for "View Next" cycling
   const twoPaneSets: [SlpSection, SlpSection][] = useMemo(() => {
     if (isAppealProject) {
       return [
         ['listOfDates', 'synopsis'],
         ['grounds', 'questionsOfLaw'],
-        ['appendix', 'facts'],
+        ['facts', 'reliefs'],
+        ['reliefs', 'appendix'],
       ];
     }
     return [
@@ -395,7 +472,8 @@ export function SlpTab() {
     if (isAppealProject) {
       return [
         ['listOfDates', 'grounds', 'synopsis'],
-        ['questionsOfLaw', 'appendix', 'facts'],
+        ['questionsOfLaw', 'facts', 'reliefs'],
+        ['grounds', 'reliefs', 'appendix'],
       ];
     }
     return [

@@ -89,6 +89,7 @@ import { stemOf, cleanProjectName } from "@/lib/project-name";
 import { getIaList } from "@/lib/ia-list-utils";
 import {
   isScWpFamily,
+  isAppeal,
   convertProjectCourtType,
   getDocumentTypeOption,
   forkProjectToCourt,
@@ -369,6 +370,18 @@ const draftOptions = [
     { id: 'lp', label: 'Listing Proforma' },
     { id: 'slod', label: 'Synopsis and List of Dates' },
     { id: 'slp', label: 'SLP with Certificate' },
+    { id: 'appendix', label: 'Appendix' },
+    { id: 'ias', label: 'IAs' },
+    { id: 'filingMemo', label: 'Filing Memo' },
+] as const;
+
+const appealDraftOptions = [
+    { id: 'ci', label: 'Cover Page and Index' },
+    { id: 'or', label: 'Office Report' },
+    { id: 'advocateChecklist', label: 'Advocate\'s Checklist' },
+    { id: 'lp', label: 'Listing Proforma' },
+    { id: 'slod', label: 'Synopsis and List of Dates' },
+    { id: 'slp', label: 'Appeal with Certificate' },
     { id: 'appendix', label: 'Appendix' },
     { id: 'ias', label: 'IAs' },
     { id: 'filingMemo', label: 'Filing Memo' },
@@ -1683,7 +1696,11 @@ export function Header({
     setDraftSelection(prev => ({ ...prev, [id]: checked }));
   };
 
-  const activeDraftOptions = isScWpFamily(courtType) ? scWpDraftOptions : draftOptions;
+  const activeDraftOptions = isScWpFamily(courtType)
+    ? scWpDraftOptions
+    : isAppeal(courtType)
+      ? appealDraftOptions
+      : draftOptions;
 
   const handleSelectAllDrafts = () => {
     setDraftSelection(

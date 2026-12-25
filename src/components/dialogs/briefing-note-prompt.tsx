@@ -22,6 +22,12 @@ import { FileText, Bookmark, Download, Loader2 } from "lucide-react";
 
 export const BRIEFING_OFFER_EVENT = "drafto-offer-briefing";
 
+interface ShortBookmarkVolume {
+  pdf: string;
+  label: string;
+  fileName: string;
+}
+
 export function BriefingNotePrompt() {
   const form = useFormContext<DraftoProject>();
   const { toast } = useToast();
@@ -30,7 +36,9 @@ export function BriefingNotePrompt() {
   const [cumulativeHours, setCumulativeHours] = useState<string>("2");
   const [shortBookmarksPdf, setShortBookmarksPdf] = useState<string | null>(null);
   const [shortBookmarksFileName, setShortBookmarksFileName] = useState<string>("Paperbook (Short Bookmarks).pdf");
+  const [shortBookmarksVolumes, setShortBookmarksVolumes] = useState<ShortBookmarkVolume[]>([]);
   const [isGeneratingNote, setIsGeneratingNote] = useState(false);
+  const [isSavingShortVolumes, setIsSavingShortVolumes] = useState(false);
 
   useEffect(() => {
     const onOffer = (e: Event) => {
@@ -38,11 +46,13 @@ export function BriefingNotePrompt() {
         pageByAnnexId?: Record<string, string | number>;
         shortBookmarksPdf?: string;
         shortBookmarksFileName?: string;
+        shortBookmarksVolumes?: ShortBookmarkVolume[];
       };
       const pages = detail.pageByAnnexId || {};
       setPageByAnnexId(pages);
       setShortBookmarksPdf(detail.shortBookmarksPdf || null);
       setShortBookmarksFileName(detail.shortBookmarksFileName || "Paperbook (Short Bookmarks).pdf");
+      setShortBookmarksVolumes(Array.isArray(detail.shortBookmarksVolumes) ? detail.shortBookmarksVolumes : []);
 
       const projectId = form.getValues().projectId;
       cachePaperbookPages(projectId, pages);
@@ -119,8 +129,62 @@ export function BriefingNotePrompt() {
     }
   };
 
+  const handleDownloadShortBookmarksVolumes = async () => {
+    if (shortBookmarksVolumes.length === 0) return;
+    setIsSavingShortVolumes(true);
+    try {
+      const defaultPath = (getSettings() as any).defaultPdfPath || undefined;
+      let savedCount = 0;
+      for (const vol of shortBookmarksVolumes) {
+        let saved = false;
+        try {
+          if (window.electron?.savePdf) {
+            const savedPath = await window.electron.savePdf({
+              fileName: vol.fileName,
+              content: vol.pdf,
+              defaultPath,
+            });
+            if (savedPath) {
+              saved = true;
+              savedCount++;
+              window.electron.revealFilePath?.(savedPath);
+            }
+          }
+        } catch {
+          /* fall through to browser download */
+        }
+        if (!saved) {
+          const bytes = Uint8Array.from(atob(vol.pdf), (c) => c.charCodeAt(0));
+          saveAs(new Blob([bytes], { type: "application/pdf" }), vol.fileName);
+          savedCount++;
+        }
+      }
+      toast({
+        title: "Hearing Copy Volumes Saved",
+        description: `${savedCount} volume${savedCount === 1 ? "" : "s"} with short bookmarks saved.`,
+      });
+    } catch (err) {
+      toast({
+        variant: "destructive",
+        title: "Download Failed",
+        description: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setIsSavingShortVolumes(false);
+    }
+  };
+
+  const handleOpenChange = (nextOpen: boolean) => {
+    setOpen(nextOpen);
+    if (!nextOpen) {
+      // Release large base64 PDFs from memory once dismissed
+      setShortBookmarksPdf(null);
+      setShortBookmarksVolumes([]);
+    }
+  };
+
   return (
-    <AlertDialog open={open} onOpenChange={setOpen}>
+    <AlertDialog open={open} onOpenChange={handleOpenChange}>
       <AlertDialogContent className="sm:max-w-md">
         <div className="rounded-lg border border-emerald-500/30 bg-emerald-50/80 p-3.5 text-emerald-950 dark:bg-emerald-950/20 dark:text-emerald-200">
           <p className="font-semibold text-emerald-900 dark:text-emerald-100 flex items-center gap-1.5 text-sm">
@@ -167,26 +231,60 @@ export function BriefingNotePrompt() {
           </div>
 
           {/* Card 2: Hearing Copy with Short Bookmarks (.pdf) */}
-          {shortBookmarksPdf && (
-            <div className="flex items-start justify-between gap-3 rounded-lg border border-border/70 bg-card/60 p-3 hover:bg-muted/40 transition-colors">
-              <div className="space-y-1">
-                <div className="flex items-center gap-1.5">
-                  <Bookmark className="h-4 w-4 text-purple-600 shrink-0" />
-                  <h4 className="text-xs font-semibold text-foreground">Hearing Copy with Short Bookmarks (.pdf)</h4>
+          {(shortBookmarksPdf || shortBookmarksVolumes.length > 0) && (
+            <div className="rounded-lg border border-border/70 bg-card/60 p-3 hover:bg-muted/40 transition-colors space-y-2.5">
+              <div className="flex items-start justify-between gap-3">
+                <div className="space-y-1">
+                  <div className="flex items-center gap-1.5">
+                    <Bookmark className="h-4 w-4 text-purple-600 shrink-0" />
+                    <h4 className="text-xs font-semibold text-foreground">Hearing Copy with Short Bookmarks (.pdf)</h4>
+                  </div>
+                  <p className="text-[11.5px] text-muted-foreground leading-snug">
+                    Clean PDF copy optimized for oral arguments & iPad readers (e.g. <span className="font-mono text-[10.5px]">13.01.2026 FIR @37</span>, <span className="font-mono text-[10.5px]">IA-Stay @247</span>, <span className="font-mono text-[10.5px]">01.10.2026 Impugned @1</span>).
+                  </p>
                 </div>
-                <p className="text-[11.5px] text-muted-foreground leading-snug">
-                  Clean PDF copy optimized for oral arguments & iPad readers (e.g. <span className="font-mono text-[10.5px]">13.01.2026 FIR @37</span>, <span className="font-mono text-[10.5px]">IA-Stay @247</span>, <span className="font-mono text-[10.5px]">01.10.2026 Impugned @1</span>).
-                </p>
+                {shortBookmarksVolumes.length === 0 && shortBookmarksPdf && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="shrink-0 h-8 text-xs font-medium"
+                    onClick={handleDownloadShortBookmarksPdf}
+                  >
+                    <Download className="mr-1.5 h-3.5 w-3.5" />
+                    Download
+                  </Button>
+                )}
               </div>
-              <Button
-                size="sm"
-                variant="outline"
-                className="shrink-0 h-8 text-xs font-medium"
-                onClick={handleDownloadShortBookmarksPdf}
-              >
-                <Download className="mr-1.5 h-3.5 w-3.5" />
-                Download
-              </Button>
+
+              {shortBookmarksVolumes.length > 0 && (
+                <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                  {shortBookmarksPdf && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="h-8 text-xs font-medium"
+                      onClick={handleDownloadShortBookmarksPdf}
+                    >
+                      <Download className="mr-1.5 h-3.5 w-3.5" />
+                      Consolidated (1 PDF)
+                    </Button>
+                  )}
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={isSavingShortVolumes}
+                    className="h-8 text-xs font-medium"
+                    onClick={handleDownloadShortBookmarksVolumes}
+                  >
+                    {isSavingShortVolumes ? (
+                      <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Download className="mr-1.5 h-3.5 w-3.5" />
+                    )}
+                    Separate Volumes ({shortBookmarksVolumes.length} PDFs)
+                  </Button>
+                </div>
+              )}
             </div>
           )}
         </div>

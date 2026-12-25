@@ -158,6 +158,12 @@ export function buildSearchableFields(values: DraftoProject): FieldDescriptor[] 
     if ((row as any)?.isHeading) push(`grounds.${i}.heading`, 'Grounds');
     else push(`grounds.${i}.particulars`, 'Grounds', true);
   });
+  if (isAppealCt) {
+    ((values as any).appeal?.prayers ?? []).forEach((row: any, i: number) => {
+      if (row?.isHeading) push(`appeal.prayers.${i}.heading`, 'Main Prayers');
+      else push(`appeal.prayers.${i}.particulars`, 'Main Prayers', true);
+    });
+  }
   if (isScWp || isDhcWp) {
     ((values as any).wp?.reliefs ?? []).forEach((row: any, i: number) => {
       if (row?.isHeading) push(`wp.reliefs.${i}.heading`, 'Main Prayers');

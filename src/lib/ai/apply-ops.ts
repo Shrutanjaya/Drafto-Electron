@@ -18,8 +18,203 @@ import {
   appendixItemSchema,
   oaMaSchema,
 } from "@/lib/schema";
-import type { SafeOp } from "./form-patch";
+import type { SafeListOp, SafeOp } from "./form-patch";
 import { cleanOpValues, stripHtml } from "./clean-html";
+import { safeParseDate } from "@/lib/docx-helpers";
+
+const SCALAR_DATE_PATHS = new Set([
+  "advocate.filingDate",
+  "advocate.drawnByDate",
+  "advocate.settledByDate",
+  "standardIas.exemptionCertifiedCopy.receiptDate",
+  "wp.listingDate",
+  "wp.drawnOnDate",
+]);
+
+function normKey(s: unknown): string {
+  return stripHtml(s).toLowerCase().replace(/\s+/g, " ").trim();
+}
+
+/**
+ * Preserves existing row IDs, annexure IDs (so inline data-annexure-id badges
+ * across Synopsis/Grounds/IAs never break), and attached PDF file/filePath/
+ * typedOrTranslatedFilePath/collyDocuments when replacing a list table.
+ */
+function preserveExistingListMetadata(
+  path: string,
+  incomingItems: any[],
+  existingItems: any[]
+): any[] {
+  if (!Array.isArray(existingItems) || existingItems.length === 0) return incomingItems;
+
+  if (path === "listOfDates" || path === "wp.factsRows" || path === "oa.factsRows") {
+    // Pool of all existing annexures across the whole table so even reordered rows keep their IDs & PDFs
+    const existingAnnexures: any[] = [];
+    for (const row of existingItems) {
+      if (Array.isArray(row?.annexures)) {
+        for (const a of row.annexures) {
+          if (a && typeof a === "object") existingAnnexures.push(a);
+        }
+      }
+    }
+    const usedAnnexIds = new Set<string>();
+    const matchExistingAnnex = (inc: any, matchedRow: any, idxInRow: number): any | null => {
+      if (inc?.id) {
+        const byId = existingAnnexures.find((a) => a.id === inc.id && !usedAnnexIds.has(a.id));
+        if (byId) { usedAnnexIds.add(byId.id); return byId; }
+      }
+      const incTitle = normKey(inc?.title);
+      const incDate = normKey(inc?.date);
+      if (incTitle) {
+        // Exact title + date match first
+        const exact = existingAnnexures.find(
+          (a) => !usedAnnexIds.has(a.id) && normKey(a.title) === incTitle && (!incDate || normKey(a.date) === incDate)
+        );
+        if (exact) { usedAnnexIds.add(exact.id); return exact; }
+        // Title-only match second
+        const byTitle = existingAnnexures.find(
+          (a) => !usedAnnexIds.has(a.id) && normKey(a.title) === incTitle
+        );
+        if (byTitle) { usedAnnexIds.add(byTitle.id); return byTitle; }
+      }
+      // Fallback: same slot on matched row
+      const rowAnnex = matchedRow?.annexures?.[idxInRow];
+      if (rowAnnex && rowAnnex.id && !usedAnnexIds.has(rowAnnex.id)) {
+        usedAnnexIds.add(rowAnnex.id);
+        return rowAnnex;
+      }
+      return null;
+    };
+
+    const isFactsRowsPath = path === "wp.factsRows" || path === "oa.factsRows";
+    const extractDateToken = (text: string): string => {
+      const m = text.match(/\b(\d{1,2}[./-]\d{1,2}[./-]\d{2,4}|\b(?:19|20)\d{2})\b/);
+      return m ? m[1] : "";
+    };
+
+    const usedRowIds = new Set<string>();
+    return incomingItems.map((incRow, rowIdx) => {
+      let matchedRow: any = null;
+      if (incRow?.id) {
+        matchedRow = existingItems.find((r) => r?.id === incRow.id && !usedRowIds.has(r.id)) || null;
+      }
+      if (!matchedRow) {
+        const incDate = normKey(incRow?.date);
+        const incEvent = normKey(incRow?.event).slice(0, 80);
+        const incHeading = normKey(incRow?.heading);
+        matchedRow =
+          existingItems.find((r) => {
+            if (!r?.id || usedRowIds.has(r.id)) return false;
+            if (incRow?.isHeading) return Boolean(r.isHeading) && normKey(r.heading) === incHeading;
+            if (isFactsRowsPath) {
+              const exEvent = normKey(r.event).slice(0, 80);
+              if (incEvent && exEvent && incEvent.slice(0, 45) === exEvent.slice(0, 45)) return true;
+              const incTok = extractDateToken(incEvent);
+              const exTok = extractDateToken(exEvent);
+              return Boolean(incTok && exTok && incTok === exTok);
+            }
+            return Boolean(incDate && normKey(r.date) === incDate && incEvent && normKey(r.event).slice(0, 80) === incEvent);
+          }) ||
+          (existingItems[rowIdx] &&
+          !usedRowIds.has(existingItems[rowIdx].id) &&
+          (isFactsRowsPath || normKey(existingItems[rowIdx].date) === incDate)
+            ? existingItems[rowIdx]
+            : null);
+      }
+      if (matchedRow?.id) usedRowIds.add(matchedRow.id);
+
+      const mergedRow = {
+        ...incRow,
+        ...(matchedRow?.id ? { id: matchedRow.id } : {}),
+      };
+
+      // If incoming factsRows didn't pass annexures, carry forward existing row annexures
+      if (
+        isFactsRowsPath &&
+        (!Array.isArray(mergedRow.annexures) || mergedRow.annexures.length === 0) &&
+        Array.isArray(matchedRow?.annexures) &&
+        matchedRow.annexures.length > 0
+      ) {
+        mergedRow.annexures = matchedRow.annexures;
+      } else if (Array.isArray(mergedRow.annexures)) {
+        mergedRow.annexures = mergedRow.annexures.map((incAnnex: any, aIdx: number) => {
+          const prev = matchExistingAnnex(incAnnex, matchedRow, aIdx);
+          if (!prev) return incAnnex;
+          return {
+            ...incAnnex,
+            id: prev.id,
+            file: incAnnex.file !== undefined ? incAnnex.file : prev.file,
+            filePath: incAnnex.filePath !== undefined ? incAnnex.filePath : prev.filePath,
+            typedOrTranslatedFile:
+              incAnnex.typedOrTranslatedFile !== undefined ? incAnnex.typedOrTranslatedFile : prev.typedOrTranslatedFile,
+            typedOrTranslatedFilePath:
+              incAnnex.typedOrTranslatedFilePath !== undefined
+                ? incAnnex.typedOrTranslatedFilePath
+                : prev.typedOrTranslatedFilePath,
+            isColly: incAnnex.isColly !== undefined ? incAnnex.isColly : prev.isColly,
+            collyDocuments:
+              Array.isArray(incAnnex.collyDocuments) && incAnnex.collyDocuments.length > 0
+                ? incAnnex.collyDocuments
+                : prev.collyDocuments,
+          };
+        });
+      }
+      return mergedRow;
+    });
+  }
+
+  if (path === "appendixItems") {
+    const usedIds = new Set<string>();
+    return incomingItems.map((inc, idx) => {
+      let prev: any = null;
+      if (inc?.id) prev = existingItems.find((e) => e?.id === inc.id && !usedIds.has(e.id)) || null;
+      if (!prev && normKey(inc?.description)) {
+        prev = existingItems.find((e) => !usedIds.has(e?.id) && normKey(e?.description) === normKey(inc.description)) || null;
+      }
+      if (!prev && existingItems[idx] && !usedIds.has(existingItems[idx]?.id) && existingItems[idx]?.kind === inc?.kind) {
+        prev = existingItems[idx];
+      }
+      if (!prev) return inc;
+      if (prev.id) usedIds.add(prev.id);
+      return {
+        ...inc,
+        id: prev.id,
+        file: inc.file !== undefined ? inc.file : prev.file,
+        filePath: inc.filePath !== undefined ? inc.filePath : prev.filePath,
+        indexTextOverride:
+          inc.indexTextOverride !== undefined && inc.indexTextOverride !== ""
+            ? inc.indexTextOverride
+            : prev.indexTextOverride,
+      };
+    });
+  }
+
+  if (path === "customIas" || path === "wp.customCms") {
+    const usedIds = new Set<string>();
+    return incomingItems.map((inc, idx) => {
+      let prev: any = null;
+      if (inc?.id) prev = existingItems.find((e) => e?.id === inc.id && !usedIds.has(e.id)) || null;
+      if (!prev && normKey(inc?.title)) {
+        prev = existingItems.find((e) => !usedIds.has(e?.id) && normKey(e?.title) === normKey(inc.title)) || null;
+      }
+      if (!prev && existingItems[idx] && !usedIds.has(existingItems[idx]?.id)) {
+        prev = existingItems[idx];
+      }
+      if (!prev) return inc;
+      if (prev.id) usedIds.add(prev.id);
+      return {
+        ...inc,
+        id: prev.id,
+        signedAffidavit:
+          inc.signedAffidavit?.filePath || inc.signedAffidavit?.file
+            ? inc.signedAffidavit
+            : prev.signedAffidavit,
+      };
+    });
+  }
+
+  return incomingItems;
+}
 
 function normalizeAamRow(r: Record<string, unknown>): Record<string, unknown> {
   const row = { ...r };
@@ -121,6 +316,7 @@ const LIST_ITEM_PARSERS: Record<string, (raw: Record<string, unknown>) => unknow
   grounds: (r) => aamTableItemSchema.parse(normalizeAamRow(r)),
   interimReliefGrounds: (r) => aamTableItemSchema.parse(normalizeAamRow(r)),
   interimReliefPrayers: (r) => aamTableItemSchema.parse(normalizeAamRow(r)),
+  "appeal.prayers": (r) => aamTableItemSchema.parse(normalizeAamRow(r)),
   impugnedOrders: (r) => impugnedOrderSchema.parse(normalizeImpugnedOrderRow(r)),
   // Nested-list rows: the parent schema parses their inner arrays recursively.
   commonOrderParties: (r) => commonOrderPartyGroupSchema.parse(normalizeCommonOrderPartyGroup(r)),
@@ -151,29 +347,43 @@ const LIST_ITEM_PARSERS: Record<string, (raw: Record<string, unknown>) => unknow
   "oa.mas": (r) => oaMaSchema.parse(r),
 };
 
+export function parseListItemsForPath(path: string, rawItems: Record<string, unknown>[]): any[] {
+  const parser = LIST_ITEM_PARSERS[path];
+  const cleanedItems = rawItems.map((it) => cleanOpValues(it));
+  return parser
+    ? cleanedItems.map((it, idx) => {
+        try {
+          return parser(it as Record<string, unknown>);
+        } catch (err) {
+          console.warn(`[applyOps] Parse fallback on ${path}[${idx}]:`, err, it);
+          const fb = typeof it === "object" && it !== null ? { ...(it as any) } : {};
+          if (!fb.id) fb.id = `item_${Date.now()}_${idx}`;
+          return fb;
+        }
+      })
+    : cleanedItems;
+}
+
 // Apply a set of approved ops. Returns the list of paths actually written.
 export function applyOps(form: UseFormReturn<FieldValues>, ops: SafeOp[]): string[] {
   const applied: string[] = [];
   for (const op of ops) {
     try {
       if (op.kind === "scalar") {
-        const val = cleanOpValues(op.value, op.path);
+        let val: unknown = cleanOpValues(op.value, op.path);
+        if (SCALAR_DATE_PATHS.has(op.path)) {
+          const parsed = safeParseDate(val);
+          if (parsed) val = parsed;
+        }
         form.setValue(op.path, val, { shouldDirty: true, shouldTouch: true });
       } else {
-        const parser = LIST_ITEM_PARSERS[op.path];
-        const cleanedItems = op.items.map((it) => cleanOpValues(it));
-        const items = parser
-          ? cleanedItems.map((it, idx) => {
-              try {
-                return parser(it as Record<string, unknown>);
-              } catch (err) {
-                console.warn(`[applyOps] Parse fallback on ${op.path}[${idx}]:`, err, it);
-                const fb = typeof it === "object" && it !== null ? { ...(it as any) } : {};
-                if (!fb.id) fb.id = `item_${Date.now()}_${idx}`;
-                return fb;
-              }
-            })
-          : cleanedItems;
+        const existing = form.getValues(op.path);
+        const parsed = parseListItemsForPath(op.path, op.items as Record<string, unknown>[]);
+        const items = preserveExistingListMetadata(
+          op.path,
+          parsed,
+          Array.isArray(existing) ? existing : []
+        );
         form.setValue(op.path, items, { shouldDirty: true, shouldTouch: true });
         if (typeof window !== "undefined") {
           window.dispatchEvent(new CustomEvent("drafto-table-reload", { detail: { path: op.path } }));
@@ -186,4 +396,19 @@ export function applyOps(form: UseFormReturn<FieldValues>, ops: SafeOp[]): strin
     }
   }
   return applied;
+}
+
+/**
+ * Append validated rows to an existing list field without replacing current rows.
+ * Returns the number of rows appended.
+ */
+export function appendListOp(form: UseFormReturn<FieldValues>, op: SafeListOp): number {
+  const parsedItems = parseListItemsForPath(op.path, op.items as Record<string, unknown>[]);
+  const existing = form.getValues(op.path);
+  const currentArr = Array.isArray(existing) ? existing : [];
+  form.setValue(op.path, [...currentArr, ...parsedItems], { shouldDirty: true, shouldTouch: true });
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent("drafto-table-reload", { detail: { path: op.path } }));
+  }
+  return parsedItems.length;
 }
