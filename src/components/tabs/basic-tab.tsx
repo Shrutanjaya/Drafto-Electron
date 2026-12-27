@@ -1,9 +1,8 @@
 
 "use client";
 
-import { useState } from "react";
+import { useMemo } from "react";
 import { useFormContext, useWatch, useFieldArray } from "react-hook-form";
-import { useStickyState } from "@/hooks/useStickyState";
 import { PlusCircle, Trash2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -17,6 +16,7 @@ import { Input } from "@/components/ui/input";
 import type { DraftoProject, VaadiTableItem, ImpugnedOrder } from "@/lib/schema";
 import { impugnedOrderSchema, commonOrderPartyGroupSchema } from "@/lib/schema";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "../ui/resizable";
+import { PetitionPaneWorkspace, type WorkspaceSectionDef } from "@/components/custom/petition-pane-workspace";
 import { VaadiTable } from "../custom/vaadi-table";
 import { Card, CardContent, CardHeader, CardTitle } from "../ui/card";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select";
@@ -99,8 +99,8 @@ function CauseTitle() {
   const resHeader = getPartyHeader(effectiveRespondents);
 
   return (
-    <div className="flex-grow rounded-md border bg-muted p-1 text-center">
-      <p className="font-bold text-xs">{petHeader || "[Petitioners]"} v. {resHeader || "[Respondents]"}</p>
+    <div className="rounded-md border bg-muted/60 px-2.5 py-1 text-center max-w-[440px] truncate" title={`${petHeader || "[Petitioners]"} v. ${resHeader || "[Respondents]"}`}>
+      <p className="font-semibold text-[11px] truncate">{petHeader || "[Petitioners]"} v. {resHeader || "[Respondents]"}</p>
     </div>
   );
 }
@@ -235,7 +235,7 @@ function ImpugnedOrderSentence({ index }: { index: number }) {
             control={form.control}
             name={`impugnedOrders.${index}.court`}
             render={({ field }) => (
-            <FormItem className="inline-block space-y-0">
+            <FormItem className="inline-block space-y-0" data-field-path={`impugnedOrders.${index}.court`}>
                 <FormControl>
                     <SearchableCombobox
                         value={field.value}
@@ -320,29 +320,7 @@ function LimitationBadge() {
   );
 }
 
-function NavRow({ label, active, selected, onClick }: { label: string; active: boolean; selected: boolean; onClick: () => void }) {
-  return (
-    <button
-      type="button"
-      data-ro-nav
-      onClick={onClick}
-      className={cn(
-        "w-full text-left px-2 py-1.5 rounded-md text-xs transition-colors flex items-center gap-2",
-        selected
-          ? "bg-primary text-primary-foreground dark:text-white"
-          : "hover:bg-muted text-foreground"
-      )}
-    >
-      <span className={cn(
-        "h-2 w-2 rounded-full flex-shrink-0",
-        active
-          ? selected ? "bg-green-300" : "bg-green-500"
-          : selected ? "bg-primary-foreground/40" : "bg-muted-foreground/30"
-      )} />
-      <span className="leading-snug">{label}</span>
-    </button>
-  );
-}
+type BasicSection = "parties" | "impugned" | "advocates" | "deponent";
 
 export function BasicTab() {
   const form = useFormContext<DraftoProject>();
@@ -380,9 +358,6 @@ export function BasicTab() {
   const deponentLocation = useWatch({ control: form.control, name: 'deponent.location' });
   const deponentAge = useWatch({ control: form.control, name: 'deponent.age' });
 
-  // Sticky so the open section survives switching tabs and returning.
-  const [selectedSection, setSelectedSection] = useStickyState<'parties' | 'impugned' | 'advocates' | 'deponent'>('basic-tab-section', 'parties');
-
   // Computed dot-active states
   const partiesActive = isCommonOrder
     ? (commonOrderPartiesWatch?.length > 0 && commonOrderPartiesWatch.every((g: any) =>
@@ -401,404 +376,373 @@ export function BasicTab() {
   const deponentActive = !!deponentName && !!deponentFatherName && !!deponentAddress &&
     !!deponentLocation && !!deponentAge;
 
-  return (
-    <div className="space-y-4">
-      <div className="flex items-center gap-2">
-        <CauseTitle />
-      </div>
+  const sections = useMemo<WorkspaceSectionDef<BasicSection>[]>(() => [
+    { id: "parties", label: "Memo of Parties", active: partiesActive, mayurSection: "parties" },
+    {
+      id: "impugned",
+      label: (impugnedOrdersWatch?.length ?? 0) > 1 ? "Impugned Orders" : "Impugned Order",
+      active: impugnedActive,
+      mayurSection: "impugned",
+    },
+    { id: "advocates", label: "Advocates", active: advocatesActive },
+    { id: "deponent", label: "Deponent", active: deponentActive, mayurSection: "deponent" },
+  ], [partiesActive, impugnedActive, advocatesActive, deponentActive, impugnedOrdersWatch?.length]);
 
-      <ResizablePanelGroup direction="horizontal" className="min-h-[520px] rounded-lg border" autoSaveId="basic-tab-unified-panels">
-        {/* LEFT: Section Nav */}
-        <ResizablePanel defaultSize={28} minSize={18} maxSize={40}>
-          <div className="flex flex-col h-full p-2 space-y-1">
-            <NavRow
-              label="Memo of Parties"
-              active={partiesActive}
-              selected={selectedSection === 'parties'}
-              onClick={() => setSelectedSection('parties')}
-            />
-            <NavRow
-              label={(impugnedOrdersWatch?.length ?? 0) > 1 ? "Impugned Orders" : "Impugned Order"}
-              active={impugnedActive}
-              selected={selectedSection === 'impugned'}
-              onClick={() => setSelectedSection('impugned')}
-            />
-            <NavRow
-              label="Advocates"
-              active={advocatesActive}
-              selected={selectedSection === 'advocates'}
-              onClick={() => setSelectedSection('advocates')}
-            />
-            <NavRow
-              label="Deponent"
-              active={deponentActive}
-              selected={selectedSection === 'deponent'}
-              onClick={() => setSelectedSection('deponent')}
+  const renderSection = (sec: BasicSection) => {
+    if (sec === "parties") {
+      return (
+        <div className="space-y-2 p-1">
+          <div className="flex items-center justify-end gap-2">
+            <FormField
+              control={form.control}
+              name="isCommonOrder"
+              render={({ field }) => (
+                <FormItem className="flex items-center space-x-1.5 space-y-0">
+                  <FormControl>
+                    <Checkbox checked={field.value} onCheckedChange={field.onChange} />
+                  </FormControl>
+                  <FormLabel className="font-normal text-xs cursor-pointer whitespace-nowrap">Common Order</FormLabel>
+                </FormItem>
+              )}
             />
           </div>
-        </ResizablePanel>
-
-        <ResizableHandle withHandle />
-
-        {/* RIGHT: Detail Panel */}
-        <ResizablePanel defaultSize={72} minSize={60}>
-          <div className="flex flex-col h-full overflow-auto p-2 space-y-2">
-
-            {selectedSection === 'parties' && (
-              <>
-                <div className="flex items-center justify-between gap-2">
-                  <h4 className="text-xs font-semibold text-muted-foreground dark:text-slate-300 uppercase tracking-wide">Memo of Parties</h4>
-                  <div className="flex items-center gap-2">
-                    <FormField
-                      control={form.control}
-                      name="isCommonOrder"
-                      render={({ field }) => (
-                        <FormItem className="flex items-center space-x-1.5 space-y-0">
-                          <FormControl>
-                            <Checkbox checked={field.value} onCheckedChange={field.onChange} />
-                          </FormControl>
-                          <FormLabel className="font-normal text-xs cursor-pointer whitespace-nowrap">Common Order</FormLabel>
-                        </FormItem>
-                      )}
-                    />
-                    <MayurButton section="parties" />
-                  </div>
+          {isCommonOrder ? (
+            <CommonOrderGroupsUI />
+          ) : (
+            <ResizablePanelGroup direction="horizontal" className="min-h-[360px] rounded-lg border" autoSaveId="basic-tab-parties-panels">
+              <ResizablePanel defaultSize={50}>
+                <div className="flex flex-col h-full p-1">
+                  <h4 className="text-xs font-semibold text-muted-foreground dark:text-slate-300 uppercase tracking-wide mb-1">{isAppealProject ? (countParties(petitionersWatch) > 1 ? "Appellants" : "Appellant") : (countParties(petitionersWatch) > 1 ? "Petitioners" : "Petitioner")}</h4>
+                  <div className="flex-grow overflow-auto"><VaadiTable name="petitioners" /></div>
                 </div>
-                {isCommonOrder ? (
-                  <CommonOrderGroupsUI />
-                ) : (
-                  <ResizablePanelGroup direction="horizontal" className="h-[300px] rounded-lg border" autoSaveId="basic-tab-parties-panels">
-                    <ResizablePanel defaultSize={50}>
-                      <div className="flex flex-col h-full p-1">
-                        <h4 className="text-xs font-semibold text-muted-foreground dark:text-slate-300 uppercase tracking-wide mb-1">{isAppealProject ? (countParties(petitionersWatch) > 1 ? "Appellants" : "Appellant") : (countParties(petitionersWatch) > 1 ? "Petitioners" : "Petitioner")}</h4>
-                        <div className="flex-grow overflow-auto"><VaadiTable name="petitioners" /></div>
-                      </div>
-                    </ResizablePanel>
-                    <ResizableHandle withHandle />
-                    <ResizablePanel defaultSize={50}>
-                      <div className="flex flex-col h-full p-1">
-                        <h4 className="text-xs font-semibold text-muted-foreground dark:text-slate-300 uppercase tracking-wide mb-1">{countParties(respondentsWatch) > 1 ? "Respondents" : "Respondent"}</h4>
-                        <div className="flex-grow overflow-auto"><VaadiTable name="respondents" /></div>
-                      </div>
-                    </ResizablePanel>
-                  </ResizablePanelGroup>
+              </ResizablePanel>
+              <ResizableHandle withHandle />
+              <ResizablePanel defaultSize={50}>
+                <div className="flex flex-col h-full p-1">
+                  <h4 className="text-xs font-semibold text-muted-foreground dark:text-slate-300 uppercase tracking-wide mb-1">{countParties(respondentsWatch) > 1 ? "Respondents" : "Respondent"}</h4>
+                  <div className="flex-grow overflow-auto"><VaadiTable name="respondents" /></div>
+                </div>
+              </ResizablePanel>
+            </ResizablePanelGroup>
+          )}
+        </div>
+      );
+    }
+
+    if (sec === "impugned") {
+      return (
+        <div className="space-y-2 p-1">
+          <div className="space-y-1">
+            {fields.map((item, index) => (
+              <div key={item.id} className="relative group">
+                <ImpugnedOrderSentence index={index} />
+                {fields.length > 1 && (
+                  <Button type="button" variant="ghost" size="icon" className="absolute top-0.5 right-0.5 text-destructive h-6 w-6 opacity-50 group-hover:opacity-100" onClick={() => remove(index)}>
+                    <Trash2 className="h-4 w-4" />
+                  </Button>
                 )}
-              </>
-            )}
-
-            {selectedSection === 'impugned' && (
-              <>
-                <div className="flex items-center justify-between gap-2">
-                  <h4 className="text-xs font-semibold text-muted-foreground dark:text-slate-300 uppercase tracking-wide">{(impugnedOrdersWatch?.length ?? 0) > 1 ? "Impugned Orders" : "Impugned Order"}</h4>
-                  <MayurButton section="impugned" />
-                </div>
-                <div className="space-y-1">
-                  {fields.map((item, index) => (
-                    <div key={item.id} className="relative group">
-                      <ImpugnedOrderSentence index={index} />
-                      {fields.length > 1 && (
-                        <Button type="button" variant="ghost" size="icon" className="absolute top-0.5 right-0.5 text-destructive h-6 w-6 opacity-50 group-hover:opacity-100" onClick={() => remove(index)}>
-                          <Trash2 className="h-4 w-4" />
-                        </Button>
+              </div>
+            ))}
+          </div>
+          {fields.length < 2 && (
+            <div className="flex justify-end">
+              <Button type="button" variant="outline" size="sm" onClick={() => append(impugnedOrderSchema.parse({}))}>
+                <PlusCircle className="mr-2" /> Add Another Impugned Order
+              </Button>
+            </div>
+          )}
+          {isAppealProject && (
+            <Card>
+              <CardContent className="p-2 space-y-2">
+                <h5 className="text-xs font-semibold text-muted-foreground dark:text-slate-300">
+                  Appeal is filed under:
+                </h5>
+                <FormField
+                  control={form.control}
+                  name="appeal.provision"
+                  render={({ field }) => (
+                    <FormItem>
+                      <Select onValueChange={field.onChange} value={field.value || ""}>
+                        <FormControl>
+                          <SelectTrigger className="text-xs h-8">
+                            <SelectValue placeholder="Select the provision" />
+                          </SelectTrigger>
+                        </FormControl>
+                        <SelectContent>
+                          {appealProvisionsFor(caseType).map(p => (
+                            <SelectItem key={p.id} value={p.id} className="text-xs">{p.text}</SelectItem>
+                          ))}
+                          <SelectItem value={APPEAL_PROVISION_OTHER} className="text-xs">Other</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </FormItem>
+                  )}
+                />
+                {(() => {
+                  const sel = appealProvisionsFor(caseType).find(p => p.id === appealProvision);
+                  if (!sel) return null;
+                  return (
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-muted-foreground pt-0.5">
+                      <span>Limitation: <strong className="text-foreground">{sel.limitationDays} days</strong> {sel.fromTrigger ? `(${sel.fromTrigger})` : ""}</span>
+                      {sel.maxCondonableDays != null && (
+                        <span>• Max condonable delay: <strong className="text-amber-700 dark:text-amber-400">{sel.maxCondonableDays} days</strong></span>
                       )}
                     </div>
-                  ))}
-                </div>
-                {fields.length < 2 && (
-                  <div className="flex justify-end">
-                    <Button type="button" variant="outline" size="sm" onClick={() => append(impugnedOrderSchema.parse({}))}>
-                      <PlusCircle className="mr-2" /> Add Another Impugned Order
-                    </Button>
-                  </div>
-                )}
-                {isAppealProject && (
-                  <Card>
-                    <CardContent className="p-2 space-y-2">
-                      <h5 className="text-xs font-semibold text-muted-foreground dark:text-slate-300">
-                        Appeal is filed under:
-                      </h5>
-                      <FormField
-                        control={form.control}
-                        name="appeal.provision"
-                        render={({ field }) => (
-                          <FormItem>
-                            <Select onValueChange={field.onChange} value={field.value || ""}>
-                              <FormControl>
-                                <SelectTrigger className="text-xs h-8">
-                                  <SelectValue placeholder="Select the provision" />
-                                </SelectTrigger>
-                              </FormControl>
-                              <SelectContent>
-                                {appealProvisionsFor(caseType).map(p => (
-                                  <SelectItem key={p.id} value={p.id} className="text-xs">{p.text}</SelectItem>
-                                ))}
-                                <SelectItem value={APPEAL_PROVISION_OTHER} className="text-xs">Other</SelectItem>
-                              </SelectContent>
-                            </Select>
-                          </FormItem>
-                        )}
-                      />
-                      {(() => {
-                        const sel = appealProvisionsFor(caseType).find(p => p.id === appealProvision);
-                        if (!sel) return null;
-                        return (
-                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-muted-foreground pt-0.5">
-                            <span>Limitation: <strong className="text-foreground">{sel.limitationDays} days</strong> {sel.fromTrigger ? `(${sel.fromTrigger})` : ""}</span>
-                            {sel.maxCondonableDays != null && (
-                              <span>• Max condonable delay: <strong className="text-amber-700 dark:text-amber-400">{sel.maxCondonableDays} days</strong></span>
-                            )}
-                          </div>
-                        );
-                      })()}
-                      {/* Only the "Other" choice needs a box to type in; the
-                          presets already carry their full wording. */}
-                      {appealProvision === APPEAL_PROVISION_OTHER && (
-                        <FormField
-                          control={form.control}
-                          name="appeal.provisionCustom"
-                          render={({ field }) => (
-                            <FormItem>
-                              <FormControl>
-                                <Input
-                                  {...field}
-                                  className="text-xs h-8"
-                                  placeholder="e.g. S.30 of the Advocates Act, 1961"
-                                />
-                              </FormControl>
-                            </FormItem>
-                          )}
-                        />
-                      )}
-                    </CardContent>
-                  </Card>
-                )}
-                <Card>
-                  <CardContent className="p-2 space-y-2">
-                    <h5 className="text-xs font-semibold text-muted-foreground dark:text-slate-300">Contents of Para 1A (Optional):</h5>
-                    <div className="flex flex-col space-y-1">
-                      <FormField
-                        control={form.control}
-                        name="intraCourtAppealStatus"
-                        render={() => (
-                          <FormItem className="flex items-center space-x-2 space-y-0">
-                            <FormControl>
-                              <Checkbox
-                                checked={appealStatus === 'no_appeal_lies'}
-                                onCheckedChange={(checked) => {
-                                  form.setValue('intraCourtAppealStatus', checked ? 'no_appeal_lies' : '');
-                                }}
-                              />
-                            </FormControl>
-                            <FormLabel className="font-normal text-xs">{(impugnedOrdersWatch?.length ?? 0) > 1 ? "The Impugned Orders are" : "The Impugned Order is"} passed by a Ld. Single Judge of the High Court, but no intra-court appeal lies.</FormLabel>
-                          </FormItem>
-                        )}
-                      />
-                      <FormField
-                        control={form.control}
-                        name="intraCourtAppealStatus"
-                        render={() => (
-                          <FormItem className="flex items-center space-x-2 space-y-0">
-                            <FormControl>
-                              <Checkbox
-                                checked={appealStatus === 'appeal_lies_but'}
-                                onCheckedChange={(checked) => {
-                                  form.setValue('intraCourtAppealStatus', checked ? 'appeal_lies_but' : '');
-                                }}
-                              />
-                            </FormControl>
-                            <FormLabel className="font-normal text-xs">{(impugnedOrdersWatch?.length ?? 0) > 1 ? "The Impugned Orders are" : "The Impugned Order is"} passed by a Ld. Single Judge of the High Court and an intra-court appeal lies. However,</FormLabel>
-                          </FormItem>
-                        )}
-                      />
-                    </div>
-                    {appealStatus === 'appeal_lies_but' && (
-                      <FormField
-                        control={form.control}
-                        name="intraCourtAppealReason"
-                        render={({ field }) => (
-                          <FormItem>
-                            <FormControl><Textarea {...field} placeholder="provide reason..." className="text-xs" /></FormControl>
-                          </FormItem>
-                        )}
-                      />
+                  );
+                })()}
+                {appealProvision === APPEAL_PROVISION_OTHER && (
+                  <FormField
+                    control={form.control}
+                    name="appeal.provisionCustom"
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormControl>
+                          <Input
+                            {...field}
+                            className="text-xs h-8"
+                            placeholder="e.g. S.30 of the Advocates Act, 1961"
+                          />
+                        </FormControl>
+                      </FormItem>
                     )}
-                    <h5 className="text-xs font-semibold text-muted-foreground dark:text-slate-300 pt-1">Contents of Para 1B (Optional):</h5>
-                    <FormField
-                      control={form.control}
-                      name="para1BContent"
-                      render={({ field }) => (
-                        <FormItem>
-                          <FormControl><Textarea {...field} placeholder="Enter the contents of Para 1B..." className="text-xs" /></FormControl>
-                        </FormItem>
-                      )}
-                    />
-                  </CardContent>
-                </Card>
-              </>
-            )}
+                  />
+                )}
+              </CardContent>
+            </Card>
+          )}
+          <Card>
+            <CardContent className="p-2 space-y-2">
+              <h5 className="text-xs font-semibold text-muted-foreground dark:text-slate-300">Contents of Para 1A (Optional — select at most one):</h5>
+              <div className="flex flex-col space-y-1">
+                <FormField
+                  control={form.control}
+                  name="intraCourtAppealStatus"
+                  render={() => (
+                    <FormItem className="flex items-center space-x-2 space-y-0">
+                      <FormControl>
+                        <Checkbox
+                          checked={appealStatus === 'no_appeal_lies'}
+                          onCheckedChange={(checked) => {
+                            form.setValue('intraCourtAppealStatus', checked ? 'no_appeal_lies' : '');
+                          }}
+                        />
+                      </FormControl>
+                      <FormLabel className="font-normal text-xs">{(impugnedOrdersWatch?.length ?? 0) > 1 ? "The Impugned Orders are" : "The Impugned Order is"} passed by a Ld. Single Judge of the High Court, but no intra-court appeal lies.</FormLabel>
+                    </FormItem>
+                  )}
+                />
+                <FormField
+                  control={form.control}
+                  name="intraCourtAppealStatus"
+                  render={() => (
+                    <FormItem className="flex items-center space-x-2 space-y-0">
+                      <FormControl>
+                        <Checkbox
+                          checked={appealStatus === 'appeal_lies_but'}
+                          onCheckedChange={(checked) => {
+                            form.setValue('intraCourtAppealStatus', checked ? 'appeal_lies_but' : '');
+                          }}
+                        />
+                      </FormControl>
+                      <FormLabel className="font-normal text-xs">{(impugnedOrdersWatch?.length ?? 0) > 1 ? "The Impugned Orders are" : "The Impugned Order is"} passed by a Ld. Single Judge of the High Court and an intra-court appeal lies. However,</FormLabel>
+                    </FormItem>
+                  )}
+                />
+              </div>
+              {appealStatus === 'appeal_lies_but' && (
+                <FormField
+                  control={form.control}
+                  name="intraCourtAppealReason"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormControl><Textarea {...field} placeholder="provide reason..." className="text-xs" /></FormControl>
+                    </FormItem>
+                  )}
+                />
+              )}
+              <h5 className="text-xs font-semibold text-muted-foreground dark:text-slate-300 pt-1">Contents of Para 1B (Optional):</h5>
+              <FormField
+                control={form.control}
+                name="para1BContent"
+                render={({ field }) => (
+                  <FormItem>
+                    <FormControl><Textarea {...field} placeholder="Enter the contents of Para 1B..." className="text-xs" /></FormControl>
+                  </FormItem>
+                )}
+              />
+            </CardContent>
+          </Card>
+        </div>
+      );
+    }
 
-            {selectedSection === 'advocates' && (
-              <>
-                <h4 className="text-xs font-semibold text-muted-foreground dark:text-slate-300 uppercase tracking-wide">Advocates</h4>
-                <Card>
-                  <CardContent className="p-2 space-y-2 text-xs">
-                    <div className="flex flex-wrap items-center gap-x-1 gap-y-1">
-                      Filed by
-                      <FormField control={form.control} name="advocate.aorName" render={({ field }) => ( <FormItem className="inline-block"><FormControl><Input {...field} placeholder="AoR Name" className="h-7 px-2 w-[150px]" /></FormControl></FormItem> )}/>,
-                      AoR having AoR Code
-                      <FormField control={form.control} name="advocate.aorCode" render={({ field }) => ( <FormItem className="inline-block"><FormControl><Input {...field} placeholder="Code" className="h-7 px-2 w-[80px]" /></FormControl></FormItem> )}/>
-                      on
-                      <FormField control={form.control} name="advocate.filingDate" render={({ field }) => (<FormItem className="inline-block"><FormControl><DateInput value={field.value} onChange={field.onChange} /></FormControl></FormItem>)}/>
-                      at
-                      <FormField control={form.control} name="advocate.filingPlace" render={({ field }) => ( <FormItem className="inline-block"><FormControl><Input {...field} placeholder="Place" className="h-7 px-2 w-[120px]" /></FormControl></FormItem> )}/>
-                      <LimitationBadge />
-                    </div>
-                    <div className="flex flex-wrap items-center gap-x-1 gap-y-1">
-                      <FormField control={form.control} name="advocate.wantsDrawnBy" render={({ field }) => (<FormItem className="flex items-center space-x-1"><FormControl><Checkbox checked={field.value} onCheckedChange={field.onChange} /></FormControl></FormItem>)}/>
-                      Drawn by
-                      <FormField control={form.control} name="advocate.drawnByName" render={({ field }) => ( <FormItem className="inline-block"><FormControl><Input {...field} placeholder="Drawn by Name" className="h-7 px-2 w-[150px]" disabled={!wantsDrawnBy} /></FormControl></FormItem> )}/>
-                      on
-                      <FormField control={form.control} name="advocate.drawnByDate" render={({ field }) => (<FormItem className="inline-block"><FormControl><DateInput value={field.value} onChange={field.onChange} disabled={!wantsDrawnBy} /></FormControl></FormItem>)}/>
-                      at
-                      <FormField control={form.control} name="advocate.drawnByPlace" render={({ field }) => ( <FormItem className="inline-block"><FormControl><Input {...field} placeholder="Place" className="h-7 px-2 w-[120px]" disabled={!wantsDrawnBy} /></FormControl></FormItem> )}/>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-x-1 gap-y-1">
-                      <FormField control={form.control} name="advocate.wantsSettledBy" render={({ field }) => (<FormItem className="flex items-center space-x-1"><FormControl><Checkbox checked={field.value} onCheckedChange={field.onChange} /></FormControl></FormItem>)}/>
-                      Settled by
-                      <FormField control={form.control} name="advocate.settledByName" render={({ field }) => ( <FormItem className="inline-block"><FormControl><Input {...field} placeholder="Settled by Name" className="h-7 px-2 w-[150px]" disabled={!wantsSettledBy} /></FormControl></FormItem> )}/>
-                      on
-                      <FormField control={form.control} name="advocate.settledByDate" render={({ field }) => (<FormItem className="inline-block"><FormControl><DateInput value={field.value} onChange={field.onChange} disabled={!wantsSettledBy} /></FormControl></FormItem>)}/>
-                      at
-                      <FormField control={form.control} name="advocate.settledByPlace" render={({ field }) => ( <FormItem className="inline-block"><FormControl><Input {...field} placeholder="Place" className="h-7 px-2 w-[120px]" disabled={!wantsSettledBy} /></FormControl></FormItem> )}/>
-                    </div>
-                  </CardContent>
-                </Card>
-              </>
-            )}
+    if (sec === "advocates") {
+      return (
+        <div className="p-1">
+          <Card>
+            <CardContent className="p-2 space-y-2 text-xs">
+              <div className="flex flex-wrap items-center gap-x-1 gap-y-1">
+                Filed by
+                <FormField control={form.control} name="advocate.aorName" render={({ field }) => ( <FormItem className="inline-block"><FormControl><Input {...field} placeholder="AoR Name" className="h-7 px-2 w-[220px]" /></FormControl></FormItem> )}/>,
+                AoR having AoR Code
+                <FormField control={form.control} name="advocate.aorCode" render={({ field }) => ( <FormItem className="inline-block"><FormControl><Input {...field} placeholder="Code" className="h-7 px-2 w-[80px]" /></FormControl></FormItem> )}/>
+                on
+                <FormField control={form.control} name="advocate.filingDate" render={({ field }) => (<FormItem className="inline-block"><FormControl><DateInput value={field.value} onChange={field.onChange} /></FormControl></FormItem>)}/>
+                at
+                <FormField control={form.control} name="advocate.filingPlace" render={({ field }) => ( <FormItem className="inline-block"><FormControl><Input {...field} placeholder="Place" className="h-7 px-2 w-[120px]" /></FormControl></FormItem> )}/>
+                <LimitationBadge />
+              </div>
+              <div className="flex flex-wrap items-center gap-x-1 gap-y-1">
+                <FormField control={form.control} name="advocate.wantsDrawnBy" render={({ field }) => (<FormItem className="flex items-center space-x-1"><FormControl><Checkbox checked={field.value} onCheckedChange={field.onChange} /></FormControl></FormItem>)}/>
+                Drawn by
+                <FormField control={form.control} name="advocate.drawnByName" render={({ field }) => ( <FormItem className="inline-block"><FormControl><Input {...field} placeholder="Drawn by Name" className="h-7 px-2 w-[220px]" disabled={!wantsDrawnBy} /></FormControl></FormItem> )}/>
+                on
+                <FormField control={form.control} name="advocate.drawnByDate" render={({ field }) => (<FormItem className="inline-block"><FormControl><DateInput value={field.value} onChange={field.onChange} disabled={!wantsDrawnBy} /></FormControl></FormItem>)}/>
+                at
+                <FormField control={form.control} name="advocate.drawnByPlace" render={({ field }) => ( <FormItem className="inline-block"><FormControl><Input {...field} placeholder="Place" className="h-7 px-2 w-[120px]" disabled={!wantsDrawnBy} /></FormControl></FormItem> )}/>
+              </div>
+              <div className="flex flex-wrap items-center gap-x-1 gap-y-1">
+                <FormField control={form.control} name="advocate.wantsSettledBy" render={({ field }) => (<FormItem className="flex items-center space-x-1"><FormControl><Checkbox checked={field.value} onCheckedChange={field.onChange} /></FormControl></FormItem>)}/>
+                Settled by
+                <FormField control={form.control} name="advocate.settledByName" render={({ field }) => ( <FormItem className="inline-block"><FormControl><Input {...field} placeholder="Settled by Name" className="h-7 px-2 w-[220px]" disabled={!wantsSettledBy} /></FormControl></FormItem> )}/>
+                on
+                <FormField control={form.control} name="advocate.settledByDate" render={({ field }) => (<FormItem className="inline-block"><FormControl><DateInput value={field.value} onChange={field.onChange} disabled={!wantsSettledBy} /></FormControl></FormItem>)}/>
+                at
+                <FormField control={form.control} name="advocate.settledByPlace" render={({ field }) => ( <FormItem className="inline-block"><FormControl><Input {...field} placeholder="Place" className="h-7 px-2 w-[120px]" disabled={!wantsSettledBy} /></FormControl></FormItem> )}/>
+              </div>
+            </CardContent>
+          </Card>
+        </div>
+      );
+    }
 
-            {selectedSection === 'deponent' && (
-              <>
-                <div className="flex items-center justify-between gap-2">
-                  <h4 className="text-xs font-semibold text-muted-foreground dark:text-slate-300 uppercase tracking-wide">Deponent</h4>
-                  <div className="flex items-center gap-1.5">
-                    <UseFirstPartyButton />
-                    <MayurButton section="deponent" />
-                  </div>
-                </div>
-                <Card>
-                  <CardContent className="p-2">
-                    <div className="flex flex-wrap items-center gap-x-1 gap-y-1 text-xs">
-                      The Deponent is
-                      <FormField
-                        control={form.control}
-                        name="deponent.name"
-                        render={({ field }) => (
-                          <FormItem className="inline-block">
-                            <FormControl><Input {...field} placeholder="Name" className="h-7 px-2 w-[220px]" /></FormControl>
-                          </FormItem>
-                        )}
-                      />,
-                      <FormField
-                        control={form.control}
-                        name="deponent.relationship"
-                        render={({ field }) => (
-                          <FormItem className="inline-block space-y-0">
-                            <FormControl>
-                              <SegmentedControl
-                                size="xs"
-                                value={field.value || "son of"}
-                                onChange={field.onChange}
-                                options={[
-                                  { value: "son of", label: "son of" },
-                                  { value: "daughter of", label: "daughter of" },
-                                  { value: "wife of", label: "wife of" },
-                                  { value: "husband of", label: "husband of" },
-                                ]}
-                              />
-                            </FormControl>
-                          </FormItem>
-                        )}
+    return (
+      <div className="space-y-2 p-1">
+        <div className="flex items-center justify-end gap-1.5">
+          <UseFirstPartyButton />
+        </div>
+        <Card>
+          <CardContent className="p-2">
+            <div className="flex flex-wrap items-center gap-x-1 gap-y-1 text-xs">
+              The Deponent is
+              <FormField
+                control={form.control}
+                name="deponent.name"
+                render={({ field }) => (
+                  <FormItem className="inline-block">
+                    <FormControl><Input {...field} placeholder="Name" className="h-7 px-2 w-[220px]" /></FormControl>
+                  </FormItem>
+                )}
+              />,
+              <FormField
+                control={form.control}
+                name="deponent.relationship"
+                render={({ field }) => (
+                  <FormItem className="inline-block space-y-0">
+                    <FormControl>
+                      <SegmentedControl
+                        size="xs"
+                        value={field.value || "son of"}
+                        onChange={field.onChange}
+                        options={[
+                          { value: "son of", label: "son of" },
+                          { value: "daughter of", label: "daughter of" },
+                          { value: "wife of", label: "wife of" },
+                          { value: "husband of", label: "husband of" },
+                        ]}
                       />
-                      <FormField
-                        control={form.control}
-                        name="deponent.fatherName"
-                        render={({ field }) => (
-                          <FormItem className="inline-block">
-                            <FormControl><Input {...field} placeholder="Father's / Spouse's Name" className="h-7 px-2 w-[180px]" /></FormControl>
-                          </FormItem>
-                        )}
-                      />,
-                      aged
-                      <FormField
-                        control={form.control}
-                        name="deponent.age"
-                        render={({ field }) => (
-                          <FormItem className="inline-block">
-                            <FormControl><Input {...field} placeholder="Age" className="h-7 px-2 w-[55px]" /></FormControl>
-                          </FormItem>
-                        )}
-                      />
-                      years, resident of
-                      <FormField
-                        control={form.control}
-                        name="deponent.address"
-                        render={({ field }) => (
-                          <FormItem className="inline-block flex-grow min-w-[220px]">
-                            <FormControl><Textarea {...field} placeholder="Address" ref={(el) => { field.ref(el); if (el) { el.style.height = 'auto'; el.style.height = el.scrollHeight + 'px'; } }} rows={1} className="px-2 min-h-0 text-xs overflow-hidden resize-none" onInput={(e) => { const t = e.currentTarget; t.style.height = 'auto'; t.style.height = t.scrollHeight + 'px'; }} /></FormControl>
-                          </FormItem>
-                        )}
-                      />,
-                      presently at
-                      <FormField
-                        control={form.control}
-                        name="deponent.location"
-                        render={({ field }) => (
-                          <FormItem className="inline-block">
-                            <FormControl><Input {...field} placeholder="Location" className="h-7 px-2 w-[120px]" /></FormControl>
-                          </FormItem>
-                        )}
-                      />.
-                      The Deponent is the
-                      <FormField
-                        control={form.control}
-                        name="deponent.role"
-                        render={({ field }) => {
-                          const roleNoun = isAppealProject ? "Appellant" : "Petitioner";
-                          const normalizedVal = isAppealProject
-                            ? (field.value || "").replace(/\bPetitioner\b/g, "Appellant")
-                            : (field.value || "");
-                          return (
-                            <FormItem className="inline-block">
-                              <Select onValueChange={field.onChange} value={normalizedVal}>
-                                <FormControl><SelectTrigger className="h-7 px-2 w-[240px]"><SelectValue /></SelectTrigger></FormControl>
-                                <SelectContent>
-                                  <SelectItem value={roleNoun}>{roleNoun}</SelectItem>
-                                  <SelectItem value={`${roleNoun} No. 1`}>{roleNoun} No. 1</SelectItem>
-                                  <SelectItem value={`Pairokar of the ${roleNoun}`}>Pairokar of the {roleNoun}</SelectItem>
-                                  <SelectItem value={`Pairokar of the ${roleNoun} No. 1`}>Pairokar of the {roleNoun} No. 1</SelectItem>
-                                  <SelectItem value={`Authorised Representative of the ${roleNoun}`}>Authorised Representative of the {roleNoun}</SelectItem>
-                                  <SelectItem value={`Authorised Representative of ${roleNoun} No. 1`}>Authorised Representative of {roleNoun} No. 1</SelectItem>
-                                  <SelectItem value={`Legal Guardian of the ${roleNoun}`}>Legal Guardian of the {roleNoun}</SelectItem>
-                                  <SelectItem value={`Legal Guardian of ${roleNoun} No. 1`}>Legal Guardian of {roleNoun} No. 1</SelectItem>
-                                  <SelectItem value={`Power of Attorney Holder of the ${roleNoun}`}>Power of Attorney Holder of the {roleNoun}</SelectItem>
-                                  <SelectItem value={`Power of Attorney Holder of ${roleNoun} No. 1`}>Power of Attorney Holder of {roleNoun} No. 1</SelectItem>
-                                </SelectContent>
-                              </Select>
-                            </FormItem>
-                          );
-                        }}
-                      />.
-                    </div>
-                  </CardContent>
-                </Card>
-              </>
-            )}
+                    </FormControl>
+                  </FormItem>
+                )}
+              />
+              <FormField
+                control={form.control}
+                name="deponent.fatherName"
+                render={({ field }) => (
+                  <FormItem className="inline-block">
+                    <FormControl><Input {...field} placeholder="Father's / Spouse's Name" className="h-7 px-2 w-[180px]" /></FormControl>
+                  </FormItem>
+                )}
+              />,
+              aged
+              <FormField
+                control={form.control}
+                name="deponent.age"
+                render={({ field }) => (
+                  <FormItem className="inline-block">
+                    <FormControl><Input {...field} placeholder="Age" className="h-7 px-2 w-[55px]" /></FormControl>
+                  </FormItem>
+                )}
+              />
+              years, resident of
+              <FormField
+                control={form.control}
+                name="deponent.address"
+                render={({ field }) => (
+                  <FormItem className="inline-block flex-grow min-w-[220px]">
+                    <FormControl><Textarea {...field} placeholder="Address" ref={(el) => { field.ref(el); if (el) { el.style.height = 'auto'; el.style.height = el.scrollHeight + 'px'; } }} rows={1} className="px-2 min-h-0 text-xs overflow-hidden resize-none" onInput={(e) => { const t = e.currentTarget; t.style.height = 'auto'; t.style.height = t.scrollHeight + 'px'; }} /></FormControl>
+                  </FormItem>
+                )}
+              />,
+              presently at
+              <FormField
+                control={form.control}
+                name="deponent.location"
+                render={({ field }) => (
+                  <FormItem className="inline-block">
+                    <FormControl><Input {...field} placeholder="Location" className="h-7 px-2 w-[120px]" /></FormControl>
+                  </FormItem>
+                )}
+              />.
+              The Deponent is the
+              <FormField
+                control={form.control}
+                name="deponent.role"
+                render={({ field }) => {
+                  const roleNoun = isAppealProject ? "Appellant" : "Petitioner";
+                  const normalizedVal = isAppealProject
+                    ? (field.value || "").replace(/\bPetitioner\b/g, "Appellant")
+                    : (field.value || "");
+                  return (
+                    <FormItem className="inline-block">
+                      <Select onValueChange={field.onChange} value={normalizedVal}>
+                        <FormControl><SelectTrigger className="h-7 px-2 w-[240px]"><SelectValue /></SelectTrigger></FormControl>
+                        <SelectContent>
+                          <SelectItem value={roleNoun}>{roleNoun}</SelectItem>
+                          <SelectItem value={`${roleNoun} No. 1`}>{roleNoun} No. 1</SelectItem>
+                          <SelectItem value={`Pairokar of the ${roleNoun}`}>Pairokar of the {roleNoun}</SelectItem>
+                          <SelectItem value={`Pairokar of the ${roleNoun} No. 1`}>Pairokar of the {roleNoun} No. 1</SelectItem>
+                          <SelectItem value={`Authorised Representative of the ${roleNoun}`}>Authorised Representative of the {roleNoun}</SelectItem>
+                          <SelectItem value={`Authorised Representative of ${roleNoun} No. 1`}>Authorised Representative of {roleNoun} No. 1</SelectItem>
+                          <SelectItem value={`Legal Guardian of the ${roleNoun}`}>Legal Guardian of the {roleNoun}</SelectItem>
+                          <SelectItem value={`Legal Guardian of ${roleNoun} No. 1`}>Legal Guardian of {roleNoun} No. 1</SelectItem>
+                          <SelectItem value={`Power of Attorney Holder of the ${roleNoun}`}>Power of Attorney Holder of the {roleNoun}</SelectItem>
+                          <SelectItem value={`Power of Attorney Holder of ${roleNoun} No. 1`}>Power of Attorney Holder of {roleNoun} No. 1</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </FormItem>
+                  );
+                }}
+              />.
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+    );
+  };
 
-          </div>
-        </ResizablePanel>
-      </ResizablePanelGroup>
-
-    </div>
+  return (
+    <PetitionPaneWorkspace<BasicSection>
+      workspaceId={isAppealProject ? "appeal-prelim" : "slp-prelim"}
+      sections={sections}
+      defaultOpen={["parties"]}
+      showToolbar={false}
+      revealTab="basic"
+      revealField="subSection"
+      ariaLabel="Preliminary sections"
+      topBarRight={<CauseTitle />}
+      renderSection={renderSection}
+    />
   );
 }
     

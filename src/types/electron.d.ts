@@ -36,6 +36,7 @@ interface ElectronAPI {
   pickSaveFolder: () => Promise<string | null>;
   // Whether a stored attachment path still exists on this machine.
   pathExists: (filePath: string) => Promise<boolean>;
+  pathsExistBatch?: (filePaths: string[]) => Promise<Record<string, boolean>>;
   listDraftoFilesFromPath: (folderPath: string) => Promise<DraftoFileInfo[]>;
 
   // Dialogs
@@ -53,6 +54,7 @@ interface ElectronAPI {
   compressPdf?: (pdfBase64: string) => Promise<{ success: boolean; pdf?: string; error?: string }>;
   cancelOcr: () => Promise<void>;
   onOcrProgress?: (cb: (payload: { phase: "ocr" | "compress"; done: number; scanned: number; total: number; skippedVector: number }) => void) => (() => void) | void;
+  onPdfConvertProgress?: (cb: (payload: { batchId: string; key: string; label?: string; completed: number; total: number; cached?: boolean }) => void) => (() => void) | void;
   getPythonDepsStatus: () => Promise<{ ready: boolean; log: string[]; pythonCommand: string | null }>;
   onPythonDepsLog: (cb: (msg: string) => void) => (() => void) | void;
   onPythonDepsReady: (cb: (ready: boolean) => void) => (() => void) | void;
@@ -102,6 +104,15 @@ interface ElectronAPI {
 
   // Utilities
   openExternal: (url: string) => Promise<void>;
+
+  // Native spellcheck & context-menu bridge
+  onNativeContextMenu?: (cb: (payload: NativeContextMenuPayload) => void) => () => void;
+  showNativeContextMenu?: (payload: NativeContextMenuPayload) => Promise<void>;
+  replaceMisspelling?: (suggestion: string) => Promise<boolean>;
+  addWordToDictionary?: (word: string) => Promise<boolean>;
+  contextMenuEditAction?: (
+    action: "cut" | "copy" | "paste" | "pasteAndMatchStyle" | "selectAll" | "undo" | "redo"
+  ) => Promise<boolean>;
 
   // Mayur (Multi-LLM AI Assistant)
   aiGetKeysStatus: () => Promise<Record<"gemini" | "anthropic" | "openai", {
@@ -263,6 +274,23 @@ interface McpToolBridgeResult {
   text?: string;
   error?: string;
   activitySummary?: string;
+}
+
+interface NativeContextMenuPayload {
+  x: number;
+  y: number;
+  misspelledWord: string;
+  dictionarySuggestions: string[];
+  selectionText: string;
+  isEditable: boolean;
+  editFlags: {
+    canCut: boolean;
+    canCopy: boolean;
+    canPaste: boolean;
+    canSelectAll: boolean;
+    canUndo: boolean;
+    canRedo: boolean;
+  };
 }
 
 interface Window {

@@ -17,9 +17,12 @@ import { FormControl, FormField, FormItem, FormLabel } from "../ui/form"
 import { Input } from "../ui/input"
 import { BadhiyaBox } from "@/components/custom/badhiya-box"
 import { Checkbox } from "../ui/checkbox"
-import { Paperclip, Plus, Trash2, Pencil, RotateCcw, ChevronUp, ChevronDown } from "lucide-react"
+import { Paperclip, Plus, Trash2, Pencil, RotateCcw, ChevronUp, ChevronDown, X, Eye } from "lucide-react"
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip"
+import { PdfPreviewModal, type PdfPreviewTarget } from "@/components/dialogs/pdf-preview-modal"
 import { cn } from "@/lib/utils"
 import { pickFile } from "@/lib/utils/pick-file"
+import { withSilentFormUpdate } from "@/lib/dirty-guard"
 import {
   APPENDIX_DESCRIPTION_LABELS,
   APPENDIX_DESCRIPTION_PLACEHOLDERS,
@@ -60,14 +63,15 @@ function AppendixRow({
   const item = useWatch({ control: form.control, name: `appendixItems.${index}` }) as AppendixItem | undefined
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const [editingIndexText, setEditingIndexText] = useState(false)
+  const [previewTarget, setPreviewTarget] = useState<PdfPreviewTarget | null>(null)
 
   if (!item) return null
 
   const kind = (item.kind || "provisions") as AppendixKind
   const uploadOnly = kind === "judgment"
   const useManual = !uploadOnly && !!item.useManual
-  const hasFile = item.file instanceof File
-  const fileName = hasFile ? (item.file as File).name : (item.filePath ? String(item.filePath).split(/[\\/]/).pop() : "")
+  const hasFile = item.file instanceof File || !!item.filePath
+  const fileName = item.file instanceof File ? item.file.name : (item.filePath ? String(item.filePath).split(/[\\/]/).pop() : "")
   const hasOverride = !!(item.indexTextOverride || "").trim()
 
   const handleFileClick = async () => {
@@ -271,21 +275,30 @@ function AppendixRow({
               )}
             />
           </div>
-          <div className="shrink-0 flex items-center gap-1.5 flex-wrap">
-            <button
-              type="button"
-              onClick={handleFileClick}
-              className={cn(
-                "inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-xs border transition-colors cursor-pointer max-w-[200px]",
-                hasFile
-                  ? "border-green-500/40 bg-green-500/10 text-green-700 dark:text-green-400 hover:bg-green-500/20"
-                  : "border-input bg-background hover:bg-accent text-foreground"
-              )}
-              title={hasFile ? fileName : "Choose PDF"}
-            >
-              <Paperclip className="h-3 w-3 shrink-0" />
-              <span className="truncate">{hasFile ? fileName : "Choose PDF"}</span>
-            </button>
+          <div className="shrink-0 flex items-center gap-1">
+            <TooltipProvider delayDuration={200}>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <button
+                    type="button"
+                    onClick={handleFileClick}
+                    data-testid={`appendix-clip-${index}`}
+                    aria-label={hasFile ? `Attached PDF: ${fileName}` : "Attach PDF"}
+                    className={cn(
+                      "inline-flex items-center justify-center h-7 w-7 rounded-md border transition-colors cursor-pointer shrink-0",
+                      hasFile
+                        ? "border-emerald-500/45 bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/25"
+                        : "border-input bg-background text-muted-foreground hover:text-foreground hover:bg-accent"
+                    )}
+                  >
+                    <Paperclip className="h-3.5 w-3.5" />
+                  </button>
+                </TooltipTrigger>
+                <TooltipContent side="top">
+                  <p>{hasFile ? `${fileName} (click to replace)` : "Attach PDF"}</p>
+                </TooltipContent>
+              </Tooltip>
+            </TooltipProvider>
             <Input
               type="file"
               accept=".pdf"
@@ -303,19 +316,38 @@ function AppendixRow({
             />
 
             {hasFile && (
-              <button
-                type="button"
-                onClick={() => {
-                  form.setValue(`appendixItems.${index}.file`, undefined, { shouldDirty: true })
-                  form.setValue(`appendixItems.${index}.filePath`, undefined, { shouldDirty: true })
-                }}
-                className="text-muted-foreground hover:text-destructive h-6 w-6 inline-flex items-center justify-center rounded cursor-pointer"
-                title="Detach PDF"
-              >
-                <Trash2 className="h-3 w-3" />
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setPreviewTarget({
+                      title: `${letter} — ${item.description || fileName}`,
+                      file: item.file instanceof File ? item.file : null,
+                      filePath: item.filePath || null,
+                    })
+                  }
+                  className="text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/15 h-7 w-7 inline-flex items-center justify-center rounded-md cursor-pointer"
+                  title={`Preview ${fileName}`}
+                  aria-label="Preview PDF"
+                >
+                  <Eye className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    form.setValue(`appendixItems.${index}.file`, null, { shouldDirty: true })
+                    form.setValue(`appendixItems.${index}.filePath`, "", { shouldDirty: true })
+                  }}
+                  className="text-muted-foreground hover:text-destructive hover:bg-destructive/10 h-6 w-6 inline-flex items-center justify-center rounded cursor-pointer"
+                  title="Detach PDF (keeps this Appendix entry)"
+                  aria-label="Detach PDF"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </>
             )}
           </div>
+          <PdfPreviewModal target={previewTarget} onClose={() => setPreviewTarget(null)} />
         </div>
       )}
 
@@ -384,15 +416,15 @@ export function AppendixContent() {
     if (current && current.length > 0) return
     const migrated = getAppendixItems(form.getValues())
     if (migrated.length > 0) {
-      form.setValue("appendixItems", migrated as any, { shouldDirty: false })
+      withSilentFormUpdate(() => form.setValue("appendixItems", migrated as any, { shouldDirty: false }))
     }
   }, [form])
 
-  // Sync wantsAppendix flag with whether any appendix items exist
+  // Sync wantsAppendix flag with whether any appendix items exist (silent on hydration)
   useEffect(() => {
     const hasItems = items.length > 0
     if (form.getValues("wantsAppendix") !== hasItems) {
-      form.setValue("wantsAppendix", hasItems, { shouldDirty: true })
+      withSilentFormUpdate(() => form.setValue("wantsAppendix", hasItems, { shouldDirty: false }))
     }
   }, [form, items.length])
 

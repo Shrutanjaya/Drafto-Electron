@@ -218,7 +218,7 @@ const CAT_CARD: DraftTypeCard = {
   courtType: "OriginalApplicationCAT",
   icon: Building2,
   title: "Original Application",
-  subtitle: "Principal Bench, New Delhi",
+  subtitle: "All 33 Principal, Regular & Circuit Benches",
   beta: true,
 };
 
@@ -480,8 +480,11 @@ export function WelcomeHub({ onOpenPath, onOpenFile, onNewProject }: WelcomeHubP
               {item.parties && (
                 <span className="truncate max-w-[340px]">{item.parties}</span>
               )}
-              {item.parties && (item.caseNumber || folder) && (
+              {item.parties && item.caseNumber && (
                 <span className="text-border">•</span>
+              )}
+              {item.parties && !item.caseNumber && folder && (
+                <span className="hidden sm:inline text-border">•</span>
               )}
               {item.caseNumber && (
                 <span className="truncate max-w-[160px]">{item.caseNumber}</span>
@@ -491,7 +494,7 @@ export function WelcomeHub({ onOpenPath, onOpenFile, onNewProject }: WelcomeHubP
               )}
               {(item.parties || item.caseNumber) && folder && (
                 <>
-                  {item.caseNumber && <span className="text-border">•</span>}
+                  {item.caseNumber && <span className="hidden sm:inline text-border">•</span>}
                   <span className="hidden sm:inline truncate max-w-[140px] opacity-75">
                     {folder}
                   </span>
@@ -642,7 +645,7 @@ export function WelcomeHub({ onOpenPath, onOpenFile, onNewProject }: WelcomeHubP
                 <Input
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Search matters by name, party, or case number…"
+                  placeholder="Search by name, party, or case no…"
                   className="h-9 bg-card pl-8 pr-8 text-xs"
                 />
                 {search && (
@@ -820,7 +823,7 @@ export function WelcomeHub({ onOpenPath, onOpenFile, onNewProject }: WelcomeHubP
               <div className="space-y-1.5">
                 <div className="flex items-center gap-1.5 text-[10.5px] font-bold uppercase tracking-wider text-muted-foreground">
                   <Building2 className="h-3 w-3 text-amber-500" />
-                  <span>CAT (Principal Bench)</span>
+                  <span>Central Administrative Tribunal</span>
                 </div>
                 <div>{renderDraftCard(CAT_CARD)}</div>
               </div>

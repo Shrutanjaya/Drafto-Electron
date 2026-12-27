@@ -175,11 +175,8 @@ textarea::placeholder {
     --secondary-foreground: 222.2 47.4% 11.2%;
     --muted: 0 0% 93%;
     --muted-foreground: 222.2 47.4% 45%;
-    --accent: 122 39% 49%;
-    /* Text drawn on top of the green hover/selection highlight. White on this
-       green reads at ~2.6:1 and washes out; a near-black forest green keeps the
-       label as dark as the surrounding text (and matches what dark mode does). */
-    --accent-foreground: 122 45% 14%;
+    --accent: 231 45% 94%;
+    --accent-foreground: 231 48% 24%;
     --destructive: 0 84.2% 60.2%;
     --destructive-foreground: 0 0% 98%;
     --border: 0 0% 89.8%;
@@ -207,14 +204,14 @@ textarea::placeholder {
     --card-foreground: 0 0% 85%;
     --popover: 222.2 47.4% 11.2%;
     --popover-foreground: 0 0% 85%;
-    --primary: 231 48% 55%;
-    --primary-foreground: 231 48% 15%;
+    --primary: 231 62% 62%;
+    --primary-foreground: 0 0% 100%;
     --secondary: 230 15% 18%;
     --secondary-foreground: 0 0% 98%;
     --muted: 230 15% 18%;
-    --muted-foreground: 0 0% 63.9%;
-    --accent: 122 39% 55%;
-    --accent-foreground: 122 39% 15%;
+    --muted-foreground: 215 20% 68%;
+    --accent: 230 28% 22%;
+    --accent-foreground: 226 70% 88%;
     --destructive: 0 62.8% 30.6%;
     --destructive-foreground: 0 0% 98%;
     --border: 230 15% 25%;
@@ -250,8 +247,8 @@ textarea::placeholder {
   --secondary-foreground: 222.2 47.4% 11.2%;
   --muted: 0 0% 93%;
   --muted-foreground: 222.2 47.4% 45%;
-  --accent: 122 39% 49%;
-  --accent-foreground: 122 45% 14%;
+  --accent: 231 45% 94%;
+  --accent-foreground: 231 48% 24%;
   --destructive: 0 84.2% 60.2%;
   --destructive-foreground: 0 0% 98%;
   --border: 0 0% 89.8%;
@@ -353,6 +350,36 @@ textarea::placeholder {
   .prose ul[data-bullet="square"],
   .prose ul[data-bullet="square"] ul {
     list-style-type: square;
+  }
+  /* Compact list spacing ("Don't add space between paragraphs of the same style") */
+  .prose ul[data-compact="true"] li > p,
+  .prose ol[data-compact="true"] li > p,
+  .ProseMirror ul[data-compact="true"] li > p,
+  .ProseMirror ol[data-compact="true"] li > p {
+    margin-top: 0 !important;
+    margin-bottom: 0 !important;
+  }
+  .prose ul[data-compact="true"] li,
+  .prose ol[data-compact="true"] li,
+  .ProseMirror ul[data-compact="true"] li,
+  .ProseMirror ol[data-compact="true"] li {
+    margin-top: 0 !important;
+    margin-bottom: 0 !important;
+    padding-top: 0 !important;
+    padding-bottom: 0 !important;
+  }
+  .prose ul[data-compact="true"],
+  .prose ol[data-compact="true"],
+  .ProseMirror ul[data-compact="true"],
+  .ProseMirror ol[data-compact="true"] {
+    margin-bottom: 0.625rem;
+  }
+  .prose ul[data-compact="true"] ul,
+  .prose ul[data-compact="true"] ol,
+  .prose ol[data-compact="true"] ul,
+  .prose ol[data-compact="true"] ol {
+    margin-top: 0 !important;
+    margin-bottom: 0 !important;
   }
   .prose blockquote {
     @apply border-l-4 border-muted-foreground/50 pl-4 italic text-muted-foreground;

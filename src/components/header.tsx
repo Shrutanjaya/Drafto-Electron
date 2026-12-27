@@ -21,11 +21,14 @@ import {
   Pencil,
   Home,
   Archive,
+  FolderKanban,
 } from "lucide-react";
 import { attachRelativePaths, resolveAgainstProject, baseNameOf, exportPortablePack } from "@/lib/utils/portable-paths";
+import { isSilentFormUpdate } from "@/lib/dirty-guard";
 import { saveAs } from "file-saver";
 
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Separator } from "@/components/ui/separator";
 import { Input } from "@/components/ui/input";
 import {
@@ -55,7 +58,6 @@ import { draftoProjectSchema } from "@/lib/schema";
 import { PdfGenerationDialog } from "./dialogs/pdf-generation-dialog";
 import { ImportChangesDialog } from "./dialogs/import-changes-dialog";
 import { AnnexureDrawer } from "./dialogs/annexure-drawer";
-import { PdfBundleSplitterDialog } from "./dialogs/pdf-bundle-splitter-dialog";
 import { LoadProjectDialog } from "./dialogs/load-project-dialog";
 import { ConvertProjectDialog } from "./dialogs/convert-project-dialog";
 import { ForkProjectDialog } from "./dialogs/fork-project-dialog";
@@ -99,7 +101,7 @@ import {
 } from "@/lib/court-family";
 import { getActiveAppendixItems } from "@/lib/appendix";
 import { markFileAvailable, markFileUnavailable } from "@/lib/file-availability";
-import { restoreFileFromPath } from "@/lib/utils/pick-file";
+import { createLazyDiskFile, restoreFileFromPath } from "@/lib/utils/pick-file";
 import { cn } from "@/lib/utils";
 import { useAuthContext } from "@/providers/auth-provider";
 import { useEntitlement, useExportPermission } from "@/providers/entitlement-provider";
@@ -420,12 +422,18 @@ export function Header({
   const [draftSelection, setDraftSelection] = useState<DraftSelection>(
     draftOptions.reduce((acc, opt) => ({ ...acc, [opt.id]: false }), {} as DraftSelection)
   );
+  const [draftsSubOpen, setDraftsSubOpen] = useState(false);
+  const keepDraftsSubOpenRef = useRef(false);
+  const pinDraftsSubOpen = () => {
+    keepDraftsSubOpenRef.current = true;
+    setDraftsSubOpen(true);
+    setTimeout(() => { keepDraftsSubOpenRef.current = false; }, 350);
+  };
   const [showLoadDialog, setShowLoadDialog] = useState(false);
   const [showConvertDialog, setShowConvertDialog] = useState(false);
   const [showForkDialog, setShowForkDialog] = useState(false);
   const [showImportDialog, setShowImportDialog] = useState(false);
   const [showAnnexureDrawer, setShowAnnexureDrawer] = useState(false);
-  const [showPdfSplitter, setShowPdfSplitter] = useState(false);
   const [updateAvailable, setUpdateAvailable] = useState(false);
   const [currentFilePath, setCurrentFilePath] = useState<string | null>(null);
   // ── The project's name ────────────────────────────────────────────────────
@@ -509,6 +517,7 @@ export function Header({
   const dirtySinceRef = useRef<number | null>(null);
   const suppressDirtyRef = useRef(false);
   const suppressDirtyUntilRef = useRef<number>(Date.now() + 450);
+  const lastCleanFingerprintRef = useRef<string | null>(null);
   const saveInFlightRef = useRef(false);
   const saveStatusTextRef = useRef<string>("");
   const [saveStatusText, setSaveStatusTextState] = useState<string>("");
@@ -518,9 +527,34 @@ export function Header({
     setSaveStatusTextState(next);
   };
 
+  const computeFingerprint = (vals: any): string => {
+    try {
+      return JSON.stringify(extractFilePaths(vals));
+    } catch {
+      return "";
+    }
+  };
+
   useEffect(() => {
+    // Capture initial baseline fingerprint on mount so lazy tab hydrations
+    // that emit identical values never flip the header to "Unsaved".
+    if (lastCleanFingerprintRef.current === null) {
+      lastCleanFingerprintRef.current = computeFingerprint(form.getValues());
+    }
     const sub = form.watch(() => {
-      if (suppressDirtyRef.current || Date.now() < suppressDirtyUntilRef.current) return;
+      if (suppressDirtyRef.current || isSilentFormUpdate() || Date.now() < suppressDirtyUntilRef.current) {
+        if (dirtyRevRef.current <= savedRevRef.current) {
+          lastCleanFingerprintRef.current = computeFingerprint(form.getValues());
+        }
+        return;
+      }
+      if (dirtyRevRef.current <= savedRevRef.current) {
+        const baseline = lastCleanFingerprintRef.current;
+        if (baseline !== null) {
+          const current = computeFingerprint(form.getValues());
+          if (current === baseline) return;
+        }
+      }
       if (dirtyRevRef.current <= savedRevRef.current || dirtySinceRef.current === null) {
         dirtySinceRef.current = Date.now();
       }
@@ -534,6 +568,7 @@ export function Header({
     savedRevRef.current = dirtyRevRef.current;
     dirtySinceRef.current = null;
     suppressDirtyUntilRef.current = Date.now() + 450;
+    lastCleanFingerprintRef.current = computeFingerprint(form.getValues());
     setSaveStatusText(label);
   };
 
@@ -546,16 +581,13 @@ export function Header({
     const handleGoHomeEvent = () => goHomeHandlerRef.current();
     const handleTrackedEvent = () => setImportOpen(true);
     const handleOpenDrawer = () => setShowAnnexureDrawer(true);
-    const handleOpenSplitter = () => setShowPdfSplitter(true);
     window.addEventListener("drafto-go-home", handleGoHomeEvent);
     window.addEventListener("drafto-open-tracked-changes", handleTrackedEvent);
     window.addEventListener("drafto-open-annexure-drawer", handleOpenDrawer);
-    window.addEventListener("drafto-open-pdf-splitter", handleOpenSplitter);
     return () => {
       window.removeEventListener("drafto-go-home", handleGoHomeEvent);
       window.removeEventListener("drafto-open-tracked-changes", handleTrackedEvent);
       window.removeEventListener("drafto-open-annexure-drawer", handleOpenDrawer);
-      window.removeEventListener("drafto-open-pdf-splitter", handleOpenSplitter);
     };
   }, []);
 
@@ -646,20 +678,16 @@ export function Header({
 
   // Dirty-only silent autosave using real wall-clock time (immune to Chromium
   // background timer throttling) plus flush-on-blur when autosave is enabled.
-  // Never creates an empty "Untitled" file on disk before real content is drafted.
+  // Only autosaves projects that have already been explicitly saved to disk
+  // once (currentFilePath set), so brand-new unsaved drafts never pollute the
+  // Projects folder with stray "Untitled.drafto" files.
   useEffect(() => {
     const tryAutosave = (force = false) => {
       const { autosaveInterval } = getSettings();
       if (autosaveInterval <= 0) return;
       if (dirtyRevRef.current <= savedRevRef.current) return;
       if (saveInFlightRef.current || renamingRef.current) return;
-      if (
-        !currentFilePathRef.current &&
-        !nameOverrideRef.current &&
-        !hasMeaningfulProjectContent(form.getValues())
-      ) {
-        return;
-      }
+      if (!currentFilePathRef.current) return;
       const since = dirtySinceRef.current;
       if (!force && (since === null || Date.now() - since < autosaveInterval * 1000)) return;
       void handleSaveRef.current({ silent: true });
@@ -819,6 +847,9 @@ export function Header({
       savedRevRef.current = Math.max(savedRevRef.current, targetRev);
       const stillDirty = dirtyRevRef.current > savedRevRef.current;
       dirtySinceRef.current = stillDirty ? Date.now() : null;
+      if (!stillDirty) {
+        lastCleanFingerprintRef.current = computeFingerprint(form.getValues());
+      }
       const timeStr = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
       setSaveStatusText(stillDirty ? "Unsaved" : `Saved ${timeStr}`);
       if (!silent) toast({ variant: "success", title: "Saved" });
@@ -970,6 +1001,7 @@ export function Header({
           window.dispatchEvent(new CustomEvent('drafto-reset-history'));
           setCurrentFilePath(null);
           setNameOverride(stemOf(file.name) || null);
+          window.dispatchEvent(new CustomEvent('drafto-project-loaded', { detail: { filePath: file.name } }));
           noticeIfUncovered(validatedData);
           toast({ title: "Project Loaded", description: "Your project has been loaded successfully." });
         } catch (error) {
@@ -1061,11 +1093,13 @@ export function Header({
       suppressDirtyRef.current = false;
       markClean();
       window.dispatchEvent(new CustomEvent('drafto-reset-history'));
+      (window as unknown as { __draftoProjectPath?: string | null }).__draftoProjectPath = filePath;
       setCurrentFilePath(filePath);
       if (window.electron.getFileMtime) {
         lastKnownMtimeRef.current = await window.electron.getFileMtime(filePath).catch(() => Date.now());
       }
       setNameOverride(null);
+      window.dispatchEvent(new CustomEvent('drafto-project-loaded', { detail: { filePath } }));
       noticeIfUncovered(validatedData);
       toast({ title: "Project Loaded", description: filePath.split(/[\\/]/).pop() });
     } catch (err) {
@@ -1118,58 +1152,12 @@ export function Header({
     }
   };
 
-  // Helper function to restore File objects from saved paths (Electron only).
-  // restoreFileFromPath never throws — it returns null on any failure.  // Missing files are silently skipped; a single summary toast is shown at the end.
+  // Helper function to restore lightweight lazy File handles from saved paths (Electron only).
+  // Uses ONE batched existence-check IPC call (~10 ms for 150+ annexures) instead of reading
+  // tens of megabytes of PDF bytes into RAM at project-open time. Bytes are loaded on-demand
+  // only when previewing a PDF or generating a Paperbook.
   const restoreFilesFromPaths = async (data: any, projectFilePath?: string | null) => {
     if (!window.electron?.readFileByPath) return;
-
-    const missing: string[] = [];
-
-    const tryRestore = async (
-      filePath: string | undefined,
-      relPath: string | undefined,
-      label: string,
-      onResolvedPath?: (resolved: string) => void
-    ): Promise<File | null> => {
-      if (!filePath && !relPath) return null;
-      // 1. Try stored absolute path first
-      if (filePath) {
-        const file = await restoreFileFromPath(filePath);
-        if (file) {
-          markFileAvailable(filePath);
-          return file;
-        }
-      }
-      // 2. Fallback: resolve companion relative path against opened project folder
-      if (projectFilePath && relPath) {
-        const relCandidate = resolveAgainstProject(projectFilePath, relPath);
-        if (relCandidate) {
-          const file = await restoreFileFromPath(relCandidate);
-          if (file) {
-            markFileAvailable(relCandidate);
-            onResolvedPath?.(relCandidate);
-            return file;
-          }
-        }
-      }
-      // 3. Fallback: check portable `annexures/<basename>` right next to the project file
-      if (projectFilePath && filePath) {
-        const bundledCandidate = resolveAgainstProject(projectFilePath, `annexures/${baseNameOf(filePath)}`);
-        if (bundledCandidate) {
-          const file = await restoreFileFromPath(bundledCandidate);
-          if (file) {
-            markFileAvailable(bundledCandidate);
-            onResolvedPath?.(bundledCandidate);
-            return file;
-          }
-        }
-      }
-      const display = filePath || relPath || "";
-      console.warn(`[RESTORE] FAILED: "${display}" (${label})`);
-      missing.push(display.split('\\').pop() || display.split('/').pop() || display);
-      if (filePath) markFileUnavailable(filePath);
-      return null;
-    };
 
     const needsTypedOrTranslated = (copyType: string) =>
       copyType === 'true and typed copy' || copyType === 'true and translated copy';
@@ -1182,11 +1170,24 @@ export function Header({
       ["appendixFile", "appendixFilePath", "relativeAppendixFilePath"],
     ];
 
-    const walkRestore = async (node: any, pathTrace: string): Promise<void> => {
+    interface PendingSlot {
+      node: any;
+      fileKey: string;
+      pathKey: string;
+      label: string;
+      origPath?: string;
+      origRel?: string;
+      candidates: string[];
+    }
+
+    const slots: PendingSlot[] = [];
+    const allCandidates: string[] = [];
+
+    const collectSlots = (node: any, pathTrace: string): void => {
       if (!node || typeof node !== "object") return;
       if (Array.isArray(node)) {
         for (let i = 0; i < node.length; i++) {
-          await walkRestore(node[i], `${pathTrace}[${i}]`);
+          collectSlots(node[i], `${pathTrace}[${i}]`);
         }
         return;
       }
@@ -1198,22 +1199,77 @@ export function Header({
         ) {
           continue;
         }
-        const fp = typeof node[pathKey] === "string" ? node[pathKey] : undefined;
-        const rp = typeof node[relKey] === "string" ? node[relKey] : undefined;
+        const fp = typeof node[pathKey] === "string" && node[pathKey].trim() ? node[pathKey] : undefined;
+        const rp = typeof node[relKey] === "string" && node[relKey].trim() ? node[relKey] : undefined;
         if ((fp || rp) && !(node[fileKey] instanceof File)) {
-          node[fileKey] = await tryRestore(fp, rp, `${pathTrace}.${fileKey}`, (resolved) => {
-            node[pathKey] = resolved;
-          });
+          const candidates: string[] = [];
+          if (fp) candidates.push(fp);
+          if (projectFilePath && rp) {
+            const relCandidate = resolveAgainstProject(projectFilePath, rp);
+            if (relCandidate && !candidates.includes(relCandidate)) candidates.push(relCandidate);
+          }
+          if (projectFilePath && fp) {
+            const bundledCandidate = resolveAgainstProject(projectFilePath, `annexures/${baseNameOf(fp)}`);
+            if (bundledCandidate && !candidates.includes(bundledCandidate)) candidates.push(bundledCandidate);
+          }
+          for (const c of candidates) allCandidates.push(c);
+          slots.push({ node, fileKey, pathKey, label: `${pathTrace}.${fileKey}`, origPath: fp, origRel: rp, candidates });
         }
       }
       for (const [k, v] of Object.entries(node)) {
         if (v && typeof v === "object" && !(v instanceof File) && !(v instanceof Date)) {
-          await walkRestore(v, pathTrace ? `${pathTrace}.${k}` : k);
+          collectSlots(v, pathTrace ? `${pathTrace}.${k}` : k);
         }
       }
     };
 
-    await walkRestore(data, "project");
+    collectSlots(data, "project");
+    if (slots.length === 0) return;
+
+    const missing: string[] = [];
+
+    if (typeof window.electron.pathsExistBatch === "function") {
+      // Fast path: ONE batched parallel stat call across all candidate paths (~10 ms)
+      const existsMap = (await window.electron.pathsExistBatch(allCandidates).catch(() => ({}))) || {};
+      for (const slot of slots) {
+        const resolved = slot.candidates.find((c) => existsMap[c]);
+        if (resolved) {
+          markFileAvailable(resolved);
+          if (resolved !== slot.origPath) {
+            slot.node[slot.pathKey] = resolved;
+          }
+          slot.node[slot.fileKey] = createLazyDiskFile(resolved);
+        } else {
+          const display = slot.origPath || slot.origRel || "";
+          console.warn(`[RESTORE] MISSING: "${display}" (${slot.label})`);
+          missing.push(display.split('\\').pop() || display.split('/').pop() || display);
+          if (slot.origPath) markFileUnavailable(slot.origPath);
+          slot.node[slot.fileKey] = null;
+        }
+      }
+    } else {
+      // Legacy fallback if running against an older preload without pathsExistBatch
+      for (const slot of slots) {
+        let found: File | null = null;
+        for (const c of slot.candidates) {
+          const file = await restoreFileFromPath(c);
+          if (file) {
+            markFileAvailable(c);
+            if (c !== slot.origPath) slot.node[slot.pathKey] = c;
+            found = file;
+            break;
+          }
+        }
+        if (found) {
+          slot.node[slot.fileKey] = found;
+        } else {
+          const display = slot.origPath || slot.origRel || "";
+          missing.push(display.split('\\').pop() || display.split('/').pop() || display);
+          if (slot.origPath) markFileUnavailable(slot.origPath);
+          slot.node[slot.fileKey] = null;
+        }
+      }
+    }
 
     if (missing.length > 0) {
       toast({
@@ -1672,6 +1728,46 @@ export function Header({
   const handleExport = (type: DocType, iaDetails?: { identifier: string; customText?: string; }) => {
     startExport(() => runExport(type, iaDetails));
   };
+
+  // Per-section 1-click DOCX export event dispatched from pane headers across all courts
+  const sectionExportHandlerRef = useRef<(action: string) => void>(() => {});
+  sectionExportHandlerRef.current = (action: string) => {
+    switch (action) {
+      case "slod":
+      case "slp":
+      case "appendix":
+      case "lp":
+      case "advocateChecklist":
+        handleExport(action);
+        break;
+      case "wp-slod":
+        handleExportWp(generateWpSynopsisAndLod);
+        break;
+      case "wp-petition":
+        handleExportWp(generateWpPetition);
+        break;
+      case "wp-cms":
+        handleExportWp(generateWpCms);
+        break;
+      case "oa-slod":
+        handleExportOa(generateOaSynopsisDoc);
+        break;
+      case "oa-petition":
+        handleExportOa(generateOaBody);
+        break;
+      case "oa-applications":
+        handleExportOa(generateOaApplicationsDoc);
+        break;
+    }
+  };
+  useEffect(() => {
+    const onSectionDocx = (e: Event) => {
+      const action = (e as CustomEvent<{ action?: string }>)?.detail?.action;
+      if (action) sectionExportHandlerRef.current(action);
+    };
+    window.addEventListener("drafto-export-docx", onSectionDocx);
+    return () => window.removeEventListener("drafto-export-docx", onSectionDocx);
+  }, []);
   
   const runExportAllIas = async (intoFolder?: string) => {
     const data = form.getValues();
@@ -1831,6 +1927,11 @@ export function Header({
             <DropdownMenuItem onSelect={() => setShowImportDialog(true)}>
               <FileUp className="mr-2 h-4 w-4" />Import Data from Project…
             </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onSelect={() => setShowAnnexureDrawer(true)}>
+              <FolderKanban className="mr-2 h-4 w-4" />Master Annexure Manager…
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
             <DropdownMenuItem
               onSelect={async () => {
                 try {
@@ -1918,28 +2019,81 @@ export function Header({
               </DropdownMenuSub>
             ) : (
               <>
-              <DropdownMenuSub>
+              <DropdownMenuSub
+                open={draftsSubOpen}
+                onOpenChange={(next) => {
+                  if (!next && keepDraftsSubOpenRef.current) return;
+                  setDraftsSubOpen(next);
+                }}
+              >
                 <DropdownMenuSubTrigger>
                     <FileDown className="mr-2" />
                     <span>Drafts</span>
                 </DropdownMenuSubTrigger>
-                <DropdownMenuSubContent className="p-2">
+                <DropdownMenuSubContent className="p-2 min-w-[240px]">
                     {activeDraftOptions.map(option => (
-                        <DropdownMenuCheckboxItem
+                        <DropdownMenuItem
                             key={option.id}
-                            checked={draftSelection[option.id]}
-                            onCheckedChange={(checked) => handleDraftSelectionChange(option.id, !!checked)}
-                            onSelect={(e) => e.preventDefault()}
+                            onSelect={(e) => {
+                                e.preventDefault();
+                                pinDraftsSubOpen();
+                                handleDraftSelectionChange(option.id, !draftSelection[option.id]);
+                            }}
+                            className="flex items-center gap-2 cursor-pointer"
                         >
-                            {option.label}
-                        </DropdownMenuCheckboxItem>
+                            <Checkbox
+                                checked={!!draftSelection[option.id]}
+                                className="h-3.5 w-3.5 pointer-events-none"
+                                aria-hidden="true"
+                            />
+                            <span className="text-xs">{option.label}</span>
+                        </DropdownMenuItem>
                     ))}
                     <DropdownMenuSeparator />
-                    <div className="flex justify-between gap-1">
-                        <Button variant="ghost" size="sm" className="w-full" onClick={handleSelectAllDrafts}>Select All</Button>
-                        <Button variant="ghost" size="sm" className="w-full" onClick={handleClearAllDrafts}>Clear All</Button>
-                        <Button size="sm" className="w-full" onClick={handleGenerateDrafts}>Done</Button>
-                    </div>
+                    {(() => {
+                        const selectedCount = activeDraftOptions.filter(o => draftSelection[o.id]).length;
+                        return (
+                            <div
+                                className="flex flex-col gap-1.5 pt-1"
+                                onMouseDown={(e) => { e.preventDefault(); e.stopPropagation(); pinDraftsSubOpen(); }}
+                                onPointerDown={(e) => { e.preventDefault(); e.stopPropagation(); pinDraftsSubOpen(); }}
+                            >
+                                <div className="flex justify-between gap-1">
+                                    <Button
+                                        type="button"
+                                        variant="ghost"
+                                        size="sm"
+                                        className="h-7 flex-1 text-xs cursor-pointer"
+                                        onClick={(e) => { e.preventDefault(); e.stopPropagation(); pinDraftsSubOpen(); handleSelectAllDrafts(); }}
+                                    >
+                                        Select All
+                                    </Button>
+                                    <Button
+                                        type="button"
+                                        variant="ghost"
+                                        size="sm"
+                                        className="h-7 flex-1 text-xs cursor-pointer"
+                                        onClick={(e) => { e.preventDefault(); e.stopPropagation(); pinDraftsSubOpen(); handleClearAllDrafts(); }}
+                                    >
+                                        Clear All
+                                    </Button>
+                                </div>
+                                <Button
+                                    type="button"
+                                    size="sm"
+                                    className="h-7 w-full text-xs cursor-pointer"
+                                    disabled={selectedCount === 0}
+                                    onClick={() => {
+                                        keepDraftsSubOpenRef.current = false;
+                                        setDraftsSubOpen(false);
+                                        handleGenerateDrafts();
+                                    }}
+                                >
+                                    {selectedCount > 0 ? `Generate Selected (${selectedCount})` : "Generate Selected"}
+                                </Button>
+                            </div>
+                        );
+                    })()}
                 </DropdownMenuSubContent>
               </DropdownMenuSub>
               <DropdownMenuItem onSelect={handleGenerateAffidavitsAndVakalatnama}>
@@ -1963,12 +2117,6 @@ export function Header({
         <AnnexureDrawer
           open={showAnnexureDrawer}
           onOpenChange={setShowAnnexureDrawer}
-          onOpenSplitter={() => setShowPdfSplitter(true)}
-        />
-        <PdfBundleSplitterDialog
-          open={showPdfSplitter}
-          onOpenChange={setShowPdfSplitter}
-          projectFilePath={currentFilePath}
         />
 
         {(() => {
@@ -2090,6 +2238,7 @@ export function Header({
         onOpenChange={setShowConvertDialog}
         currentCourtType={courtType}
         onConvert={handleConvertProject}
+        onOpenFork={() => setShowForkDialog(true)}
       />
       <ForkProjectDialog
         open={showForkDialog}

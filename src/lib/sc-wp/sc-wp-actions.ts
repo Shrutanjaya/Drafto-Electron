@@ -410,32 +410,34 @@ function buildScWpVolumeIndexTableRows(
       pageNum = volSpecific ?? (pageRanges?.get(sNo) ?? "");
     }
 
+    const pageCellMargins = { top: 100, bottom: 100, left: 60, right: 60 };
     rows.push(
       new TableRow({
+        cantSplit: true,
         children: [
           new TableCell({
             children: [new Paragraph({ text: `${sNo}.`, style: "Normal", alignment: AlignmentType.CENTER, spacing: tableParagraphSpacing })],
             verticalAlign: VerticalAlign.CENTER,
-            margins: defaultCellMargins,
-            width: { size: 10, type: WidthType.PERCENTAGE },
+            margins: pageCellMargins,
+            width: { size: 8, type: WidthType.PERCENTAGE },
           }),
           new TableCell({
-            children: [new Paragraph({ children: Array.isArray(item) ? item.map(i => (typeof i === "string" ? smartTextRun(i) : i)) : [smartTextRun(item)], style: "Normal", spacing: tableParagraphSpacing })],
+            children: [new Paragraph({ children: Array.isArray(item) ? item.map(i => (typeof i === "string" ? smartTextRun(i) : i)) : [smartTextRun(item)], alignment: AlignmentType.LEFT, style: "Normal", spacing: tableParagraphSpacing })],
             verticalAlign: VerticalAlign.CENTER,
             margins: defaultCellMargins,
-            width: { size: 60, type: WidthType.PERCENTAGE },
+            width: { size: 59, type: WidthType.PERCENTAGE },
           }),
           new TableCell({
             children: [new Paragraph({ text: pageNum, style: "Normal", alignment: AlignmentType.CENTER, spacing: tableParagraphSpacing })],
             verticalAlign: VerticalAlign.CENTER,
-            margins: defaultCellMargins,
-            width: { size: 15, type: WidthType.PERCENTAGE },
+            margins: pageCellMargins,
+            width: { size: 20, type: WidthType.PERCENTAGE },
           }),
           new TableCell({
             children: [new Paragraph({ text: "", style: "Normal", spacing: tableParagraphSpacing })],
             verticalAlign: VerticalAlign.CENTER,
             margins: defaultCellMargins,
-            width: { size: 15, type: WidthType.PERCENTAGE },
+            width: { size: 13, type: WidthType.PERCENTAGE },
           }),
         ],
       })
@@ -456,6 +458,7 @@ function buildScWpMasterIndexTableRows(
   for (let v = 1; v <= totalVolumes; v++) {
     rows.push(
       new TableRow({
+        cantSplit: true,
         children: [
           new TableCell({
             columnSpan: 4,
@@ -510,32 +513,34 @@ function buildScWpMasterIndexTableRows(
         pageNum = pageRanges?.get(sNo) ?? "";
       }
 
+      const pageCellMargins = { top: 100, bottom: 100, left: 60, right: 60 };
       rows.push(
         new TableRow({
+          cantSplit: true,
           children: [
             new TableCell({
               children: [new Paragraph({ text: `${sNo}.`, style: "Normal", alignment: AlignmentType.CENTER, spacing: tableParagraphSpacing })],
               verticalAlign: VerticalAlign.CENTER,
-              margins: defaultCellMargins,
-              width: { size: 10, type: WidthType.PERCENTAGE },
+              margins: pageCellMargins,
+              width: { size: 8, type: WidthType.PERCENTAGE },
             }),
             new TableCell({
-              children: [new Paragraph({ children: Array.isArray(item) ? item.map(i => (typeof i === "string" ? smartTextRun(i) : i)) : [smartTextRun(item)], style: "Normal", spacing: tableParagraphSpacing })],
+              children: [new Paragraph({ children: Array.isArray(item) ? item.map(i => (typeof i === "string" ? smartTextRun(i) : i)) : [smartTextRun(item)], alignment: AlignmentType.LEFT, style: "Normal", spacing: tableParagraphSpacing })],
               verticalAlign: VerticalAlign.CENTER,
               margins: defaultCellMargins,
-              width: { size: 60, type: WidthType.PERCENTAGE },
+              width: { size: 59, type: WidthType.PERCENTAGE },
             }),
             new TableCell({
               children: [new Paragraph({ text: pageNum, style: "Normal", alignment: AlignmentType.CENTER, spacing: tableParagraphSpacing })],
               verticalAlign: VerticalAlign.CENTER,
-              margins: defaultCellMargins,
-              width: { size: 15, type: WidthType.PERCENTAGE },
+              margins: pageCellMargins,
+              width: { size: 20, type: WidthType.PERCENTAGE },
             }),
             new TableCell({
               children: [new Paragraph({ text: "", style: "Normal", spacing: tableParagraphSpacing })],
               verticalAlign: VerticalAlign.CENTER,
               margins: defaultCellMargins,
-              width: { size: 15, type: WidthType.PERCENTAGE },
+              width: { size: 13, type: WidthType.PERCENTAGE },
             }),
           ],
         })
@@ -610,58 +615,67 @@ export async function generateScWpCiDocx(
   particularsList.push("Filing Memo", g.vakalatnamaLabel);
 
   // 4 columns: S. No., Particulars, Page, Remarks
-  const colWidths = [1000, 6000, 1500, 1500];
+  const colWidths = [800, 5900, 2000, 1300];
+  const pageCellMargins = { top: 100, bottom: 100, left: 60, right: 60 };
 
   const indexTableRows = [
     new TableRow({
+      tableHeader: true,
+      cantSplit: true,
       children: [
         new TableCell({
           children: [new Paragraph({ children: [smartTextRun({ text: "S. No.", bold: true })], alignment: AlignmentType.CENTER, style: "Normal", spacing: tableParagraphSpacing })],
           verticalAlign: VerticalAlign.CENTER,
-          margins: defaultCellMargins,
-          width: { size: 10, type: WidthType.PERCENTAGE },
+          margins: pageCellMargins,
+          width: { size: 8, type: WidthType.PERCENTAGE },
         }),
         new TableCell({
           children: [new Paragraph({ children: [smartTextRun({ text: "Particulars", bold: true })], alignment: AlignmentType.CENTER, style: "Normal", spacing: tableParagraphSpacing })],
           verticalAlign: VerticalAlign.CENTER,
           margins: defaultCellMargins,
-          width: { size: 60, type: WidthType.PERCENTAGE },
+          width: { size: 59, type: WidthType.PERCENTAGE },
         }),
         new TableCell({
           children: [new Paragraph({ children: [smartTextRun({ text: "Page", bold: true })], alignment: AlignmentType.CENTER, style: "Normal", spacing: tableParagraphSpacing })],
           verticalAlign: VerticalAlign.CENTER,
-          margins: defaultCellMargins,
-          width: { size: 15, type: WidthType.PERCENTAGE },
+          margins: pageCellMargins,
+          width: { size: 20, type: WidthType.PERCENTAGE },
         }),
         new TableCell({
           children: [new Paragraph({ children: [smartTextRun({ text: "Remarks", bold: true })], alignment: AlignmentType.CENTER, style: "Normal", spacing: tableParagraphSpacing })],
           verticalAlign: VerticalAlign.CENTER,
           margins: defaultCellMargins,
-          width: { size: 15, type: WidthType.PERCENTAGE },
+          width: { size: 13, type: WidthType.PERCENTAGE },
         }),
       ],
     }),
     new TableRow({
+      tableHeader: true,
+      cantSplit: true,
       children: [
         new TableCell({
           children: [new Paragraph({ children: [smartTextRun({ text: "(i)", bold: true })], alignment: AlignmentType.CENTER, style: "Normal", spacing: tableParagraphSpacing })],
           verticalAlign: VerticalAlign.CENTER,
-          margins: defaultCellMargins,
+          margins: pageCellMargins,
+          width: { size: 8, type: WidthType.PERCENTAGE },
         }),
         new TableCell({
           children: [new Paragraph({ children: [smartTextRun({ text: "(ii)", bold: true })], alignment: AlignmentType.CENTER, style: "Normal", spacing: tableParagraphSpacing })],
           verticalAlign: VerticalAlign.CENTER,
           margins: defaultCellMargins,
+          width: { size: 59, type: WidthType.PERCENTAGE },
         }),
         new TableCell({
           children: [new Paragraph({ children: [smartTextRun({ text: "(iii)", bold: true })], alignment: AlignmentType.CENTER, style: "Normal", spacing: tableParagraphSpacing })],
           verticalAlign: VerticalAlign.CENTER,
-          margins: defaultCellMargins,
+          margins: pageCellMargins,
+          width: { size: 20, type: WidthType.PERCENTAGE },
         }),
         new TableCell({
           children: [new Paragraph({ children: [smartTextRun({ text: "(iv)", bold: true })], alignment: AlignmentType.CENTER, style: "Normal", spacing: tableParagraphSpacing })],
           verticalAlign: VerticalAlign.CENTER,
           margins: defaultCellMargins,
+          width: { size: 13, type: WidthType.PERCENTAGE },
         }),
       ],
     }),
@@ -688,30 +702,31 @@ export async function generateScWpCiDocx(
       }
 
       return new TableRow({
+        cantSplit: true,
         children: [
           new TableCell({
             children: [new Paragraph({ text: `${sNo}.`, style: "Normal", alignment: AlignmentType.CENTER, spacing: tableParagraphSpacing })],
             verticalAlign: VerticalAlign.CENTER,
-            margins: defaultCellMargins,
-            width: { size: 10, type: WidthType.PERCENTAGE },
+            margins: pageCellMargins,
+            width: { size: 8, type: WidthType.PERCENTAGE },
           }),
           new TableCell({
-            children: [new Paragraph({ children: Array.isArray(item) ? item.map(i => (typeof i === "string" ? smartTextRun(i) : i)) : [smartTextRun(item)], style: "Normal", spacing: tableParagraphSpacing })],
+            children: [new Paragraph({ children: Array.isArray(item) ? item.map(i => (typeof i === "string" ? smartTextRun(i) : i)) : [smartTextRun(item)], alignment: AlignmentType.LEFT, style: "Normal", spacing: tableParagraphSpacing })],
             verticalAlign: VerticalAlign.CENTER,
             margins: defaultCellMargins,
-            width: { size: 60, type: WidthType.PERCENTAGE },
+            width: { size: 59, type: WidthType.PERCENTAGE },
           }),
           new TableCell({
             children: [new Paragraph({ text: pageNum, style: "Normal", alignment: AlignmentType.CENTER, spacing: tableParagraphSpacing })],
             verticalAlign: VerticalAlign.CENTER,
-            margins: defaultCellMargins,
-            width: { size: 15, type: WidthType.PERCENTAGE },
+            margins: pageCellMargins,
+            width: { size: 20, type: WidthType.PERCENTAGE },
           }),
           new TableCell({
             children: [new Paragraph({ text: "", style: "Normal", spacing: tableParagraphSpacing })],
             verticalAlign: VerticalAlign.CENTER,
             margins: defaultCellMargins,
-            width: { size: 15, type: WidthType.PERCENTAGE },
+            width: { size: 13, type: WidthType.PERCENTAGE },
           }),
         ],
       });

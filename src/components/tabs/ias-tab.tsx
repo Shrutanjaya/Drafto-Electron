@@ -16,13 +16,16 @@ import { Checkbox } from "../ui/checkbox";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { IaGroundTable } from "../custom/ia-ground-table";
 import { Button } from "../ui/button";
-import { PlusCircle, Info, Paperclip, Trash2 } from "lucide-react";
+import { Plus, Paperclip, Trash2, Eye } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { withSilentFormUpdate } from "@/lib/dirty-guard";
+import { fileNameOf } from "@/lib/file-availability";
+import { useCanEdit } from "@/providers/entitlement-provider";
+import { PdfPreviewModal, type PdfPreviewTarget } from "@/components/dialogs/pdf-preview-modal";
 import { RadioGroup, RadioGroupItem } from "../ui/radio-group";
 import { Textarea } from "../ui/textarea";
 import { AamTable } from "../custom/aam-table";
-import { EditorProvider } from "@/components/custom/editor-provider";
-import { EditorToolbar } from "@/components/custom/editor-toolbar";
+import { PetitionPaneWorkspace, type WorkspaceSectionDef } from "@/components/custom/petition-pane-workspace";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
 import {
     Tooltip,
@@ -31,13 +34,19 @@ import {
     TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { standardIaList } from "@/lib/ia-list";
+import { formatAnnexureNumbersWithRanges } from "@/lib/ia-list-utils";
 import { DateInput } from "../custom/date-input";
-import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "../ui/resizable";
 import { pickFile } from "@/lib/utils/pick-file";
 import { format } from "date-fns";
 import { annexurePrefix, isAppeal } from "@/lib/court-family";
 import { countParties } from "@/lib/party-grammar";
-import { MayurButton } from "@/components/custom/mayur-button";
+import {
+  ApplicationSheet,
+  ApplicationHeader,
+  ApplicationClauseBlock,
+  ApplicationPrayerBlock,
+  ApplicationInputCard,
+} from "../custom/application-sheet";
 import {
   getIaCommonOpening,
   IA_COMMON_CLOSING,
@@ -51,107 +60,53 @@ import {
   type IaPreviewOpts,
 } from "@/lib/ia-preview";
 
-// ─── Read-only "standard text" preview ───────────────────────────────────────
-// Renders the auto-inserted document paragraphs in gray, prefixed with their
-// serial number (1., 2., …) to mirror the generated document. No heading — the
-// gray colour distinguishes it from the editable fields around it.
-const STD_TEXT = "text-xs leading-relaxed text-neutral-500 dark:text-neutral-400";
-
 function StandardBlock({ startNum, paras }: { startNum?: number; paras: string[] }) {
-  const items = paras.filter(p => p && p.trim() !== "");
-  if (items.length === 0) return null;
-  return (
-    <div className="space-y-1.5">
-      {items.map((p, i) => (
-        <p key={i} className={STD_TEXT}>
-          {startNum != null && <span className="font-medium mr-1">{startNum + i}.</span>}
-          {p}
-        </p>
-      ))}
-    </div>
-  );
+  return <ApplicationClauseBlock startNum={startNum} paras={paras} />;
 }
 
-// The prayer paragraph (numbered) with its lettered sub-prayers a., b.
+// The prayer paragraph (numbered) with its indented hanging sub-prayers (a), (b).
 function StandardPrayerBlock({ id, num, opts }: { id: string; num?: number; opts?: IaPreviewOpts }) {
   const prayer = getIaPrayer(id, opts);
   return (
-    <div className="space-y-1">
-      <p className={STD_TEXT}>
-        {num != null && <span className="font-medium mr-1">{num}.</span>}
-        {IA_PRAYER_LEAD}
-      </p>
-      <ol className="list-[lower-alpha] pl-6 space-y-0.5">
-        {prayer && <li className={STD_TEXT}>{prayer}</li>}
-        <li className={STD_TEXT}>{IA_PRAYER_TAIL}</li>
-      </ol>
-    </div>
-  );
-}
-
-// ─── Left-panel section header ────────────────────────────────────────────────
-function NavSection({ label, hint }: { label: string; hint?: string }) {
-  return (
-    <div className="flex items-center gap-1 px-1 pt-2.5 pb-0.5 first:pt-0">
-      <span className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground/80">{label}</span>
-      {hint && (
-        <Tooltip>
-          <TooltipTrigger type="button"><Info className="h-3 w-3 text-muted-foreground" /></TooltipTrigger>
-          <TooltipContent><p className="max-w-xs text-xs">{hint}</p></TooltipContent>
-        </Tooltip>
-      )}
-    </div>
-  );
-}
-
-// ─── Left-panel IA row ────────────────────────────────────────────────────────
-function IaListRow({
-  label,
-  active,
-  selected,
-  onClick,
-}: {
-  label: string;
-  active: boolean;
-  selected: boolean;
-  onClick: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      data-ro-nav
-      onClick={onClick}
-      className={cn(
-        "w-full text-left px-2 py-1.5 rounded-md text-xs transition-colors flex items-center gap-2",
-        selected
-          ? "bg-primary text-primary-foreground dark:text-white"
-          : "hover:bg-muted text-foreground"
-      )}
-    >
-      <span className={cn(
-        "h-2 w-2 rounded-full flex-shrink-0",
-        active
-          ? selected ? "bg-green-300" : "bg-green-500"
-          : selected ? "bg-primary-foreground/40" : "bg-muted-foreground/30"
-      )} />
-      <span className={cn("leading-snug", !active && !selected && "text-muted-foreground/60")}>{label}</span>
-    </button>
+    <ApplicationPrayerBlock
+      num={num}
+      lead={IA_PRAYER_LEAD}
+      prayers={[...(prayer ? [prayer] : []), IA_PRAYER_TAIL]}
+    />
   );
 }
 
 // ─── CC receipt uploader (extracted to avoid hooks-in-render violation) ───────
 function CcReceiptField({ control }: { control: any }) {
+  const form = useFormContext<DraftoProject>();
   const receiptInputRef = useRef<HTMLInputElement>(null);
+  const [previewTarget, setPreviewTarget] = useState<PdfPreviewTarget | null>(null);
+  const receiptFilePath = useWatch({
+    control,
+    name: "standardIas.exemptionCertifiedCopy.receiptFilePath" as any,
+  }) as string | undefined;
+
   return (
+    <>
     <FormField
       control={control}
       name="standardIas.exemptionCertifiedCopy.receiptFile"
       render={({ field }) => {
-        const hasReceiptFile = field.value instanceof File;
+        const fileObj = field.value instanceof File ? (field.value as File) : null;
+        const hasReceiptFile = Boolean(fileObj || receiptFilePath);
+        const receiptName = fileObj?.name || fileNameOf(receiptFilePath) || "Receipt PDF";
+        const setReceipt = (file: File | undefined) => {
+          field.onChange(file ?? null);
+          form.setValue(
+            "standardIas.exemptionCertifiedCopy.receiptFilePath" as any,
+            file ? ((file as any).path ?? "") : "",
+            { shouldDirty: true }
+          );
+        };
         const handleReceiptClick = async () => {
           if (typeof window !== 'undefined' && (window as any).electron?.openFileDialog) {
             const file = await pickFile();
-            if (file) field.onChange(file);
+            if (file) setReceipt(file);
           } else {
             receiptInputRef.current?.click();
           }
@@ -159,91 +114,79 @@ function CcReceiptField({ control }: { control: any }) {
         return (
           <FormItem>
             <FormControl>
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <button
-                    type="button"
-                    onClick={handleReceiptClick}
-                    className={cn("p-1 rounded-md hover:bg-muted", hasReceiptFile && "text-accent")}
-                  >
-                    <Paperclip className="h-4 w-4" />
-                  </button>
-                </TooltipTrigger>
-                <TooltipContent>
-                  <p>{hasReceiptFile ? (field.value as File).name : 'Upload Receipt'}</p>
-                </TooltipContent>
-              </Tooltip>
+              <div className="inline-flex items-center gap-0.5">
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <button
+                      type="button"
+                      onClick={handleReceiptClick}
+                      className={cn(
+                        "h-6 w-6 inline-flex items-center justify-center rounded border transition-colors cursor-pointer",
+                        hasReceiptFile
+                          ? "border-emerald-500/45 bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/25"
+                          : "border-input bg-background text-muted-foreground hover:text-foreground hover:bg-muted"
+                      )}
+                    >
+                      <Paperclip className="h-3.5 w-3.5" />
+                    </button>
+                  </TooltipTrigger>
+                  <TooltipContent>
+                    <p>{hasReceiptFile ? `${receiptName} (click to replace)` : 'Attach Certified Copy Receipt PDF'}</p>
+                  </TooltipContent>
+                </Tooltip>
+                {hasReceiptFile && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPreviewTarget({
+                          title: `Certified Copy Receipt — ${receiptName}`,
+                          file: fileObj,
+                          filePath: receiptFilePath || null,
+                        })
+                      }
+                      title={`Preview ${receiptName}`}
+                      className="h-5 w-5 inline-flex items-center justify-center rounded text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/15 cursor-pointer"
+                    >
+                      <Eye className="h-3 w-3" />
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="cc-receipt-detach"
+                      onClick={() => setReceipt(undefined)}
+                      title="Detach receipt PDF"
+                      className="h-5 w-5 inline-flex items-center justify-center rounded text-muted-foreground hover:text-destructive hover:bg-destructive/10 cursor-pointer"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                    </button>
+                  </>
+                )}
+              </div>
             </FormControl>
             <Input
               type="file"
               accept=".pdf"
               ref={receiptInputRef}
               className="hidden"
-              onChange={(e) => field.onChange(e.target.files?.[0])}
+              onChange={(e) => {
+                const picked = e.target.files?.[0];
+                if (picked) setReceipt(picked);
+                e.target.value = "";
+              }}
             />
           </FormItem>
         );
       }}
     />
-  );
-}
-
-// ─── Custom IA left-pane row ─────────────────────────────────────────────────
-function CustomIaListRow({
-  index,
-  selected,
-  onClick,
-  onRemove,
-}: {
-  index: number;
-  selected: boolean;
-  onClick: () => void;
-  onRemove: () => void;
-}) {
-  const form = useFormContext<DraftoProject>();
-  const title = useWatch({ control: form.control, name: `customIas.${index}.title` });
-  return (
-    <div className={cn(
-      "flex items-center gap-1 rounded-md text-xs transition-colors group",
-      selected ? "bg-primary text-primary-foreground dark:text-white" : "hover:bg-muted text-foreground"
-    )}>
-      <button type="button" data-ro-nav onClick={onClick} className="flex items-center gap-2 flex-1 min-w-0 px-2 py-1.5">
-        <span className={cn(
-          "h-2 w-2 rounded-full flex-shrink-0",
-          selected ? "bg-green-300" : "bg-green-500"
-        )} />
-        <span className="leading-snug truncate">{title || "Untitled IA"}</span>
-      </button>
-      <AlertDialog>
-        <AlertDialogTrigger asChild>
-          <button
-            type="button"
-            className={cn(
-              "flex-shrink-0 pr-2 opacity-0 group-hover:opacity-100 transition-opacity",
-              selected ? "opacity-100 text-primary-foreground/70 dark:text-white/70 hover:text-white" : "text-muted-foreground hover:text-destructive"
-            )}
-          >
-            <Trash2 className="h-3 w-3" />
-          </button>
-        </AlertDialogTrigger>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Delete this custom IA?</AlertDialogTitle>
-            <AlertDialogDescription>This cannot be undone.</AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction onClick={onRemove}>Delete</AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-    </div>
+    <PdfPreviewModal target={previewTarget} onClose={() => setPreviewTarget(null)} />
+    </>
   );
 }
 
 // ─── Main component ───────────────────────────────────────────────────────────
 export function IasTab() {
   const form = useFormContext<DraftoProject>();
+  const canEdit = useCanEdit();
   const {
     delay,
     limitationDays,
@@ -310,43 +253,36 @@ export function IasTab() {
   // Titles by id from the canonical list.
   const titleFor = (id: string) => standardIaList.find(s => s.id === id)?.title || "";
 
-  const [selectedId, setSelectedId] = useState<string>("delay");
+  const watchedCustomIas = useWatch({ control: form.control, name: "customIas" }) || [];
+  const [autoOpenSignal, setAutoOpenSignal] = useState<{ id: string; seq: number } | null>(null);
+  const autoOpenSeqRef = useRef(0);
 
-  // Auto-select newly appended custom IA
+  // Auto-open newly appended custom IA pane
   const prevCustomIaCountRef = useRef(customIaFields.length);
   useEffect(() => {
     if (customIaFields.length > prevCustomIaCountRef.current && customIaFields.length > 0) {
-      setSelectedId(customIaFields[customIaFields.length - 1].id);
+      const newestId = customIaFields[customIaFields.length - 1].id;
+      autoOpenSeqRef.current += 1;
+      setAutoOpenSignal({ id: newestId, seq: autoOpenSeqRef.current });
     }
     prevCustomIaCountRef.current = customIaFields.length;
   }, [customIaFields]);
 
-  const handleRemoveCustomIa = (index: number) => {
-    const fieldId = customIaFields[index].id;
-    if (selectedId === fieldId) setSelectedId("delay");
-    removeCustomIa(index);
-  };
-
-  // Keep selection valid when a row disappears: Surrender (Civil) or Official
-  // Translation (no translated annexures).
-  useEffect(() => {
-    if (!isCriminal && selectedId === "surrender") setSelectedId("delay");
-    if (!(isAppealProject && isCriminal) && selectedId === "susp") setSelectedId("delay");
-    if (!otActive && selectedId === "ot") setSelectedId("delay");
-  }, [isCriminal, otActive, selectedId, isAppealProject]);
-
-  // Auto-sync active flags from computed values
+  // Auto-sync active flags from computed values (silent — derived from other fields,
+  // so opening the Applications tab never falsely marks an unmodified petition Unsaved)
   useEffect(() => {
     const shouldBeActive = delay > 0;
     if (shouldBeActive !== form.getValues("standardIas.condonationOfDelay.active")) {
-      form.setValue("standardIas.condonationOfDelay.active", shouldBeActive);
+      withSilentFormUpdate(() => form.setValue("standardIas.condonationOfDelay.active", shouldBeActive, { shouldDirty: false }));
     }
   }, [delay, form]);
 
   useEffect(() => {
     if (delay > 0) {
       const current = form.getValues("standardIas.condonationOfDelay.delayDays");
-      if (delay !== current) form.setValue("standardIas.condonationOfDelay.delayDays", delay);
+      if (delay !== current) {
+        withSilentFormUpdate(() => form.setValue("standardIas.condonationOfDelay.delayDays", delay, { shouldDirty: false }));
+      }
     }
   }, [delay, form]);
 
@@ -355,7 +291,7 @@ export function IasTab() {
       (lod.annexures || []).some(a => a.copyType === 'translated copy' || a.copyType === 'true and translated copy')
     );
     if (hasTranslated !== form.getValues("standardIas.exemptionOfficialTranslation.active")) {
-      form.setValue("standardIas.exemptionOfficialTranslation.active", hasTranslated);
+      withSilentFormUpdate(() => form.setValue("standardIas.exemptionOfficialTranslation.active", hasTranslated, { shouldDirty: false }));
     }
   }, [listOfDates, form]);
 
@@ -364,7 +300,7 @@ export function IasTab() {
       (lod.annexures || []).some(a => a.isAdditionalDocument)
     );
     if (hasAdditional !== form.getValues("standardIas.additionalDocuments")) {
-      form.setValue("standardIas.additionalDocuments", hasAdditional);
+      withSilentFormUpdate(() => form.setValue("standardIas.additionalDocuments", hasAdditional, { shouldDirty: false }));
     }
   }, [listOfDates, form]);
 
@@ -381,21 +317,15 @@ export function IasTab() {
 
   useEffect(() => {
     const allAnnexures: Annexure[] = (listOfDates || []).flatMap(lod => lod.annexures || []);
-    const translated = allAnnexures
+    const translatedNums = allAnnexures
       .filter(a => a.copyType === 'translated copy' || a.copyType === 'true and translated copy')
       .map(a => annexureNumberingMap.get(a.id))
-      .filter((n): n is number => typeof n === 'number')
-      .sort((a, b) => a - b)
-      .map(n => `${annexPrefix}-${n}`);
-    let newReason = '';
-    if (translated.length > 0) {
-      const last = translated.pop();
-      newReason = translated.length > 0 ? `Annexures ${translated.join(', ')} and ${last}` : `Annexure ${last}`;
-    }
+      .filter((n): n is number => typeof n === 'number');
+    const newReason = formatAnnexureNumbersWithRanges(translatedNums, annexPrefix);
     if (newReason !== form.getValues('standardIas.exemptionOfficialTranslation.reason')) {
-      form.setValue('standardIas.exemptionOfficialTranslation.reason', newReason);
+      withSilentFormUpdate(() => form.setValue('standardIas.exemptionOfficialTranslation.reason', newReason, { shouldDirty: false }));
     }
-  }, [listOfDates, annexureNumberingMap, form]);
+  }, [listOfDates, annexureNumberingMap, annexPrefix, form]);
 
   // AD count + range for previews
   const adCount = useMemo(() =>
@@ -435,442 +365,516 @@ export function IasTab() {
   const ccReceiptDateStr = ccReceiptDate ? format(new Date(ccReceiptDate as any), "dd.MM.yyyy") : "";
   const ccOpts: IaPreviewOpts = { ccApplied: hasAppliedForCC as any, ccReceiptDate: ccReceiptDateStr, ccReason: ccReason as string, io: ioText, docNoun: iaDocShort, partyNoun, multiPet, multiRes };
 
-  return (
-    <TooltipProvider>
-      <EditorProvider>
-        <div className="h-full flex flex-col">
-          <div className="mb-1 flex items-center justify-end">
-            <EditorToolbar />
-          </div>
-          <ResizablePanelGroup direction="horizontal" className="rounded-lg border flex-1 min-h-[420px]" autoSaveId="ias-tab-panels">
-          {/* Left: classified IA nav */}
-          <ResizablePanel defaultSize={32} minSize={24}>
-            <div className="flex flex-col h-full overflow-auto p-2 gap-0.5">
+  const sections = useMemo<WorkspaceSectionDef<string>[]>(() => {
+    const list: WorkspaceSectionDef<string>[] = [
+      {
+        id: "cc",
+        label: "Certified Copy",
+        active: !!ccActive,
+        included: !!ccActive,
+        mayurSection: "ia:cc",
+      },
+      {
+        id: "delay",
+        label: "Delay",
+        active: delay > 0 && delayHasGround,
+        included: delay > 0,
+        locked: delay <= 0,
+        lockedReason: "Condonation of Delay: not applicable — petition is within limitation (no delay).",
+        mayurSection: "ia:delay",
+      },
+      {
+        id: "delayRefiling",
+        label: "Refiling Delay",
+        active: !!delayRefilingActive && Boolean(cleanedRefilingDays && cleanedRefilingDays !== "0"),
+        included: !!delayRefilingActive,
+        mayurSection: "ia:delayRefiling",
+      },
+      {
+        id: "ot",
+        label: "Translation",
+        active: !!otActive,
+        included: !!otActive,
+        locked: !otActive,
+        lockedReason: "Exemption from Official Translation: appears automatically when an annexure is marked as a Translated Copy.",
+        mayurSection: "ia:ot",
+      },
+      {
+        id: "ad",
+        label: "Addl. Docs",
+        active: !!adActive,
+        included: !!adActive,
+        locked: !adActive,
+        lockedReason: "Additional Documents: appears automatically when an annexure is marked as an Additional Document (AD).",
+        mayurSection: "ia:ad",
+      },
+      {
+        id: "surrender",
+        label: "Surrender",
+        active: !!surrenderActive,
+        included: !!surrenderActive,
+        locked: !isCriminal,
+        lockedReason: "Exemption from Surrendering: applies only to Criminal matters.",
+        mayurSection: "ia:surrender",
+      },
+    ];
+    if (isAppealProject) {
+      list.push({
+        id: "susp",
+        label: "Suspension",
+        active: !!suspensionActive,
+        included: !!suspensionActive,
+        locked: !isCriminal,
+        lockedReason: "Suspension of Sentence: applies only to Criminal Appeals.",
+        mayurSection: "ia:susp",
+      });
+    }
+    customIaFields.forEach((field, index) => {
+      const title = String((watchedCustomIas[index] as any)?.title || "").trim();
+      list.push({
+        id: field.id,
+        label: title || `Custom IA ${index + 1}`,
+        active: true,
+        included: true,
+        mayurSection: `ia:custom:${index}` as any,
+        mayurLabel: title || `Custom IA #${index + 1}`,
+      });
+    });
+    return list;
+  }, [
+    ccActive,
+    delay,
+    delayHasGround,
+    delayRefilingActive,
+    cleanedRefilingDays,
+    otActive,
+    adActive,
+    surrenderActive,
+    suspensionActive,
+    isCriminal,
+    isAppealProject,
+    customIaFields,
+    watchedCustomIas,
+  ]);
 
-              {/* One list, split by whether the application is actually going
-                  into the paper-book. Grouping by kind (configurable / auto /
-                  custom) put one or two rows under each heading, which meant a
-                  glance told you nothing about what you were actually filing. */}
-              {(() => {
-                const rows = [
-                  { id: "cc", label: "Exemption (Certified Copy)", included: !!ccActive, show: true },
-                  { id: "surrender", label: "Exemption (Surrender)", included: !!surrenderActive, show: isCriminal },
-                  { id: "susp", label: "Suspension of Sentence", included: !!suspensionActive, show: isAppealProject && isCriminal },
-                  { id: "delay", label: "Condonation of Delay", included: delay > 0, show: true },
-                  { id: "delayRefiling", label: "Condonation of Delay (Refiling)", included: !!delayRefilingActive, show: true },
-                  { id: "ot", label: "Exemption (Official Translation)", included: true, show: !!otActive },
-                  { id: "ad", label: "Additional Documents", included: !!adActive, show: true },
-                ].filter((r) => r.show);
-                const included = rows.filter((r) => r.included);
-                const excluded = rows.filter((r) => !r.included);
-                return (
-                  <>
-                    <NavSection label="Included" hint="These are going into the paper-book. Custom IAs are included as soon as you add one." />
-                    {included.map((r) => (
-                      <IaListRow key={r.id} label={r.label} active selected={selectedId === r.id} onClick={() => setSelectedId(r.id)} />
-                    ))}
-                    {customIaFields.map((field, index) => (
-                      <CustomIaListRow
-                        key={field.id}
-                        index={index}
-                        selected={selectedId === field.id}
-                        onClick={() => setSelectedId(field.id)}
-                        onRemove={() => handleRemoveCustomIa(index)}
-                      />
-                    ))}
-                    {included.length === 0 && customIaFields.length === 0 && (
-                      <p className="px-2 py-1 text-[11px] italic text-muted-foreground">None yet.</p>
-                    )}
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      className="w-full justify-start text-xs text-muted-foreground hover:text-foreground"
-                      onClick={() => appendCustomIa(customIaSchema.parse({}))}
-                    >
-                      <PlusCircle className="mr-1.5 h-3.5 w-3.5" /> Add Custom IA
-                    </Button>
+  const defaultOpen = useMemo<string[]>(() => {
+    const firstIncluded = sections.find((s) => !s.locked && s.included);
+    if (firstIncluded) return [firstIncluded.id];
+    const firstUnlocked = sections.find((s) => !s.locked);
+    return firstUnlocked ? [firstUnlocked.id] : [];
+  }, [sections]);
 
-                    {excluded.length > 0 && (
-                      // Held at the foot of the panel, under a rule: what is
-                      // being filed reads as one list, and what is not sits
-                      // apart from it rather than trailing off the end of it.
-                      <div className="mt-auto flex flex-col gap-0.5 border-t pt-2">
-                        <NavSection label="Not included" hint="Open one and tick Include — or, for the automatic ones, they appear here until their trigger fires." />
-                        {excluded.map((r) => (
-                          <IaListRow key={r.id} label={r.label} active={false} selected={selectedId === r.id} onClick={() => setSelectedId(r.id)} />
-                        ))}
-                      </div>
-                    )}
-                  </>
-                );
-              })()}
-            </div>
-          </ResizablePanel>
+  const renderSection = (secId: string) => {
+    if (secId === "delay") {
+      return (
+        <ApplicationSheet>
+          <ApplicationHeader
+            title={`Application for Condonation of Delay (${delay > 0 ? delay : "__"} ${delay === 1 ? "Day" : "Days"}) in Filing the ${isAppealProject ? "Appeal" : "SLP"}`}
+            subtitle={isAppealProject ? `${provisionName} · Limitation: ${limitationDays} days` : "Auto-included based on calculated filing delay"}
+            badge="Auto-included"
+          />
 
-          <ResizableHandle withHandle />
-
-          {/* Right: detail panel */}
-          <ResizablePanel defaultSize={68} minSize={45}>
-            <div className="h-full overflow-auto p-3">
-
-              {/* ── Condonation of Delay (Mandatory / Auto) ── */}
-              {selectedId === "delay" && (
-                <div className="space-y-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <h4 className="text-xs font-semibold text-muted-foreground dark:text-slate-300 uppercase tracking-wide">{`Application for condonation of delay of ${delay > 0 ? delay : "__"} days in filing the ${isAppealProject ? "Appeal" : "SLP"}`}</h4>
-                    <MayurButton section="ia:delay" />
-                  </div>
-
-                  {isAppealProject && (
-                    <div className="rounded-md border p-2.5 text-xs space-y-1.5 bg-muted/40 dark:bg-muted/20">
-                      <div className="flex items-center justify-between">
-                        <span className="font-semibold text-foreground">
-                          {provisionName}
-                        </span>
-                        <span className="text-[11px] font-medium text-muted-foreground">
-                          Limitation: {limitationDays} days
-                        </span>
-                      </div>
-                      {hasOuterLimit && (
-                        <div className="flex items-center gap-1.5 pt-0.5">
-                          <span className="font-medium text-amber-700 dark:text-amber-400">
-                            Outer Limit:
-                          </span>
-                          <span className="text-muted-foreground">
-                            The maximum delay that can be condoned under this statute is <strong>{maxCondonableDays} days</strong>.
-                          </span>
-                        </div>
-                      )}
-                      {isBeyondMaxDelay && (
-                        <div className="mt-1.5 rounded border border-destructive/50 bg-destructive/10 p-2 text-destructive dark:text-red-400">
-                          <p className="font-semibold flex items-center gap-1">
-                            ⚠️ Delay Exceeds Statutory Outer Limit
-                          </p>
-                          <p className="mt-0.5 text-[11px]">
-                            The calculated delay of <strong>{delay} days</strong> exceeds the maximum condonable delay of <strong>{maxCondonableDays} days</strong> prescribed under this law. Under settled Supreme Court precedent, delay beyond this outer limit cannot be condoned under Section 5 of the Limitation Act.
-                          </p>
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {delay <= 0 && (
-                    <p className="text-xs text-muted-foreground italic">Since there is no delay, this IA won't be included.</p>
-                  )}
-                  <StandardBlock startNum={1} paras={[getIaCommonOpening(ioText, iaDocLong), getIaLeadIn("condonationOfDelay", { delayDays: delay > 0 ? delay : "__", docNoun: iaDocShort, partyNoun })]} />
-                  <IaGroundTable name="standardIas.condonationOfDelay.grounds" />
-                  <StandardBlock startNum={3} paras={commonClosing} />
-                  <StandardPrayerBlock id="condonationOfDelay" num={5} opts={{ delayDays: delay > 0 ? delay : "__", io: ioText, docNoun: iaDocShort, partyNoun }} />
+          {isAppealProject && (hasOuterLimit || isBeyondMaxDelay) && (
+            <div className="rounded-md border border-amber-500/35 bg-amber-500/5 p-2.5 text-xs space-y-1.5">
+              {hasOuterLimit && (
+                <div className="flex items-center gap-1.5">
+                  <span className="font-medium text-amber-700 dark:text-amber-400">
+                    Outer Limit:
+                  </span>
+                  <span className="text-muted-foreground">
+                    Maximum condonable delay under this statute is <strong>{maxCondonableDays} days</strong>.
+                  </span>
                 </div>
               )}
-
-              {/* ── Condonation of Delay in Refiling — Configurable ── */}
-              {selectedId === "delayRefiling" && (
-                <div className="space-y-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <h4 className="text-xs font-semibold text-muted-foreground dark:text-slate-300 uppercase tracking-wide">
-                      {`Application for condonation of delay of ${delayRefilingDisplay} days in refiling the ${isAppealProject ? "Appeal" : "SLP"}`}
-                    </h4>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <FormField
-                        control={form.control}
-                        name="standardIas.condonationOfDelayInRefiling.active"
-                        render={({ field }) => (
-                          <FormItem className="flex items-center gap-1.5 space-y-0">
-                            <FormControl><Checkbox checked={field.value} onCheckedChange={field.onChange} id="delay-refiling-active" /></FormControl>
-                            <FormLabel htmlFor="delay-refiling-active" className="text-xs font-normal cursor-pointer">Include</FormLabel>
-                          </FormItem>
-                        )}
-                      />
-                      <MayurButton section="ia:delayRefiling" />
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-2">
-                    <FormField
-                      control={form.control}
-                      name="standardIas.condonationOfDelayInRefiling.delayDays"
-                      render={({ field }) => (
-                        <FormItem className="flex items-center gap-2 space-y-0">
-                          <FormLabel className="text-xs whitespace-nowrap">Delay (in days):</FormLabel>
-                          <FormControl>
-                            <Input
-                              {...field}
-                              value={field.value ?? ""}
-                              onChange={field.onChange}
-                              className="h-8 w-28 text-xs"
-                              placeholder="e.g. 15"
-                            />
-                          </FormControl>
-                        </FormItem>
-                      )}
-                    />
-                  </div>
-
-                  <StandardBlock
-                    startNum={1}
-                    paras={[
-                      getIaCommonOpening(ioText, iaDocLong),
-                      getIaLeadIn("condonationOfDelayInRefiling", {
-                        delayDays: delayRefilingDisplay,
-                        docNoun: iaDocShort,
-                        partyNoun
-                      })
-                    ]}
-                  />
-                  <IaGroundTable name="standardIas.condonationOfDelayInRefiling.grounds" />
-                  <StandardBlock startNum={3} paras={commonClosing} />
-                  <StandardPrayerBlock
-                    id="condonationOfDelayInRefiling"
-                    num={5}
-                    opts={{
-                      delayDays: delayRefilingDisplay,
-                      io: ioText,
-                      docNoun: iaDocShort,
-                      partyNoun
-                    }}
-                  />
-                </div>
-              )}
-
-              {/* ── Exemption (Certified Copy) — Configurable ── */}
-              {selectedId === "cc" && (
-                <div className="space-y-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <h4 className="text-xs font-semibold text-muted-foreground dark:text-slate-300 uppercase tracking-wide">{titleFor("exemptionCertifiedCopy")}</h4>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <FormField
-                        control={form.control}
-                        name="standardIas.exemptionCertifiedCopy.active"
-                        render={({ field }) => (
-                          <FormItem className="flex items-center gap-1.5 space-y-0">
-                            <FormControl><Checkbox checked={field.value} onCheckedChange={field.onChange} id="cc-active" /></FormControl>
-                            <FormLabel htmlFor="cc-active" className="text-xs font-normal cursor-pointer">Include</FormLabel>
-                          </FormItem>
-                        )}
-                      />
-                      <MayurButton section="ia:cc" />
-                    </div>
-                  </div>
-                  <div className="space-y-2">
-                    <FormField
-                      control={form.control}
-                      name="standardIas.exemptionCertifiedCopy.hasApplied"
-                      render={({ field }) => (
-                        <FormItem>
-                          <FormLabel className="text-xs">Have you applied for the Certified Copy?</FormLabel>
-                          <FormControl>
-                            <RadioGroup onValueChange={field.onChange} value={field.value} className="flex gap-4 mt-1">
-                              <FormItem className="flex items-center space-x-1.5 space-y-0">
-                                <FormControl><RadioGroupItem value="yes" /></FormControl>
-                                <FormLabel className="font-normal text-xs cursor-pointer">Yes</FormLabel>
-                              </FormItem>
-                              <FormItem className="flex items-center space-x-1.5 space-y-0">
-                                <FormControl><RadioGroupItem value="no" /></FormControl>
-                                <FormLabel className="font-normal text-xs cursor-pointer">No</FormLabel>
-                              </FormItem>
-                            </RadioGroup>
-                          </FormControl>
-                        </FormItem>
-                      )}
-                    />
-                    {hasAppliedForCC === 'yes' && (
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <CcReceiptField control={form.control} />
-                        <FormField
-                          control={form.control}
-                          name="standardIas.exemptionCertifiedCopy.receiptDate"
-                          render={({ field }) => (
-                            <FormItem className="flex items-center gap-2">
-                              <FormLabel className="text-xs">Receipt dated</FormLabel>
-                              <FormControl><DateInput value={field.value} onChange={field.onChange} /></FormControl>
-                            </FormItem>
-                          )}
-                        />
-                      </div>
-                    )}
-                    {hasAppliedForCC === 'no' && (
-                      <FormField
-                        control={form.control}
-                        name="standardIas.exemptionCertifiedCopy.reasonForNotApplying"
-                        render={({ field }) => (
-                          <FormItem>
-                            <FormControl><Textarea {...field} className="text-xs" placeholder="Please enter reason for not applying. This will be inserted in Para 2 of the Application (see live preview below)." /></FormControl>
-                          </FormItem>
-                        )}
-                      />
-                    )}
-                  </div>
-                  <StandardBlock startNum={1} paras={[getIaCommonOpening(ioText, iaDocLong)]} />
-                  <StandardBlock startNum={2} paras={[getIaLeadIn("exemptionCertifiedCopy", ccOpts)]} />
-                  <StandardBlock startNum={3} paras={commonClosing} />
-                  <StandardPrayerBlock id="exemptionCertifiedCopy" num={5} opts={{ io: ioText, partyNoun, multiPet, multiRes }} />
-                </div>
-              )}
-
-              {/* ── Exemption from Surrendering — Configurable (Criminal only) ── */}
-              {selectedId === "surrender" && isCriminal && (
-                <div className="space-y-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <h4 className="text-xs font-semibold text-muted-foreground dark:text-slate-300 uppercase tracking-wide">{titleFor("exemptionFromSurrendering")}</h4>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <FormField
-                        control={form.control}
-                        name="standardIas.exemptionFromSurrendering.active"
-                        render={({ field }) => (
-                          <FormItem className="flex items-center gap-1.5 space-y-0">
-                            <FormControl><Checkbox checked={field.value} onCheckedChange={field.onChange} id="surr-active" /></FormControl>
-                            <FormLabel htmlFor="surr-active" className="text-xs font-normal cursor-pointer">Include</FormLabel>
-                          </FormItem>
-                        )}
-                      />
-                      <MayurButton section="ia:surrender" />
-                    </div>
-                  </div>
-                  <StandardBlock startNum={1} paras={[getIaCommonOpening(ioText, iaDocLong), getIaLeadIn("exemptionFromSurrendering", { io: ioText, docNoun: iaDocShort, partyNoun, multiPet, multiRes })]} />
-                  <IaGroundTable name="standardIas.exemptionFromSurrendering.grounds" />
-                  <StandardBlock startNum={3} paras={commonClosing} />
-                  <StandardPrayerBlock id="exemptionFromSurrendering" num={5} opts={{ io: ioText, partyNoun, multiPet, multiRes }} />
-                </div>
-              )}
-
-              {/* ── Suspension of Sentence — criminal appeals only ── */}
-              {selectedId === "susp" && isAppealProject && isCriminal && (
-                <div className="space-y-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <h4 className="text-xs font-semibold text-muted-foreground dark:text-slate-300 uppercase tracking-wide">{titleFor("suspensionOfSentence")}</h4>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <FormField
-                        control={form.control}
-                        name="standardIas.suspensionOfSentence.active"
-                        render={({ field }) => (
-                          <FormItem className="flex items-center gap-1.5 space-y-0">
-                            <FormControl><Checkbox checked={field.value} onCheckedChange={field.onChange} id="susp-active" /></FormControl>
-                            <FormLabel htmlFor="susp-active" className="text-xs font-normal cursor-pointer">Include</FormLabel>
-                          </FormItem>
-                        )}
-                      />
-                      <MayurButton section="ia:susp" />
-                    </div>
-                  </div>
-                  <StandardBlock startNum={1} paras={[getIaCommonOpening(ioText, iaDocLong), getIaLeadIn("suspensionOfSentence", { io: ioText, docNoun: iaDocShort, partyNoun, multiPet, multiRes })]} />
-                  <IaGroundTable name="standardIas.suspensionOfSentence.grounds" />
-                  <StandardBlock startNum={3} paras={commonClosing} />
-                  <StandardPrayerBlock id="suspensionOfSentence" num={5} opts={{ io: ioText, partyNoun, multiPet, multiRes }} />
-                </div>
-              )}
-
-              {/* ── Official Translation — Mandatory / Auto (optional reason) ── */}
-              {selectedId === "ot" && (
-                <div className="space-y-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <h4 className="text-xs font-semibold text-muted-foreground dark:text-slate-300 uppercase tracking-wide">{`Application for exemption from filing Official Translation(s) of ${otReason || "the annexures"}`}</h4>
-                    <MayurButton section="ia:ot" />
-                  </div>
-                  <StandardBlock startNum={1} paras={[getIaCommonOpening(ioText, iaDocLong)]} />
-                  <FormField
-                    control={form.control}
-                    name="standardIas.exemptionOfficialTranslation.userReason"
-                    render={({ field }) => (
-                      <FormItem>
-                        <FormLabel className="text-xs">Reason for not obtaining Official Translation(s) <span className="text-muted-foreground font-normal">(optional)</span></FormLabel>
-                        <FormControl><Textarea {...field} className="text-xs" placeholder="e.g. in view of the urgency involved..." /></FormControl>
-                      </FormItem>
-                    )}
-                  />
-                  <StandardBlock startNum={2} paras={[getIaLeadIn("exemptionOfficialTranslation", { annexureList: otReason as string, otUserReason: otUserReason as string, partyNoun, multiPet, multiRes })]} />
-                  <StandardBlock startNum={3} paras={commonClosing} />
-                  <StandardPrayerBlock id="exemptionOfficialTranslation" num={5} opts={{ annexureList: otReason as string, partyNoun, multiPet, multiRes }} />
-                </div>
-              )}
-
-              {/* ── Additional Documents — Mandatory / Auto (grounds editable) ── */}
-              {selectedId === "ad" && (
-                <div className="space-y-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <h4 className="text-xs font-semibold text-muted-foreground dark:text-slate-300 uppercase tracking-wide">{titleFor("additionalDocuments")}</h4>
-                    <MayurButton section="ia:ad" />
-                  </div>
-                  <p className="text-xs text-muted-foreground italic">
-                    {adActive
-                      ? `Auto-included because ${adCount} document${adCount !== 1 ? "s are" : " is"} marked as Additional Document(s) in the List of Dates.`
-                      : "This IA is included automatically only when an annexure is marked as an Additional Document (AD). None are at present, so it won't be included."}
+              {isBeyondMaxDelay && (
+                <div className="rounded border border-destructive/50 bg-destructive/10 p-2 text-destructive dark:text-red-400">
+                  <p className="font-semibold">
+                    Delay Exceeds Statutory Outer Limit
                   </p>
-                  <StandardBlock startNum={1} paras={[getIaCommonOpening(ioText, iaDocLong), getIaLeadIn("additionalDocuments", { docNoun: iaDocShort, partyNoun, multiPet, multiRes })]} />
-                  {/* Live list of additional documents (lettered, gray) — exactly what the docx inserts here. */}
-                  <div className="pl-4 space-y-1">
-                    {adAnnexureEntries.length > 0 ? (
-                      adAnnexureEntries.map((t, i) => (
-                        <p key={i} className={STD_TEXT}>
-                          <span className="font-medium mr-1">{String.fromCharCode(65 + i)}.</span>{t}
-                        </p>
-                      ))
-                    ) : (
-                      <p className={cn(STD_TEXT, "italic")}>The list of additional documents will appear here once annexures are marked as Additional Document(s) in the List of Dates.</p>
-                    )}
-                  </div>
-                  <AamTable name="standardIas.additionalDocumentsGrounds" defaultRows={3} labelMode="numeric" numericStart={3} />
-                  <StandardBlock startNum={3 + adGroundsCount} paras={commonClosing} />
-                  <StandardPrayerBlock id="additionalDocuments" num={5 + adGroundsCount} opts={{ adRange, adCount, partyNoun, multiPet, multiRes }} />
+                  <p className="mt-0.5 text-[11px]">
+                    The calculated delay of <strong>{delay} days</strong> exceeds the maximum condonable delay of <strong>{maxCondonableDays} days</strong> prescribed under this law. Under settled Supreme Court precedent, delay beyond this outer limit cannot be condoned under Section 5 of the Limitation Act.
+                  </p>
                 </div>
               )}
+            </div>
+          )}
 
-              {/* ── Custom IAs ── */}
-              {customIaFields.map((field, index) => selectedId === field.id && (
-                <div key={field.id} className="space-y-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <FormField
-                      control={form.control}
-                      name={`customIas.${index}.title`}
-                      render={({ field: tf }) => (
-                        <FormItem className="flex-1">
-                          <FormControl>
-                            <Input
-                              {...tf}
-                              className="text-sm font-semibold border-0 border-b rounded-none bg-transparent focus-visible:ring-0 px-0 h-auto"
-                              placeholder="Application for..."
-                            />
-                          </FormControl>
-                        </FormItem>
-                      )}
+          <StandardBlock startNum={1} paras={[getIaCommonOpening(ioText, iaDocLong), getIaLeadIn("condonationOfDelay", { delayDays: delay > 0 ? delay : "__", docNoun: iaDocShort, partyNoun })]} />
+          <ApplicationInputCard label="Grounds for Condonation of Delay">
+            <IaGroundTable name="standardIas.condonationOfDelay.grounds" />
+          </ApplicationInputCard>
+          <StandardBlock startNum={3} paras={commonClosing} />
+          <StandardPrayerBlock id="condonationOfDelay" num={5} opts={{ delayDays: delay > 0 ? delay : "__", io: ioText, docNoun: iaDocShort, partyNoun }} />
+        </ApplicationSheet>
+      );
+    }
+
+    if (secId === "delayRefiling") {
+      return (
+        <ApplicationSheet>
+          <ApplicationHeader
+            title={`Application for Condonation of Delay (${delayRefilingDisplay} Days) in Refiling the ${isAppealProject ? "Appeal" : "SLP"}`}
+            right={
+              <FormField
+                control={form.control}
+                name="standardIas.condonationOfDelayInRefiling.active"
+                render={({ field }) => (
+                  <FormItem className="flex items-center gap-1.5 space-y-0 shrink-0">
+                    <FormControl><Checkbox checked={field.value} onCheckedChange={field.onChange} id="delay-refiling-active" /></FormControl>
+                    <FormLabel htmlFor="delay-refiling-active" className="text-xs font-normal cursor-pointer">Include</FormLabel>
+                  </FormItem>
+                )}
+              />
+            }
+          />
+
+          <ApplicationInputCard>
+            <FormField
+              control={form.control}
+              name="standardIas.condonationOfDelayInRefiling.delayDays"
+              render={({ field }) => (
+                <FormItem className="flex items-center gap-2 space-y-0">
+                  <FormLabel className="text-xs whitespace-nowrap">Delay in refiling (days):</FormLabel>
+                  <FormControl>
+                    <Input
+                      {...field}
+                      value={field.value ?? ""}
+                      onChange={field.onChange}
+                      className="h-7 w-28 text-xs"
+                      placeholder="e.g. 15"
                     />
-                    <MayurButton
-                      section={`ia:custom:${index}`}
-                      label={form.watch(`customIas.${index}.title`) || `Custom IA #${index + 1}`}
-                    />
-                  </div>
-                  <StandardBlock startNum={1} paras={[getIaCommonOpening(ioText, iaDocLong)]} />
-                  {/* Para 2: fixed lead sentence + user-fillable text (reproduced verbatim in the docx). */}
-                  <div className="space-y-1">
-                    <p className={STD_TEXT}>
-                      <span className="font-medium mr-1">2.</span>The present application is being filed by the {partyLabel}
-                    </p>
-                    <FormField
-                      control={form.control}
-                      name={`customIas.${index}.para2`}
-                      render={({ field }) => (
-                        <FormItem>
-                          <FormControl>
-                            <Textarea {...field} className="text-xs" placeholder="…continue the sentence (e.g. for seeking permission to …)" />
-                          </FormControl>
-                        </FormItem>
-                      )}
-                    />
-                  </div>
-                  <StandardBlock startNum={3} paras={[getIaLeadIn("custom")]} />
-                  <IaGroundTable name={`customIas.${index}.grounds`} />
-                  <StandardBlock startNum={4} paras={commonClosing} />
-                  <StandardBlock startNum={6} paras={[IA_PRAYER_LEAD]} />
-                  <AamTable name={`customIas.${index}.prayers`} />
+                  </FormControl>
+                </FormItem>
+              )}
+            />
+          </ApplicationInputCard>
+
+          <StandardBlock
+            startNum={1}
+            paras={[
+              getIaCommonOpening(ioText, iaDocLong),
+              getIaLeadIn("condonationOfDelayInRefiling", {
+                delayDays: delayRefilingDisplay,
+                docNoun: iaDocShort,
+                partyNoun
+              })
+            ]}
+          />
+          <ApplicationInputCard label="Grounds for Condonation of Refiling Delay">
+            <IaGroundTable name="standardIas.condonationOfDelayInRefiling.grounds" />
+          </ApplicationInputCard>
+          <StandardBlock startNum={3} paras={commonClosing} />
+          <StandardPrayerBlock
+            id="condonationOfDelayInRefiling"
+            num={5}
+            opts={{
+              delayDays: delayRefilingDisplay,
+              io: ioText,
+              docNoun: iaDocShort,
+              partyNoun
+            }}
+          />
+        </ApplicationSheet>
+      );
+    }
+
+    if (secId === "cc") {
+      return (
+        <ApplicationSheet>
+          <ApplicationHeader
+            title={titleFor("exemptionCertifiedCopy")}
+            right={
+              <FormField
+                control={form.control}
+                name="standardIas.exemptionCertifiedCopy.active"
+                render={({ field }) => (
+                  <FormItem className="flex items-center gap-1.5 space-y-0 shrink-0">
+                    <FormControl><Checkbox checked={field.value} onCheckedChange={field.onChange} id="cc-active" /></FormControl>
+                    <FormLabel htmlFor="cc-active" className="text-xs font-normal cursor-pointer">Include</FormLabel>
+                  </FormItem>
+                )}
+              />
+            }
+          />
+          <ApplicationInputCard label="Certified Copy Status">
+            <FormField
+              control={form.control}
+              name="standardIas.exemptionCertifiedCopy.hasApplied"
+              render={({ field }) => (
+                <FormItem className="space-y-1">
+                  <FormLabel className="text-xs font-normal text-muted-foreground">Have you applied for the Certified Copy?</FormLabel>
+                  <FormControl>
+                    <RadioGroup onValueChange={field.onChange} value={field.value} className="flex gap-4">
+                      <FormItem className="flex items-center space-x-1.5 space-y-0">
+                        <FormControl><RadioGroupItem value="yes" /></FormControl>
+                        <FormLabel className="font-normal text-xs cursor-pointer">Yes</FormLabel>
+                      </FormItem>
+                      <FormItem className="flex items-center space-x-1.5 space-y-0">
+                        <FormControl><RadioGroupItem value="no" /></FormControl>
+                        <FormLabel className="font-normal text-xs cursor-pointer">No</FormLabel>
+                      </FormItem>
+                    </RadioGroup>
+                  </FormControl>
+                </FormItem>
+              )}
+            />
+            {hasAppliedForCC === 'yes' && (
+              <div className="flex items-center gap-2 flex-wrap pt-1">
+                <CcReceiptField control={form.control} />
+                <FormField
+                  control={form.control}
+                  name="standardIas.exemptionCertifiedCopy.receiptDate"
+                  render={({ field }) => (
+                    <FormItem className="flex items-center gap-2 space-y-0">
+                      <FormLabel className="text-xs font-normal">Receipt dated</FormLabel>
+                      <FormControl><DateInput value={field.value} onChange={field.onChange} /></FormControl>
+                    </FormItem>
+                  )}
+                />
+              </div>
+            )}
+            {hasAppliedForCC === 'no' && (
+              <FormField
+                control={form.control}
+                name="standardIas.exemptionCertifiedCopy.reasonForNotApplying"
+                render={({ field }) => (
+                  <FormItem>
+                    <FormControl><Textarea {...field} className="text-xs" placeholder="Enter reason for not applying — inserted directly into Para 2 below." /></FormControl>
+                  </FormItem>
+                )}
+              />
+            )}
+          </ApplicationInputCard>
+          <StandardBlock startNum={1} paras={[getIaCommonOpening(ioText, iaDocLong), getIaLeadIn("exemptionCertifiedCopy", ccOpts), ...commonClosing]} />
+          <StandardPrayerBlock id="exemptionCertifiedCopy" num={5} opts={{ io: ioText, partyNoun, multiPet, multiRes }} />
+        </ApplicationSheet>
+      );
+    }
+
+    if (secId === "surrender" && isCriminal) {
+      return (
+        <ApplicationSheet>
+          <ApplicationHeader
+            title={titleFor("exemptionFromSurrendering")}
+            right={
+              <FormField
+                control={form.control}
+                name="standardIas.exemptionFromSurrendering.active"
+                render={({ field }) => (
+                  <FormItem className="flex items-center gap-1.5 space-y-0 shrink-0">
+                    <FormControl><Checkbox checked={field.value} onCheckedChange={field.onChange} id="surr-active" /></FormControl>
+                    <FormLabel htmlFor="surr-active" className="text-xs font-normal cursor-pointer">Include</FormLabel>
+                  </FormItem>
+                )}
+              />
+            }
+          />
+          <StandardBlock startNum={1} paras={[getIaCommonOpening(ioText, iaDocLong), getIaLeadIn("exemptionFromSurrendering", { io: ioText, docNoun: iaDocShort, partyNoun, multiPet, multiRes })]} />
+          <ApplicationInputCard label="Grounds for Exemption from Surrendering">
+            <IaGroundTable name="standardIas.exemptionFromSurrendering.grounds" />
+          </ApplicationInputCard>
+          <StandardBlock startNum={3} paras={commonClosing} />
+          <StandardPrayerBlock id="exemptionFromSurrendering" num={5} opts={{ io: ioText, partyNoun, multiPet, multiRes }} />
+        </ApplicationSheet>
+      );
+    }
+
+    if (secId === "susp" && isAppealProject && isCriminal) {
+      return (
+        <ApplicationSheet>
+          <ApplicationHeader
+            title={titleFor("suspensionOfSentence")}
+            right={
+              <FormField
+                control={form.control}
+                name="standardIas.suspensionOfSentence.active"
+                render={({ field }) => (
+                  <FormItem className="flex items-center gap-1.5 space-y-0 shrink-0">
+                    <FormControl><Checkbox checked={field.value} onCheckedChange={field.onChange} id="susp-active" /></FormControl>
+                    <FormLabel htmlFor="susp-active" className="text-xs font-normal cursor-pointer">Include</FormLabel>
+                  </FormItem>
+                )}
+              />
+            }
+          />
+          <StandardBlock startNum={1} paras={[getIaCommonOpening(ioText, iaDocLong), getIaLeadIn("suspensionOfSentence", { io: ioText, docNoun: iaDocShort, partyNoun, multiPet, multiRes })]} />
+          <ApplicationInputCard label="Grounds for Suspension of Sentence">
+            <IaGroundTable name="standardIas.suspensionOfSentence.grounds" />
+          </ApplicationInputCard>
+          <StandardBlock startNum={3} paras={commonClosing} />
+          <StandardPrayerBlock id="suspensionOfSentence" num={5} opts={{ io: ioText, partyNoun, multiPet, multiRes }} />
+        </ApplicationSheet>
+      );
+    }
+
+    if (secId === "ot") {
+      return (
+        <ApplicationSheet>
+          <ApplicationHeader
+            title={`Application for Exemption from Filing Official Translation(s) of ${otReason || "Annexures"}`}
+            subtitle="Auto-included because translated annexures are present in the List of Dates"
+            badge="Auto-included"
+          />
+          <StandardBlock startNum={1} paras={[getIaCommonOpening(ioText, iaDocLong)]} />
+          <ApplicationInputCard label="Reason for Not Obtaining Official Translation(s)" hint="(optional)">
+            <FormField
+              control={form.control}
+              name="standardIas.exemptionOfficialTranslation.userReason"
+              render={({ field }) => (
+                <FormItem>
+                  <FormControl><Textarea {...field} className="text-xs" placeholder="e.g. in view of the urgency involved..." /></FormControl>
+                </FormItem>
+              )}
+            />
+          </ApplicationInputCard>
+          <StandardBlock startNum={2} paras={[getIaLeadIn("exemptionOfficialTranslation", { annexureList: otReason as string, otUserReason: otUserReason as string, partyNoun, multiPet, multiRes }), ...commonClosing]} />
+          <StandardPrayerBlock id="exemptionOfficialTranslation" num={5} opts={{ annexureList: otReason as string, partyNoun, multiPet, multiRes }} />
+        </ApplicationSheet>
+      );
+    }
+
+    if (secId === "ad") {
+      return (
+        <ApplicationSheet>
+          <ApplicationHeader
+            title={titleFor("additionalDocuments")}
+            subtitle={`Auto-included — ${adCount} document${adCount !== 1 ? "s" : ""} marked as Additional Document (AD)`}
+            badge="Auto-included"
+          />
+          <StandardBlock startNum={1} paras={[getIaCommonOpening(ioText, iaDocLong), getIaLeadIn("additionalDocuments", { docNoun: iaDocShort, partyNoun, multiPet, multiRes })]} />
+          {adAnnexureEntries.length > 0 && (
+            <div className="rounded-r-md border-l-2 border-primary/25 bg-muted/20 px-3 py-2 space-y-1 text-xs leading-relaxed text-foreground/80">
+              {adAnnexureEntries.map((t, i) => (
+                <div key={i} className="grid grid-cols-[1.4rem_1fr] gap-1 items-baseline">
+                  <span className="font-medium text-muted-foreground select-none">{String.fromCharCode(65 + i)}.</span>
+                  <p className="text-justify">{t}</p>
                 </div>
               ))}
-
             </div>
-          </ResizablePanel>
-        </ResizablePanelGroup>
-      </div>
-      </EditorProvider>
+          )}
+          <ApplicationInputCard label="Additional Submissions / Grounds" hint="Numbered from Para 3 onwards">
+            <AamTable name="standardIas.additionalDocumentsGrounds" defaultRows={3} labelMode="numeric" numericStart={3} />
+          </ApplicationInputCard>
+          <StandardBlock startNum={3 + adGroundsCount} paras={commonClosing} />
+          <StandardPrayerBlock id="additionalDocuments" num={5 + adGroundsCount} opts={{ adRange, adCount, partyNoun, multiPet, multiRes }} />
+        </ApplicationSheet>
+      );
+    }
+
+    const customIdx = customIaFields.findIndex((f) => f.id === secId);
+    if (customIdx !== -1) {
+      return (
+        <ApplicationSheet>
+          <ApplicationInputCard label="Application Title">
+            <FormField
+              control={form.control}
+              name={`customIas.${customIdx}.title`}
+              render={({ field: tf }) => (
+                <FormItem>
+                  <FormControl>
+                    <Input
+                      {...tf}
+                      className="text-xs font-medium h-8"
+                      placeholder="Application for..."
+                    />
+                  </FormControl>
+                </FormItem>
+              )}
+            />
+          </ApplicationInputCard>
+          <StandardBlock startNum={1} paras={[getIaCommonOpening(ioText, iaDocLong)]} />
+          <ApplicationInputCard label="Para 2 — Purpose of Application">
+            <p className="text-xs text-muted-foreground">
+              <span className="font-medium mr-1">2.</span>The present application is being filed by the {partyLabel}…
+            </p>
+            <FormField
+              control={form.control}
+              name={`customIas.${customIdx}.para2`}
+              render={({ field }) => (
+                <FormItem>
+                  <FormControl>
+                    <Textarea {...field} className="text-xs" placeholder="…continue the sentence (e.g. for seeking permission to …)" />
+                  </FormControl>
+                </FormItem>
+              )}
+            />
+          </ApplicationInputCard>
+          <StandardBlock startNum={3} paras={[getIaLeadIn("custom")]} />
+          <ApplicationInputCard label="Grounds">
+            <IaGroundTable name={`customIas.${customIdx}.grounds`} />
+          </ApplicationInputCard>
+          <StandardBlock startNum={4} paras={commonClosing} />
+          <StandardBlock startNum={6} paras={[IA_PRAYER_LEAD]} />
+          <ApplicationInputCard label="Prayers">
+            <AamTable name={`customIas.${customIdx}.prayers`} />
+          </ApplicationInputCard>
+        </ApplicationSheet>
+      );
+    }
+
+    return null;
+  };
+
+  const renderPaneHeaderRight = (secId: string) => {
+    const customIdx = customIaFields.findIndex((f) => f.id === secId);
+    if (customIdx === -1) return null;
+    return (
+      <AlertDialog>
+        <AlertDialogTrigger asChild>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className="h-5 w-5 text-muted-foreground hover:text-destructive cursor-pointer"
+            title="Delete this custom IA"
+            aria-label="Delete custom IA"
+          >
+            <Trash2 className="h-3 w-3" />
+          </Button>
+        </AlertDialogTrigger>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete this custom IA?</AlertDialogTitle>
+            <AlertDialogDescription>This cannot be undone.</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction onClick={() => removeCustomIa(customIdx)}>Delete</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    );
+  };
+
+  return (
+    <TooltipProvider>
+      <PetitionPaneWorkspace<string>
+        workspaceId={isAppealProject ? "appeal-ias" : "slp-ias"}
+        sections={sections}
+        defaultOpen={defaultOpen}
+        showToolbar={true}
+        revealTab="ias"
+        revealField="subSection"
+        ariaLabel="Applications"
+        autoOpenSignal={autoOpenSignal}
+        paneHeaderRight={renderPaneHeaderRight}
+        pillBarExtra={
+          <button
+            type="button"
+            disabled={!canEdit}
+            onClick={() => {
+              if (!canEdit) return;
+              appendCustomIa(customIaSchema.parse({}));
+            }}
+            title={canEdit ? "Add a custom Interlocutory Application" : "Read-only mode"}
+            className="inline-flex items-center gap-0.5 h-[22px] px-1.5 rounded text-[10.5px] font-medium text-primary hover:bg-primary/10 transition-colors cursor-pointer disabled:opacity-45 disabled:pointer-events-none whitespace-nowrap shrink-0"
+          >
+            <Plus className="h-3 w-3" />
+            <span>Custom IA</span>
+          </button>
+        }
+        renderSection={renderSection}
+      />
     </TooltipProvider>
   );
 }

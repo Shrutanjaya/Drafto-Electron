@@ -157,6 +157,32 @@ interface ParagraphSpacing {
     line?: number;
 }
 
+interface CompactListState {
+    active: boolean;
+    isFirst: boolean;
+    isLast: boolean;
+}
+
+function applyCompactSpacing(
+    targetProps: any,
+    baseSpacing: ParagraphSpacing | undefined,
+    compact: CompactListState | undefined,
+) {
+    if (!compact?.active) {
+        if (baseSpacing) targetProps.spacing = baseSpacing;
+        return;
+    }
+    const merged: ParagraphSpacing = { ...(baseSpacing ?? {}) };
+    if (!compact.isFirst) merged.before = 0;
+    if (!compact.isLast) {
+        merged.after = 0;
+        targetProps.contextualSpacing = true;
+    }
+    if (Object.keys(merged).length > 0) {
+        targetProps.spacing = merged;
+    }
+}
+
 // Decode HTML entities to their actual characters
 function decodeHtmlEntities(text: string): string {
     return text
@@ -269,7 +295,7 @@ function htmlToTree(html: string): (SimpleNode | string)[] {
 }
 
 // Process the tree to create docx paragraphs and numbering configs
-function treeToDocx(nodes: (SimpleNode | string)[], olCounterRef: { value: number }, listLevel = 0, inBlockquote = false, olRef?: string, spacing?: ParagraphSpacing, defaultNumbering?: { reference: string; level: number; claimed?: boolean }, exportHighlight = false, blockIndent?: { left: number }, olDepth = 0): ParseResult {
+function treeToDocx(nodes: (SimpleNode | string)[], olCounterRef: { value: number }, listLevel = 0, inBlockquote = false, olRef?: string, spacing?: ParagraphSpacing, defaultNumbering?: { reference: string; level: number; claimed?: boolean }, exportHighlight = false, blockIndent?: { left: number }, olDepth = 0, compactState?: CompactListState): ParseResult {
     const result: ParseResult = { paragraphs: [], numbering: [] };
 
     // Buffer consecutive inline/string nodes so that loose inline content — e.g.
@@ -563,9 +589,7 @@ function treeToDocx(nodes: (SimpleNode | string)[], olCounterRef: { value: numbe
                     // than receiving an erroneous second number.
                     paragraphProps.indent = { left: blockIndent?.left ?? (quoteListGeom.itemLeft ?? 720) };
                 }
-                if (spacing) {
-                    paragraphProps.spacing = spacing;
-                }
+                applyCompactSpacing(paragraphProps, spacing, compactState);
                 // 12pt space-before when non-whitespace text sits directly against
                 // the preceding table (an intervening blank <p> suppresses this).
                 if (plainText.trim() && lastIsTable()) {
@@ -758,9 +782,34 @@ function treeToDocx(nodes: (SimpleNode | string)[], olCounterRef: { value: numbe
                         })),
                     });
                 }
-                const ulResult = treeToDocx(node.children, olCounterRef, listLevel + 1, currentInBlockquote, activeUlRef, spacing, defaultNumbering, exportHighlight, undefined, 0);
-                result.paragraphs.push(...ulResult.paragraphs);
-                result.numbering.push(...ulResult.numbering);
+                const startsCompact = !compactState?.active && node.attributes['data-compact'] === 'true';
+                const isCompact = Boolean(compactState?.active || startsCompact);
+                if (!isCompact) {
+                    const ulResult = treeToDocx(node.children, olCounterRef, listLevel + 1, currentInBlockquote, activeUlRef, spacing, defaultNumbering, exportHighlight, undefined, 0, undefined);
+                    result.paragraphs.push(...ulResult.paragraphs);
+                    result.numbering.push(...ulResult.numbering);
+                } else {
+                    const activeIndices: number[] = [];
+                    node.children.forEach((c, idx) => {
+                        if (typeof c === 'string') {
+                            if (c.trim().length > 0) activeIndices.push(idx);
+                        } else {
+                            activeIndices.push(idx);
+                        }
+                    });
+                    const firstIdx = activeIndices[0] ?? 0;
+                    const lastIdx = activeIndices[activeIndices.length - 1] ?? 0;
+                    for (const idx of activeIndices) {
+                        const childCompact: CompactListState = {
+                            active: true,
+                            isFirst: (startsCompact || Boolean(compactState?.isFirst)) && idx === firstIdx,
+                            isLast: (startsCompact || Boolean(compactState?.isLast)) && idx === lastIdx,
+                        };
+                        const ulResult = treeToDocx([node.children[idx]], olCounterRef, listLevel + 1, currentInBlockquote, activeUlRef, spacing, defaultNumbering, exportHighlight, undefined, 0, childCompact);
+                        result.paragraphs.push(...ulResult.paragraphs);
+                        result.numbering.push(...ulResult.numbering);
+                    }
+                }
                 break;
             }
             case 'ol': {
@@ -791,9 +840,34 @@ function treeToDocx(nodes: (SimpleNode | string)[], olCounterRef: { value: numbe
                 } else {
                     nextOlDepth = olDepth + 1;
                 }
-                const olResult = treeToDocx(node.children, olCounterRef, listLevel + 1, currentInBlockquote, activeOlRef, spacing, defaultNumbering, exportHighlight, undefined, nextOlDepth);
-                result.paragraphs.push(...olResult.paragraphs);
-                result.numbering.push(...olResult.numbering);
+                const startsCompact = !compactState?.active && node.attributes['data-compact'] === 'true';
+                const isCompact = Boolean(compactState?.active || startsCompact);
+                if (!isCompact) {
+                    const olResult = treeToDocx(node.children, olCounterRef, listLevel + 1, currentInBlockquote, activeOlRef, spacing, defaultNumbering, exportHighlight, undefined, nextOlDepth, undefined);
+                    result.paragraphs.push(...olResult.paragraphs);
+                    result.numbering.push(...olResult.numbering);
+                } else {
+                    const activeIndices: number[] = [];
+                    node.children.forEach((c, idx) => {
+                        if (typeof c === 'string') {
+                            if (c.trim().length > 0) activeIndices.push(idx);
+                        } else {
+                            activeIndices.push(idx);
+                        }
+                    });
+                    const firstIdx = activeIndices[0] ?? 0;
+                    const lastIdx = activeIndices[activeIndices.length - 1] ?? 0;
+                    for (const idx of activeIndices) {
+                        const childCompact: CompactListState = {
+                            active: true,
+                            isFirst: (startsCompact || Boolean(compactState?.isFirst)) && idx === firstIdx,
+                            isLast: (startsCompact || Boolean(compactState?.isLast)) && idx === lastIdx,
+                        };
+                        const olResult = treeToDocx([node.children[idx]], olCounterRef, listLevel + 1, currentInBlockquote, activeOlRef, spacing, defaultNumbering, exportHighlight, undefined, nextOlDepth, childCompact);
+                        result.paragraphs.push(...olResult.paragraphs);
+                        result.numbering.push(...olResult.numbering);
+                    }
+                }
                 break;
             }
             case 'li': {
@@ -867,9 +941,10 @@ function treeToDocx(nodes: (SimpleNode | string)[], olCounterRef: { value: numbe
                         listParaProps.indent = { left: 720, right: 720 };
                      }
 
-                     if (spacing) {
-                         listParaProps.spacing = spacing;
-                     }
+                     const leadCompact: CompactListState | undefined = compactState?.active
+                        ? { active: true, isFirst: compactState.isFirst, isLast: compactState.isLast && blockChildren.length === 0 }
+                        : undefined;
+                     applyCompactSpacing(listParaProps, spacing, leadCompact);
 
                      result.paragraphs.push(new Paragraph(listParaProps));
                 }
@@ -883,11 +958,19 @@ function treeToDocx(nodes: (SimpleNode | string)[], olCounterRef: { value: numbe
                 const itemTextIndent = listLevel > 0
                     ? { left: (quoteListGeom.itemLeft ?? 720) + (listLevel - 1) * (quoteListGeom.itemStep ?? 360) }
                     : undefined;
-                blockChildren.forEach(bc => {
+                blockChildren.forEach((bc, bIdx) => {
+                    const bcCompact: CompactListState | undefined = compactState?.active
+                        ? {
+                            active: true,
+                            isFirst: !hasLead && compactState.isFirst && bIdx === 0,
+                            isLast: compactState.isLast && bIdx === blockChildren.length - 1,
+                        }
+                        : undefined;
                     const childResult = treeToDocx(
                         [bc], olCounterRef, listLevel, currentInBlockquote, currentOlRef, spacing, undefined, exportHighlight,
                         (bc.tagName === 'p' || bc.tagName === 'table') ? itemTextIndent : undefined,
                         olDepth,
+                        bcCompact,
                     );
                     result.paragraphs.push(...childResult.paragraphs);
                     result.numbering.push(...childResult.numbering);
@@ -895,7 +978,7 @@ function treeToDocx(nodes: (SimpleNode | string)[], olCounterRef: { value: numbe
                 break;
             }
             default:
-                 const defaultResult = treeToDocx(node.children, olCounterRef, listLevel, currentInBlockquote, olRef, spacing, defaultNumbering, exportHighlight, blockIndent, olDepth);
+                 const defaultResult = treeToDocx(node.children, olCounterRef, listLevel, currentInBlockquote, olRef, spacing, defaultNumbering, exportHighlight, blockIndent, olDepth, compactState);
                  result.paragraphs.push(...defaultResult.paragraphs);
                  result.numbering.push(...defaultResult.numbering);
         }

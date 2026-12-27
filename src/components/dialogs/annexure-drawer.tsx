@@ -14,27 +14,28 @@ import {
   Eye,
   Upload,
   X,
-  Scissors,
   CheckCircle2,
   AlertTriangle,
   Search,
   FolderSearch,
+  FileText,
 } from "lucide-react";
 import type { DraftoProject } from "@/lib/schema";
 import { annexureModeOf } from "@/lib/wp/facts-mode";
 import { useAnnexureNumbering } from "@/lib/annexure-numbering-context";
+import { oaMaAnnexLabel } from "@/lib/oa/oa-actions";
 import { pickFile, restoreFileFromPath } from "@/lib/utils/pick-file";
 import { useToast } from "@/hooks/use-toast";
 import { PdfPreviewModal, type PdfPreviewTarget } from "@/components/dialogs/pdf-preview-modal";
 import { cn } from "@/lib/utils";
 
 interface DrawerEntry {
-  rowIndex: number;
-  annexIndex: number;
-  rowsPath: string;
+  category: "main" | "application";
+  groupLabel?: string;
   basePath: string;
   id: string;
-  num: number | undefined;
+  sortOrder: number;
+  originalIndex: number;
   label: string;
   title: string;
   date: string;
@@ -44,8 +45,17 @@ interface DrawerEntry {
   hasPdf: boolean;
   fileName: string;
   fileSize?: number;
+  needsTypedPdf: boolean;
+  typedSlotLabel: "Typed" | "Translated";
+  typedFile?: File | null;
+  typedFilePath?: string | null;
+  hasTypedPdf: boolean;
+  typedFileName: string;
+  typedFileSize?: number;
+  isComplete: boolean;
   isAdditionalDocument?: boolean;
   isImpugnedOrder?: boolean;
+  isColly?: boolean;
 }
 
 function formatSize(bytes?: number): string {
@@ -54,19 +64,45 @@ function formatSize(bytes?: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+function extractFileInfo(file: unknown, filePath: unknown) {
+  const fileObj = file instanceof File ? file : null;
+  const fPath = (typeof filePath === "string" && filePath) ? filePath : ((fileObj as any)?.path || null);
+  const hasPdf = !!(fileObj || fPath);
+  const fileName = fileObj
+    ? fileObj.name
+    : fPath
+      ? String(fPath).split(/[\\/]/).pop() || "PDF"
+      : "";
+  return { fileObj, fPath, hasPdf, fileName, fileSize: fileObj?.size };
+}
+
+function oaMaFriendlyName(ma: any, index: number): string {
+  switch (ma?.kind) {
+    case "delay": return "MA: Condonation of Delay";
+    case "joinder": return "MA: Joining Together";
+    case "exemptCopies": return "MA: Exemption from Copies";
+    case "exemptTranslation": return "MA: Exemption from Translation";
+    case "pt": return "Petition for Transfer";
+    default: {
+      const prov = (ma?.provision || "").trim();
+      return prov ? `MA (${prov})` : `Custom MA #${index + 1}`;
+    }
+  }
+}
+
 /**
- * Master Annexure Drawer: single-glance view of every annexure (P-1..P-N / A-1..A-N)
- * across the active petition, with Missing-PDF filter, drag-and-drop attach,
- * 1-click detach, in-app PDF Quick Preview, and launch into the PDF Bundle Splitter.
+ * Master Annexure Manager: single-glance view of every annexure across the
+ * active petition (strictly sorted by P/A number), typed/translated PDF slots,
+ * and Application (IA / CM / MA) annexures, with Missing-PDF filter,
+ * drag-and-drop attach, 1-click detach, in-app PDF Quick Preview, and folder
+ * relinking.
  */
 export function AnnexureDrawer({
   open,
   onOpenChange,
-  onOpenSplitter,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onOpenSplitter?: () => void;
 }) {
   const form = useFormContext<DraftoProject>();
   const { toast } = useToast();
@@ -77,7 +113,7 @@ export function AnnexureDrawer({
   const [relinking, setRelinking] = useState(false);
   const [dragTarget, setDragTarget] = useState<string | null>(null);
   const [previewTarget, setPreviewTarget] = useState<PdfPreviewTarget | null>(null);
-  const webPickerTargetRef = useRef<string | null>(null);
+  const webPickerTargetRef = useRef<{ basePath: string; slot: "main" | "typed" } | null>(null);
   const webFileInputRef = useRef<HTMLInputElement>(null);
 
   const entries = useMemo<DrawerEntry[]>(() => {
@@ -99,76 +135,209 @@ export function AnnexureDrawer({
           ? (proj.wp as any)?.factsRows || []
           : proj.listOfDates || [];
 
-    const out: DrawerEntry[] = [];
+    // 1. Main Petition Annexures — strictly sorted by P/A number
+    const mainOut: DrawerEntry[] = [];
+    let origIdx = 0;
     rows.forEach((row, rIdx) => {
       (row?.annexures || []).forEach((a: any, aIdx: number) => {
         if (!a) return;
         const num = a.id ? numberMap.get(a.id) : undefined;
         const label = num !== undefined ? `Annexure ${prefix}-${num}` : `Annexure ${prefix}-?`;
-        const fileObj = a.file instanceof File ? a.file : null;
-        const fPath = a.filePath || (fileObj as any)?.path || null;
-        const hasPdf = !!(fileObj || fPath);
-        const fileName = fileObj
-          ? fileObj.name
-          : fPath
-            ? String(fPath).split(/[\\/]/).pop() || "PDF"
-            : "";
-        out.push({
-          rowIndex: rIdx,
-          annexIndex: aIdx,
-          rowsPath,
+        const mainInfo = extractFileInfo(a.file, a.filePath);
+        const copyType = a.copyType || "true copy";
+        const needsTypedPdf =
+          copyType === "true and typed copy" || copyType === "true and translated copy";
+        const typedSlotLabel: "Typed" | "Translated" =
+          copyType === "true and translated copy" ? "Translated" : "Typed";
+        const typedInfo = extractFileInfo(a.typedOrTranslatedFile, a.typedOrTranslatedFilePath);
+        const isColly = !!a.isColly;
+        const mainReady = isColly
+          ? mainInfo.hasPdf || (Array.isArray(a.collyDocuments) && a.collyDocuments.some((c: any) => c?.file instanceof File || !!c?.filePath))
+          : mainInfo.hasPdf;
+        const isComplete = mainReady && (!needsTypedPdf || typedInfo.hasPdf);
+
+        mainOut.push({
+          category: "main",
           basePath: `${rowsPath}.${rIdx}.annexures.${aIdx}`,
-          id: a.id || `${rIdx}-${aIdx}`,
-          num,
+          id: a.id || `main-${rIdx}-${aIdx}`,
+          sortOrder: num !== undefined ? num : Number.MAX_SAFE_INTEGER,
+          originalIndex: origIdx++,
           label,
           title: (a.title || a.particulars || "").trim() || "(Untitled annexure)",
           date: (a.date || "").trim(),
-          copyType: a.copyType || "true copy",
-          file: fileObj,
-          filePath: fPath,
-          hasPdf,
-          fileName,
-          fileSize: fileObj?.size,
+          copyType,
+          file: mainInfo.fileObj,
+          filePath: mainInfo.fPath,
+          hasPdf: mainInfo.hasPdf,
+          fileName: mainInfo.fileName,
+          fileSize: mainInfo.fileSize,
+          needsTypedPdf,
+          typedSlotLabel,
+          typedFile: typedInfo.fileObj,
+          typedFilePath: typedInfo.fPath,
+          hasTypedPdf: typedInfo.hasPdf,
+          typedFileName: typedInfo.fileName,
+          typedFileSize: typedInfo.fileSize,
+          isComplete,
           isAdditionalDocument: !!a.isAdditionalDocument,
           isImpugnedOrder: !!a.isImpugnedOrder,
+          isColly,
         });
       });
     });
-    return out;
+
+    mainOut.sort((a, b) => (a.sortOrder - b.sortOrder) || (a.originalIndex - b.originalIndex));
+
+    // 2. Application Annexures (IAs / CMs / MAs)
+    const appOut: DrawerEntry[] = [];
+    let appIdx = 0;
+
+    const pushAppAnnex = (
+      basePath: string,
+      a: any,
+      label: string,
+      groupLabel: string,
+    ) => {
+      if (!a) return;
+      const info = extractFileInfo(a.file, a.filePath);
+      appOut.push({
+        category: "application",
+        groupLabel,
+        basePath,
+        id: a.id || `app-${appIdx}`,
+        sortOrder: appIdx + 1,
+        originalIndex: appIdx++,
+        label,
+        title: (a.title || "").trim() || "(Untitled annexure)",
+        date: (a.date || "").trim(),
+        copyType: "true copy",
+        file: info.fileObj,
+        filePath: info.fPath,
+        hasPdf: info.hasPdf,
+        fileName: info.fileName,
+        fileSize: info.fileSize,
+        needsTypedPdf: false,
+        typedSlotLabel: "Typed",
+        hasTypedPdf: false,
+        typedFileName: "",
+        isComplete: info.hasPdf,
+      });
+    };
+
+    if (ct === "OriginalApplicationCAT") {
+      const mas: any[] = (proj.oa as any)?.mas || [];
+      mas.forEach((ma, mIdx) => {
+        const groupName = oaMaFriendlyName(ma, mIdx);
+        let ordinal = 1;
+        (ma?.body || []).forEach((b: any, bIdx: number) => {
+          (b?.annexures || []).forEach((a: any, aIdx: number) => {
+            pushAppAnnex(
+              `oa.mas.${mIdx}.body.${bIdx}.annexures.${aIdx}`,
+              a,
+              oaMaAnnexLabel(ordinal++),
+              groupName,
+            );
+          });
+        });
+      });
+    } else if (ct === "WritPetitionDHC") {
+      const customCms: any[] = (proj.wp as any)?.customCms || [];
+      let aCounter = 1;
+      customCms.forEach((cm, cIdx) => {
+        const groupName = (cm?.title || "").trim() || `Custom CM #${cIdx + 1}`;
+        (cm?.grounds || []).forEach((g: any, gIdx: number) => {
+          (g?.annexures || []).forEach((a: any, aIdx: number) => {
+            pushAppAnnex(
+              `wp.customCms.${cIdx}.grounds.${gIdx}.annexures.${aIdx}`,
+              a,
+              `Annexure A-${aCounter++}`,
+              groupName,
+            );
+          });
+        });
+      });
+    } else {
+      // SC SLP / SC Appeal / SC WP / SC PIL — matches src/lib/actions.ts numbering
+      let aCounter = 1;
+      const stdIas: any = proj.standardIas || {};
+      const stdSources: Array<{ key: string; label: string }> = [
+        { key: "condonationOfDelay", label: "IA: Condonation of Delay" },
+        { key: "condonationOfDelayInRefiling", label: "IA: Condonation of Delay in Refiling" },
+        { key: "suspensionOfSentence", label: "IA: Suspension of Sentence" },
+        { key: "exemptionFromSurrendering", label: "IA: Exemption from Surrendering" },
+      ];
+      stdSources.forEach(({ key, label }) => {
+        const iaObj = stdIas[key];
+        if (!iaObj?.active) return;
+        (iaObj.grounds || []).forEach((g: any, gIdx: number) => {
+          (g?.annexures || []).forEach((a: any, aIdx: number) => {
+            pushAppAnnex(
+              `standardIas.${key}.grounds.${gIdx}.annexures.${aIdx}`,
+              a,
+              `Annexure A-${aCounter++}`,
+              label,
+            );
+          });
+        });
+      });
+      (proj.customIas || []).forEach((cia: any, cIdx: number) => {
+        const groupName = (cia?.title || "").trim() || `Custom IA #${cIdx + 1}`;
+        (cia?.grounds || []).forEach((g: any, gIdx: number) => {
+          (g?.annexures || []).forEach((a: any, aIdx: number) => {
+            pushAppAnnex(
+              `customIas.${cIdx}.grounds.${gIdx}.annexures.${aIdx}`,
+              a,
+              `Annexure A-${aCounter++}`,
+              groupName,
+            );
+          });
+        });
+      });
+    }
+
+    return [...mainOut, ...appOut];
   }, [open, form, numberMap, prefix, revision]);
 
-  const missingCount = entries.filter((e) => !e.hasPdf).length;
+  const missingCount = entries.filter((e) => !e.isComplete).length;
   const attachedCount = entries.length - missingCount;
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return entries.filter((e) => {
-      if (filter === "missing" && e.hasPdf) return false;
-      if (filter === "attached" && !e.hasPdf) return false;
+      if (filter === "missing" && e.isComplete) return false;
+      if (filter === "attached" && !e.isComplete) return false;
       if (!q) return true;
       return (
         e.label.toLowerCase().includes(q) ||
         e.title.toLowerCase().includes(q) ||
         e.date.toLowerCase().includes(q) ||
-        e.fileName.toLowerCase().includes(q)
+        e.fileName.toLowerCase().includes(q) ||
+        e.typedFileName.toLowerCase().includes(q) ||
+        (e.groupLabel || "").toLowerCase().includes(q)
       );
     });
   }, [entries, filter, query]);
 
-  const attachFileToEntry = (basePath: string, file: File) => {
-    form.setValue(`${basePath}.file` as any, file, { shouldDirty: true, shouldTouch: true });
+  const filteredMain = filtered.filter((e) => e.category === "main");
+  const filteredApp = filtered.filter((e) => e.category === "application");
+  const hasAppEntries = entries.some((e) => e.category === "application");
+
+  const attachFileToEntry = (basePath: string, file: File, slot: "main" | "typed" = "main") => {
+    const fileField = slot === "typed" ? `${basePath}.typedOrTranslatedFile` : `${basePath}.file`;
+    const pathField = slot === "typed" ? `${basePath}.typedOrTranslatedFilePath` : `${basePath}.filePath`;
+    form.setValue(fileField as any, file, { shouldDirty: true, shouldTouch: true });
     if ((file as any).path) {
-      form.setValue(`${basePath}.filePath` as any, (file as any).path, { shouldDirty: true });
+      form.setValue(pathField as any, (file as any).path, { shouldDirty: true });
     }
     setRevision((r) => r + 1);
   };
 
-  const handleAttachClick = async (basePath: string) => {
+  const handleAttachClick = async (basePath: string, slot: "main" | "typed" = "main") => {
     if (window.electron?.openFileDialog) {
       const file = await pickFile();
-      if (file) attachFileToEntry(basePath, file);
+      if (file) attachFileToEntry(basePath, file, slot);
     } else {
-      webPickerTargetRef.current = basePath;
+      webPickerTargetRef.current = { basePath, slot };
       webFileInputRef.current?.click();
     }
   };
@@ -186,17 +355,28 @@ export function AnnexureDrawer({
       }
 
       let relinked = 0;
-      const missingEntries = entries.filter((e) => !e.hasPdf || (e.filePath && !e.file));
-      for (const entry of missingEntries) {
-        const expectedName = entry.fileName?.toLowerCase();
-        if (!expectedName) continue;
-        const matchPath = byName.get(expectedName);
-        if (!matchPath) continue;
-        const restored = await restoreFileFromPath(matchPath);
-        if (restored) {
-          form.setValue(`${entry.basePath}.file` as any, restored, { shouldDirty: true });
-          form.setValue(`${entry.basePath}.filePath` as any, matchPath, { shouldDirty: true });
-          relinked++;
+      for (const entry of entries) {
+        if ((!entry.hasPdf || (entry.filePath && !entry.file)) && entry.fileName) {
+          const matchPath = byName.get(entry.fileName.toLowerCase());
+          if (matchPath) {
+            const restored = await restoreFileFromPath(matchPath);
+            if (restored) {
+              form.setValue(`${entry.basePath}.file` as any, restored, { shouldDirty: true });
+              form.setValue(`${entry.basePath}.filePath` as any, matchPath, { shouldDirty: true });
+              relinked++;
+            }
+          }
+        }
+        if (entry.needsTypedPdf && (!entry.hasTypedPdf || (entry.typedFilePath && !entry.typedFile)) && entry.typedFileName) {
+          const matchPath = byName.get(entry.typedFileName.toLowerCase());
+          if (matchPath) {
+            const restored = await restoreFileFromPath(matchPath);
+            if (restored) {
+              form.setValue(`${entry.basePath}.typedOrTranslatedFile` as any, restored, { shouldDirty: true });
+              form.setValue(`${entry.basePath}.typedOrTranslatedFilePath` as any, matchPath, { shouldDirty: true });
+              relinked++;
+            }
+          }
         }
       }
       setRevision((r) => r + 1);
@@ -212,10 +392,240 @@ export function AnnexureDrawer({
     }
   };
 
-  const handleDetach = (basePath: string) => {
-    form.setValue(`${basePath}.file` as any, undefined, { shouldDirty: true });
-    form.setValue(`${basePath}.filePath` as any, undefined, { shouldDirty: true });
+  const handleDetach = (basePath: string, slot: "main" | "typed" = "main") => {
+    const fileField = slot === "typed" ? `${basePath}.typedOrTranslatedFile` : `${basePath}.file`;
+    const pathField = slot === "typed" ? `${basePath}.typedOrTranslatedFilePath` : `${basePath}.filePath`;
+    form.setValue(fileField as any, undefined, { shouldDirty: true });
+    form.setValue(pathField as any, undefined, { shouldDirty: true });
     setRevision((r) => r + 1);
+  };
+
+  const renderEntryCard = (entry: DrawerEntry) => {
+    const mainDragKey = `${entry.basePath}:main`;
+    const typedDragKey = `${entry.basePath}:typed`;
+    const isMainDragOver = dragTarget === mainDragKey;
+    const isTypedDragOver = dragTarget === typedDragKey;
+
+    return (
+      <div
+        key={entry.basePath}
+        onDragOver={(e) => {
+          e.preventDefault();
+          setDragTarget(mainDragKey);
+        }}
+        onDragLeave={() => setDragTarget((d) => (d === mainDragKey ? null : d))}
+        onDrop={(e) => {
+          e.preventDefault();
+          setDragTarget(null);
+          const file = e.dataTransfer.files?.[0];
+          if (file && file.name.toLowerCase().endsWith(".pdf")) {
+            attachFileToEntry(entry.basePath, file, "main");
+          }
+        }}
+        className={cn(
+          "rounded-md border px-3 py-2 text-xs transition-colors space-y-1.5",
+          isMainDragOver
+            ? "border-primary bg-primary/10 ring-1 ring-primary"
+            : "bg-card hover:bg-muted/30",
+        )}
+      >
+        <div className="flex items-center justify-between gap-3">
+          <div className="min-w-0 flex-1 space-y-0.5">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <span className="font-semibold text-primary shrink-0">{entry.label}</span>
+              {entry.groupLabel && (
+                <span className="rounded bg-primary/10 border border-primary/20 px-1.5 py-0 text-[10px] font-medium text-primary">
+                  {entry.groupLabel}
+                </span>
+              )}
+              {entry.isImpugnedOrder && (
+                <span className="rounded bg-blue-500/10 border border-blue-500/20 px-1.5 py-0 text-[10px] font-semibold text-blue-700 dark:text-blue-300">
+                  IO
+                </span>
+              )}
+              {entry.isAdditionalDocument && (
+                <span className="rounded bg-amber-500/10 border border-amber-500/20 px-1.5 py-0 text-[10px] font-semibold text-amber-700 dark:text-amber-300">
+                  AD
+                </span>
+              )}
+              {entry.isColly && (
+                <span className="rounded bg-indigo-500/10 border border-indigo-500/20 px-1.5 py-0 text-[10px] font-semibold text-indigo-700 dark:text-indigo-300">
+                  Colly
+                </span>
+              )}
+              <span className="font-medium text-foreground truncate">{entry.title}</span>
+              {entry.date && (
+                <span className="text-[11px] text-muted-foreground shrink-0">
+                  dated {entry.date}
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-2 text-[11px] text-muted-foreground">
+              {entry.hasPdf ? (
+                <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400 font-medium">
+                  <CheckCircle2 className="h-3 w-3 shrink-0" />
+                  <span className="truncate max-w-[320px]">{entry.fileName}</span>
+                  {entry.fileSize ? (
+                    <span className="text-muted-foreground font-normal">
+                      · {formatSize(entry.fileSize)}
+                    </span>
+                  ) : null}
+                </span>
+              ) : entry.isColly ? (
+                <span className="inline-flex items-center gap-1 text-muted-foreground">
+                  Collective annexure — constituent PDFs managed inline
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1 text-amber-700 dark:text-amber-400">
+                  <AlertTriangle className="h-3 w-3 shrink-0" />
+                  No PDF attached — drop a .pdf here or click Attach
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1 shrink-0">
+            {entry.hasPdf && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-7 px-2 text-xs gap-1 cursor-pointer"
+                title="Preview PDF inside Drafto"
+                onClick={() =>
+                  setPreviewTarget({
+                    title: `${entry.label} — ${entry.title}`,
+                    file: entry.file,
+                    filePath: entry.filePath,
+                  })
+                }
+              >
+                <Eye className="h-3.5 w-3.5" />
+                Preview
+              </Button>
+            )}
+            <Button
+              type="button"
+              variant={entry.hasPdf ? "ghost" : "outline"}
+              size="sm"
+              className="h-7 px-2 text-xs gap-1 cursor-pointer"
+              onClick={() => handleAttachClick(entry.basePath, "main")}
+            >
+              <Upload className="h-3.5 w-3.5" />
+              {entry.hasPdf ? "Replace" : "Attach PDF"}
+            </Button>
+            {entry.hasPdf && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="h-7 w-7 text-muted-foreground hover:text-destructive cursor-pointer"
+                title="Detach PDF"
+                onClick={() => handleDetach(entry.basePath, "main")}
+              >
+                <X className="h-3.5 w-3.5" />
+              </Button>
+            )}
+          </div>
+        </div>
+
+        {/* Secondary Typed / Translated PDF Slot */}
+        {entry.needsTypedPdf && (
+          <div
+            onDragOver={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              setDragTarget(typedDragKey);
+            }}
+            onDragLeave={(e) => {
+              e.stopPropagation();
+              setDragTarget((d) => (d === typedDragKey ? null : d));
+            }}
+            onDrop={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              setDragTarget(null);
+              const file = e.dataTransfer.files?.[0];
+              if (file && file.name.toLowerCase().endsWith(".pdf")) {
+                attachFileToEntry(entry.basePath, file, "typed");
+              }
+            }}
+            className={cn(
+              "ml-3 flex items-center justify-between gap-2 rounded border border-dashed px-2.5 py-1.5 text-[11px] transition-colors",
+              isTypedDragOver
+                ? "border-blue-500 bg-blue-500/10 ring-1 ring-blue-500"
+                : "border-border/70 bg-muted/25",
+            )}
+          >
+            <div className="min-w-0 flex-1 flex items-center gap-2">
+              <span className="inline-flex items-center gap-1 rounded bg-blue-500/10 border border-blue-500/20 px-1.5 py-0 text-[10px] font-semibold text-blue-700 dark:text-blue-300 shrink-0">
+                <FileText className="h-2.5 w-2.5" />
+                {entry.typedSlotLabel} Copy
+              </span>
+              {entry.hasTypedPdf ? (
+                <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400 font-medium min-w-0">
+                  <CheckCircle2 className="h-3 w-3 shrink-0" />
+                  <span className="truncate max-w-[260px]">{entry.typedFileName}</span>
+                  {entry.typedFileSize ? (
+                    <span className="text-muted-foreground font-normal">
+                      · {formatSize(entry.typedFileSize)}
+                    </span>
+                  ) : null}
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1 text-amber-700 dark:text-amber-400">
+                  <AlertTriangle className="h-3 w-3 shrink-0" />
+                  Missing {entry.typedSlotLabel.toLowerCase()} copy PDF — drop here or click Attach
+                </span>
+              )}
+            </div>
+
+            <div className="flex items-center gap-1 shrink-0">
+              {entry.hasTypedPdf && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="h-6 px-2 text-[11px] gap-1 cursor-pointer"
+                  onClick={() =>
+                    setPreviewTarget({
+                      title: `${entry.label} (${entry.typedSlotLabel} Copy) — ${entry.title}`,
+                      file: entry.typedFile,
+                      filePath: entry.typedFilePath,
+                    })
+                  }
+                >
+                  <Eye className="h-3 w-3" />
+                  Preview
+                </Button>
+              )}
+              <Button
+                type="button"
+                variant={entry.hasTypedPdf ? "ghost" : "outline"}
+                size="sm"
+                className="h-6 px-2 text-[11px] gap-1 cursor-pointer"
+                onClick={() => handleAttachClick(entry.basePath, "typed")}
+              >
+                <Upload className="h-3 w-3" />
+                {entry.hasTypedPdf ? "Replace" : `Attach ${entry.typedSlotLabel}`}
+              </Button>
+              {entry.hasTypedPdf && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  className="h-6 w-6 text-muted-foreground hover:text-destructive cursor-pointer"
+                  title={`Detach ${entry.typedSlotLabel.toLowerCase()} PDF`}
+                  onClick={() => handleDetach(entry.basePath, "typed")}
+                >
+                  <X className="h-3 w-3" />
+                </Button>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+    );
   };
 
   return (
@@ -229,7 +639,7 @@ export function AnnexureDrawer({
                 Master Annexure Manager
               </DialogTitle>
               <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
-                {attachedCount}/{entries.length} PDFs attached
+                {attachedCount}/{entries.length} ready
               </span>
             </div>
             <div className="flex items-center gap-1.5 shrink-0">
@@ -245,21 +655,6 @@ export function AnnexureDrawer({
                 >
                   <FolderSearch className="h-3.5 w-3.5 text-primary" />
                   {relinking ? "Relinking…" : "Relink Folder…"}
-                </Button>
-              )}
-              {onOpenSplitter && (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  className="h-7 text-xs gap-1.5 cursor-pointer shrink-0"
-                  onClick={() => {
-                    onOpenChange(false);
-                    onOpenSplitter();
-                  }}
-                >
-                  <Scissors className="h-3.5 w-3.5 text-primary" />
-                  Split PDF Bundle…
                 </Button>
               )}
             </div>
@@ -297,7 +692,7 @@ export function AnnexureDrawer({
                 type="text"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="Filter annexures by P-no, title, date…"
+                placeholder="Filter by P/A no, title, date, application…"
                 className="h-7 w-full rounded-md border border-input bg-background pl-8 pr-2.5 text-xs outline-none focus:ring-1 focus:ring-ring"
               />
             </div>
@@ -311,137 +706,47 @@ export function AnnexureDrawer({
             onChange={(e) => {
               const file = e.target.files?.[0];
               if (file && webPickerTargetRef.current) {
-                attachFileToEntry(webPickerTargetRef.current, file);
+                attachFileToEntry(webPickerTargetRef.current.basePath, file, webPickerTargetRef.current.slot);
               }
               e.target.value = "";
             }}
           />
 
           {/* Annexure Rows */}
-          <div className="flex-1 overflow-y-auto p-3 space-y-1.5">
+          <div className="flex-1 overflow-y-auto p-3 space-y-3">
             {filtered.length === 0 ? (
               <div className="py-16 text-center text-xs text-muted-foreground">
                 {entries.length === 0
-                  ? "No annexures added yet. Add annexures in List of Dates / Facts, or click Split PDF Bundle above."
+                  ? "No annexures added yet. Add annexures in List of Dates / Facts to manage PDFs here."
                   : "No annexures match this filter."}
               </div>
             ) : (
-              filtered.map((entry) => {
-                const isDragOver = dragTarget === entry.basePath;
-                return (
-                  <div
-                    key={entry.basePath}
-                    onDragOver={(e) => {
-                      e.preventDefault();
-                      setDragTarget(entry.basePath);
-                    }}
-                    onDragLeave={() => setDragTarget((d) => (d === entry.basePath ? null : d))}
-                    onDrop={(e) => {
-                      e.preventDefault();
-                      setDragTarget(null);
-                      const file = e.dataTransfer.files?.[0];
-                      if (file && file.name.toLowerCase().endsWith(".pdf")) {
-                        attachFileToEntry(entry.basePath, file);
-                      }
-                    }}
-                    className={cn(
-                      "flex items-center justify-between gap-3 rounded-md border px-3 py-2 text-xs transition-colors",
-                      isDragOver
-                        ? "border-primary bg-primary/10 ring-1 ring-primary"
-                        : "bg-card hover:bg-muted/30",
+              <>
+                {filteredMain.length > 0 && (
+                  <div className="space-y-1.5">
+                    {hasAppEntries && (
+                      <div className="px-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                        Petition Annexures ({filteredMain.length})
+                      </div>
                     )}
-                  >
-                    <div className="min-w-0 flex-1 space-y-0.5">
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        <span className="font-semibold text-primary shrink-0">{entry.label}</span>
-                        {entry.isImpugnedOrder && (
-                          <span className="rounded bg-blue-500/10 border border-blue-500/20 px-1.5 py-0 text-[10px] font-semibold text-blue-700 dark:text-blue-300">
-                            IO
-                          </span>
-                        )}
-                        {entry.isAdditionalDocument && (
-                          <span className="rounded bg-amber-500/10 border border-amber-500/20 px-1.5 py-0 text-[10px] font-semibold text-amber-700 dark:text-amber-300">
-                            AD
-                          </span>
-                        )}
-                        <span className="font-medium text-foreground truncate">{entry.title}</span>
-                        {entry.date && (
-                          <span className="text-[11px] text-muted-foreground shrink-0">
-                            dated {entry.date}
-                          </span>
-                        )}
-                      </div>
-                      <div className="flex items-center gap-2 text-[11px] text-muted-foreground">
-                        {entry.hasPdf ? (
-                          <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400 font-medium">
-                            <CheckCircle2 className="h-3 w-3 shrink-0" />
-                            <span className="truncate max-w-[320px]">{entry.fileName}</span>
-                            {entry.fileSize ? (
-                              <span className="text-muted-foreground font-normal">
-                                · {formatSize(entry.fileSize)}
-                              </span>
-                            ) : null}
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 text-amber-700 dark:text-amber-400">
-                            <AlertTriangle className="h-3 w-3 shrink-0" />
-                            No PDF attached — drop a .pdf here or click Attach
-                          </span>
-                        )}
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-1 shrink-0">
-                      {entry.hasPdf && (
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          className="h-7 px-2 text-xs gap-1 cursor-pointer"
-                          title="Preview PDF inside Drafto"
-                          onClick={() =>
-                            setPreviewTarget({
-                              title: `${entry.label} — ${entry.title}`,
-                              file: entry.file,
-                              filePath: entry.filePath,
-                            })
-                          }
-                        >
-                          <Eye className="h-3.5 w-3.5" />
-                          Preview
-                        </Button>
-                      )}
-                      <Button
-                        type="button"
-                        variant={entry.hasPdf ? "ghost" : "outline"}
-                        size="sm"
-                        className="h-7 px-2 text-xs gap-1 cursor-pointer"
-                        onClick={() => handleAttachClick(entry.basePath)}
-                      >
-                        <Upload className="h-3.5 w-3.5" />
-                        {entry.hasPdf ? "Replace" : "Attach PDF"}
-                      </Button>
-                      {entry.hasPdf && (
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="icon"
-                          className="h-7 w-7 text-muted-foreground hover:text-destructive cursor-pointer"
-                          title="Detach PDF"
-                          onClick={() => handleDetach(entry.basePath)}
-                        >
-                          <X className="h-3.5 w-3.5" />
-                        </Button>
-                      )}
-                    </div>
+                    {filteredMain.map(renderEntryCard)}
                   </div>
-                );
-              })
+                )}
+
+                {filteredApp.length > 0 && (
+                  <div className="space-y-1.5 pt-1">
+                    <div className="px-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                      Application Annexures — IAs / CMs / MAs ({filteredApp.length})
+                    </div>
+                    {filteredApp.map(renderEntryCard)}
+                  </div>
+                )}
+              </>
             )}
           </div>
 
           <div className="px-4 py-2 border-t bg-muted/20 flex items-center justify-between text-[11px] text-muted-foreground shrink-0">
-            <span>Tip: Drag and drop any PDF file directly onto a row to attach it.</span>
+            <span>Sorted strictly by annexure number. Drag &amp; drop a PDF onto any row to attach it.</span>
             <Button type="button" size="sm" variant="outline" className="h-7 text-xs cursor-pointer" onClick={() => onOpenChange(false)}>
               Done
             </Button>

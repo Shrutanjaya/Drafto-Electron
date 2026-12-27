@@ -41,13 +41,26 @@ export function ScWpWorkspace() {
         handleTabChange(tabOrder[idx]);
       }
     };
+    const onProjectReset = () => {
+      const vals = form?.getValues();
+      const hasParties = Boolean(
+        vals?.petitioners?.some((p) => p?.name?.trim()) ||
+        vals?.respondents?.some((r) => r?.name?.trim()) ||
+        vals?.synopsis?.trim()
+      );
+      const landing = hasParties ? "slp" : "basic";
+      setTab(landing);
+      setVisited(new Set([landing]));
+    };
     window.addEventListener(FIND_REVEAL_EVENT, onReveal);
     window.addEventListener("drafto-switch-tab", onSwitchTab);
+    window.addEventListener("drafto-reset-history", onProjectReset);
     return () => {
       window.removeEventListener(FIND_REVEAL_EVENT, onReveal);
       window.removeEventListener("drafto-switch-tab", onSwitchTab);
+      window.removeEventListener("drafto-reset-history", onProjectReset);
     };
-  }, [handleTabChange]);
+  }, [handleTabChange, form]);
 
   return (
     <Tabs value={tab} onValueChange={handleTabChange} className="p-1">

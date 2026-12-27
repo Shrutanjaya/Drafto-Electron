@@ -1226,8 +1226,38 @@ export function useMcpBridge({
               send({ ok: false, error: "filePath is required." });
               return;
             }
-            openPath(fp);
-            await new Promise((r) => setTimeout(r, 650));
+            const norm = (p: string) => p.replace(/\\/g, "/").toLowerCase();
+            const targetNorm = norm(fp);
+            const currentPath = (window as unknown as { __draftoProjectPath?: string | null }).__draftoProjectPath;
+            const alreadyLoaded =
+              stateRef.current.viewMode === "workspace" &&
+              typeof currentPath === "string" &&
+              norm(currentPath) === targetNorm;
+
+            if (!alreadyLoaded) {
+              const loadDone = new Promise<void>((resolve) => {
+                let finished = false;
+                const done = () => {
+                  if (finished) return;
+                  finished = true;
+                  window.removeEventListener("drafto-project-loaded", onLoaded);
+                  clearTimeout(timer);
+                  // Yield one frame so React/form state settles after form.reset()
+                  setTimeout(resolve, 60);
+                };
+                const onLoaded = (ev: Event) => {
+                  const detail = (ev as CustomEvent<{ filePath?: string }>).detail;
+                  if (!detail?.filePath || norm(detail.filePath) === targetNorm) {
+                    done();
+                  }
+                };
+                window.addEventListener("drafto-project-loaded", onLoaded);
+                const timer = setTimeout(done, 25000);
+              });
+              openPath(fp);
+              await loadDone;
+            }
+
             const status = buildStatusSummary(stateRef.current.form.getValues(), "workspace", stateRef.current.readOnly);
             send({
               ok: true,

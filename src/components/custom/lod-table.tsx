@@ -3,6 +3,7 @@
 
 import { useFieldArray, useFormContext, useWatch } from "react-hook-form"
 import type { DraftoProject } from "@/lib/schema"
+import { annexureSchema } from "@/lib/schema"
 import {
   Table,
   TableBody,
@@ -18,35 +19,29 @@ import {
 } from "@/components/ui/form"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
-import { PlusCircle, Trash2, FileText, GripVertical, Info, FileUp, Plus, Heading, Paperclip, Scissors, FolderKanban } from "lucide-react"
+import { PlusCircle, Trash2, Info, FileUp, Plus, Heading, Paperclip, FolderKanban } from "lucide-react"
 import { InlineAnnexuresStrip, AddAnnexureButton } from "./inline-annexures"
 import { BadhiyaBox } from "./badhiya-box"
-import { annexureNumbering } from "@/lib/annexure-numbering"
 import { useAnnexureNumbering } from "@/lib/annexure-numbering-context"
 import { annexPrefixFor } from "@/lib/annex-prefix"
-import { factsAnnexureSentenceParts } from "@/lib/wp/wp-facts"
-import { annexureRowsOf, annexureModeOf, resolveFactsRowAnnexuresMap } from "@/lib/wp/facts-mode"
+import { resolveFactsRowAnnexuresMap } from "@/lib/wp/facts-mode"
 import { FIND_REVEAL_EVENT, getPendingReveal } from "@/lib/find-reveal"
 import {
-  DEFAULT_GROUNDS_HEADING_STYLE,
-  HEADING_STYLE_OPTIONS,
   headingLabelFor,
   getFactsHeadingStyle,
-  type GroundsHeadingStyle,
 } from "@/lib/grounds-headings"
 import {
   DndContext,
+  DragOverlay,
   closestCenter,
   KeyboardSensor,
   PointerSensor,
   useSensor,
   useSensors,
-  DragEndEvent,
+  type DragEndEvent,
+  type DragStartEvent,
 } from '@dnd-kit/core';
 import {
-  arrayMove,
   SortableContext,
   sortableKeyboardCoordinates,
   verticalListSortingStrategy,
@@ -56,15 +51,36 @@ import { CSS } from '@dnd-kit/utilities';
 import React, { useEffect, useMemo, useState } from "react"
 import { cn } from "@/lib/utils"
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip"
+import {
+  RowGripMenu,
+  ReorderModeToggle,
+  DragPreviewChip,
+  stripHtmlSnippet,
+} from "./row-reorder-controls"
 
-const SortableRow = ({ id, children }: { id: string, children: React.ReactNode }) => {
+const SortableRow = ({
+  id,
+  index,
+  total,
+  onMoveTo,
+  compact = false,
+  children,
+}: {
+  id: string;
+  index: number;
+  total: number;
+  onMoveTo: (targetIndex: number) => void;
+  compact?: boolean;
+  children: React.ReactNode;
+}) => {
   const {
     attributes,
     listeners,
     setNodeRef,
     transform,
     transition,
-  } = useSortable({id});
+    isDragging,
+  } = useSortable({ id });
 
   const style = {
     transform: CSS.Transform.toString(transform),
@@ -72,18 +88,24 @@ const SortableRow = ({ id, children }: { id: string, children: React.ReactNode }
   };
 
   return (
-    <TableRow ref={setNodeRef} style={style} className="border-none">
-      <TableCell className="p-0 align-top pt-1">
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          className="h-7 w-7 cursor-grab"
-          {...attributes}
-          {...listeners}
-        >
-          <GripVertical className="h-4 w-4" />
-        </Button>
+    <TableRow
+      ref={setNodeRef}
+      style={style}
+      className={cn(
+        "border-none",
+        compact && "border-b border-border/40 hover:bg-muted/40",
+        isDragging && "opacity-35"
+      )}
+    >
+      <TableCell className={cn("p-0", compact ? "align-middle py-0.5" : "align-top pt-1")}>
+        <RowGripMenu
+          index={index}
+          total={total}
+          onMoveTo={onMoveTo}
+          dragAttributes={attributes}
+          dragListeners={listeners}
+          isDragging={isDragging}
+        />
       </TableCell>
       {children}
     </TableRow>
@@ -145,70 +167,6 @@ const DateCellInput = ({
   );
 };
 
-function FactsHeadingStyleControl() {
-  const form = useFormContext<DraftoProject>();
-  const watched = useWatch({ control: form.control, name: "factsHeadingStyle" as any });
-  const style = getFactsHeadingStyle(watched ? { factsHeadingStyle: watched } : form.getValues());
-
-  const set = (patch: Partial<GroundsHeadingStyle>) =>
-    form.setValue("factsHeadingStyle" as any, { ...style, ...patch } as any, { shouldDirty: true });
-
-  const FormatToggle = ({
-    on, onClick, label, title, className,
-  }: { on: boolean; onClick: () => void; label: string; title: string; className?: string }) => (
-    <button
-      type="button"
-      onClick={onClick}
-      title={title}
-      aria-pressed={on}
-      className={cn(
-        "h-6 min-w-[26px] rounded border px-1.5 text-[11px] leading-none transition-colors cursor-pointer",
-        on ? "border-primary bg-primary text-primary-foreground dark:text-white" : "border-input bg-background hover:bg-accent",
-        className,
-      )}
-    >
-      {label}
-    </button>
-  );
-
-  return (
-    <Popover>
-      <PopoverTrigger asChild>
-        <Button type="button" variant="ghost" size="sm" className="h-7 px-2 text-[11px] text-muted-foreground gap-1">
-          <Heading className="h-3.5 w-3.5" />
-          Heading style
-        </Button>
-      </PopoverTrigger>
-      <PopoverContent align="start" className="w-[230px] space-y-2 p-3">
-        <div className="space-y-1">
-          <p className="text-[10px] uppercase tracking-wide text-muted-foreground">Numbering</p>
-          <Select value={style.numbering} onValueChange={(v) => set({ numbering: v as GroundsHeadingStyle["numbering"] })}>
-            <SelectTrigger className="h-7 text-xs"><SelectValue /></SelectTrigger>
-            <SelectContent>
-              {HEADING_STYLE_OPTIONS.map((o) => (
-                <SelectItem key={o.value} value={o.value} className="text-xs">{o.label}</SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
-        <div className="space-y-1">
-          <p className="text-[10px] uppercase tracking-wide text-muted-foreground">Formatting</p>
-          <div className="flex flex-wrap gap-1">
-            <FormatToggle on={style.bold} onClick={() => set({ bold: !style.bold })} label="B" title="Bold" className="font-bold" />
-            <FormatToggle on={style.italics} onClick={() => set({ italics: !style.italics })} label="I" title="Italics" className="italic font-serif" />
-            <FormatToggle on={style.underline} onClick={() => set({ underline: !style.underline })} label="U" title="Underline" className="underline" />
-            <FormatToggle on={style.smallCaps} onClick={() => set({ smallCaps: !style.smallCaps })} label="Aa" title="Small capitals" />
-            <FormatToggle on={style.allCaps} onClick={() => set({ allCaps: !style.allCaps })} label="AA" title="All capitals" />
-          </div>
-        </div>
-        <p className="text-[10px] leading-snug text-muted-foreground">
-          Applies to every heading in this section.
-        </p>
-      </PopoverContent>
-    </Popover>
-  );
-}
-
 /**
  * The dates/particulars/annexures table.
  *
@@ -217,7 +175,7 @@ function FactsHeadingStyleControl() {
  * that same mode (`hideDate`) — where it is the List of Dates table in all but
  * name, which is exactly what was asked for.
  */
-export function LoDTable(props: { name?: string; hideDate?: boolean; hideAnnexures?: boolean; allowHeadings?: boolean } = {}) {
+export function LoDTable(props: { name?: string; hideDate?: boolean; hideAnnexures?: boolean; allowHeadings?: boolean; topBarExtra?: React.ReactNode } = {}) {
   // Remount when the bound path changes — see the note on AamTable.
   return <LoDTableInner {...props} />;
 }
@@ -227,7 +185,8 @@ function LoDTableInner({
   hideDate = false,
   hideAnnexures = false,
   allowHeadings = false,
-}: { name?: string; hideDate?: boolean; hideAnnexures?: boolean; allowHeadings?: boolean } = {}) {
+  topBarExtra,
+}: { name?: string; hideDate?: boolean; hideAnnexures?: boolean; allowHeadings?: boolean; topBarExtra?: React.ReactNode } = {}) {
   const form = useFormContext<DraftoProject>()
   const { fields, append, remove, move, insert, replace } = useFieldArray({
     control: form.control,
@@ -349,16 +308,31 @@ function LoDTableInner({
 
   const hasAnyAnnexures = allAnnexureItems.length > 0;
   
+  const [reorderMode, setReorderMode] = useState(false);
+  const [activeDragId, setActiveDragId] = useState<string | null>(null);
+
+  // Automatically exit compact reorder mode if rows are deleted down to <= 1
+  useEffect(() => {
+    if (reorderMode && fields.length <= 1) {
+      setReorderMode(false);
+    }
+  }, [reorderMode, fields.length]);
+
   const sensors = useSensors(
-    useSensor(PointerSensor),
+    useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
     useSensor(KeyboardSensor, {
       coordinateGetter: sortableKeyboardCoordinates,
     })
   );
 
+  const handleDragStart = (event: DragStartEvent) => {
+    setActiveDragId(String(event.active.id));
+  };
+
   const handleDragEnd = (event: DragEndEvent) => {
-    const {active, over} = event;
-    
+    const { active, over } = event;
+    setActiveDragId(null);
+
     if (over && active.id !== over.id) {
       const oldIndex = rowKeys.indexOf(String(active.id));
       const newIndex = rowKeys.indexOf(String(over.id));
@@ -366,7 +340,30 @@ function LoDTableInner({
         move(oldIndex, newIndex);
       }
     }
-  }
+  };
+
+  const handleMoveTo = (fromIndex: number, toIndex: number) => {
+    if (fromIndex === toIndex || toIndex < 0 || toIndex >= fields.length) return;
+    move(fromIndex, toIndex);
+  };
+
+  const activeDragPreview = useMemo(() => {
+    if (!activeDragId) return null;
+    const idx = rowKeys.indexOf(activeDragId);
+    if (idx < 0) return null;
+    const liveRow = ((form.getValues(name as any) as any[] | undefined)?.[idx] || fields[idx]) as any;
+    if (allowHeadings && liveRow?.isHeading) {
+      return {
+        badge: headingLabelFor(fields as any, idx, factsHeadingStyle) || "Heading",
+        snippet: String(liveRow.heading || "(Untitled heading)"),
+      };
+    }
+    return {
+      badge: hideDate ? `#${idx + 1}` : (String(liveRow?.date || "").trim() || `#${idx + 1}`),
+      snippet: stripHtmlSnippet(liveRow?.event),
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeDragId, rowKeys, fields, hideDate, allowHeadings, name]);
 
   const watchedFactsHeadingStyle = useWatch({ control: form.control, name: "factsHeadingStyle" as any });
   const factsHeadingStyle = getFactsHeadingStyle(watchedFactsHeadingStyle ? { factsHeadingStyle: watchedFactsHeadingStyle } : form.getValues());
@@ -428,41 +425,74 @@ function LoDTableInner({
 
   return (
     <div className="space-y-1">
-      <div className="flex items-center justify-between px-1 pb-0.5">
-        <div>
-          {allowHeadings && <FactsHeadingStyleControl />}
+      <div className="flex flex-wrap items-center justify-between gap-1.5 px-1 pb-0.5">
+        <div className="flex flex-wrap items-center gap-1.5 text-xs select-none">
+          {!hideAnnexures && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-6 px-2 text-[11px] gap-1 text-foreground/80 hover:text-primary cursor-pointer"
+              title="Open Master Annexure Manager — view all annexures, attach or preview PDFs"
+              onClick={() => window.dispatchEvent(new CustomEvent("drafto-open-annexure-drawer"))}
+            >
+              <FolderKanban className="h-3 w-3 text-primary" />
+              <span>Annexures</span>
+            </Button>
+          )}
+          {name === "listOfDates" && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-6 px-2 text-[11px] gap-1 text-foreground/80 hover:text-primary cursor-pointer"
+              title="Borrow dates and annexures from another Drafto project"
+              onClick={() => window.dispatchEvent(new CustomEvent("drafto-open-import-dialog"))}
+            >
+              <FileUp className="h-3 w-3 text-primary" />
+              <span>Borrow</span>
+            </Button>
+          )}
+          <ReorderModeToggle
+            active={reorderMode}
+            onToggle={() => setReorderMode((v) => !v)}
+            total={fields.length}
+          />
+          {topBarExtra}
         </div>
-        {(!hideAnnexures || hasAnyAnnexures) && (
-          <div className="flex items-center gap-1.5 text-xs select-none">
-            <span className="text-muted-foreground font-normal">Annexures:</span>
-            <div className="inline-flex items-center rounded-md border border-input/60 bg-muted/40 p-0.5 text-[11px] leading-none">
-              <button
-                type="button"
-                onClick={() => toggleShowAnnexureSentences(true)}
-                className={cn(
-                  "rounded px-2 py-0.5 font-medium transition-all cursor-pointer",
-                  showAnnexureSentences
-                    ? "bg-background text-primary shadow-xs font-semibold"
-                    : "text-muted-foreground hover:text-foreground"
-                )}
-              >
-                Show
-              </button>
-              <button
-                type="button"
-                onClick={() => toggleShowAnnexureSentences(false)}
-                className={cn(
-                  "rounded px-2 py-0.5 font-medium transition-all cursor-pointer",
-                  !showAnnexureSentences
-                    ? "bg-background text-foreground shadow-xs font-semibold"
-                    : "text-muted-foreground hover:text-foreground"
-                )}
-              >
-                Hide
-              </button>
+        <div className="flex flex-wrap items-center gap-1.5 text-xs select-none ml-auto">
+          {(!hideAnnexures || hasAnyAnnexures) && !reorderMode && (
+            <div className="flex items-center gap-1">
+              <span className="text-muted-foreground font-normal text-[11px]">Annexures:</span>
+              <div className="inline-flex items-center rounded-md border border-input/60 bg-muted/40 p-0.5 text-[11px] leading-none">
+                <button
+                  type="button"
+                  onClick={() => toggleShowAnnexureSentences(true)}
+                  className={cn(
+                    "rounded px-1.5 py-0.5 font-medium transition-all cursor-pointer",
+                    showAnnexureSentences
+                      ? "bg-background text-primary shadow-xs font-semibold"
+                      : "text-muted-foreground hover:text-foreground"
+                  )}
+                >
+                  Show
+                </button>
+                <button
+                  type="button"
+                  onClick={() => toggleShowAnnexureSentences(false)}
+                  className={cn(
+                    "rounded px-1.5 py-0.5 font-medium transition-all cursor-pointer",
+                    !showAnnexureSentences
+                      ? "bg-background text-foreground shadow-xs font-semibold"
+                      : "text-muted-foreground hover:text-foreground"
+                  )}
+                >
+                  Hide
+                </button>
+              </div>
             </div>
-          </div>
-        )}
+          )}
+        </div>
       </div>
       <div className="rounded-md">
         <ClientSideDnd>
@@ -470,12 +500,14 @@ function LoDTableInner({
             id={`dnd-${name}`}
             sensors={sensors}
             collisionDetection={closestCenter}
+            onDragStart={handleDragStart}
             onDragEnd={handleDragEnd}
+            onDragCancel={() => setActiveDragId(null)}
           >
-            <Table wrapperClassName="overflow-visible">
+            <Table wrapperClassName="overflow-visible" className="table-fixed w-full">
               <TableHeader>
                 <TableRow className="border-none">
-                  <TableHead className="w-[30px] p-0 text-xs"></TableHead>
+                  <TableHead className="w-[28px] p-0 text-xs"></TableHead>
                   {!hideDate && (
                   <TableHead className="text-center p-0 text-xs" style={{ width: dateColWidth, minWidth: dateColWidth }}>
                     <span className="inline-flex items-center gap-0.5">
@@ -496,7 +528,7 @@ function LoDTableInner({
                   </TableHead>
                   )}
                   <TableHead className="text-center p-0 text-xs">Particulars</TableHead>
-                  <TableHead className="w-[20px] text-center p-0 text-xs"></TableHead>
+                  <TableHead className="w-[28px] text-center p-0 text-xs"></TableHead>
                 </TableRow>
               </TableHeader>
               <SortableContext
@@ -509,39 +541,113 @@ function LoDTableInner({
                     const currentLod = item as any;
                     const isHeading = allowHeadings && !!currentLod?.isHeading;
 
+                    if (reorderMode) {
+                      const liveRow = ((form.getValues(name as any) as any[] | undefined)?.[index] || currentLod) as any;
+                      const rowAnns = getRowAnnexures(liveRow, index);
+                      const snippet = isHeading
+                        ? (String(liveRow?.heading || "").trim() || "(Untitled heading)")
+                        : (stripHtmlSnippet(liveRow?.event, 120) || "(Empty row)");
+                      return (
+                        <SortableRow
+                          key={rowKey}
+                          id={rowKey}
+                          index={index}
+                          total={fields.length}
+                          onMoveTo={(to) => handleMoveTo(index, to)}
+                          compact
+                        >
+                          {!hideDate && (
+                            <TableCell className="py-1 px-1 text-[11px] font-medium text-muted-foreground whitespace-nowrap truncate" style={{ width: dateColWidth, minWidth: dateColWidth }}>
+                              {isHeading
+                                ? headingLabelFor(fields as any, index, factsHeadingStyle)
+                                : (String(liveRow?.date || "").trim() || `#${index + 1}`)}
+                            </TableCell>
+                          )}
+                          <TableCell className="py-1 px-1.5 min-w-0">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span className="text-[10px] tabular-nums text-muted-foreground shrink-0 w-5 text-right">
+                                {index + 1}.
+                              </span>
+                              <span className={cn("text-xs truncate min-w-0 flex-1", isHeading ? "font-semibold text-primary" : "text-foreground/90")}>
+                                {snippet}
+                              </span>
+                              {rowAnns.length > 0 && (
+                                <span className="inline-flex items-center gap-0.5 text-[10px] px-1.5 py-0 rounded bg-primary/10 text-primary font-medium shrink-0">
+                                  <Paperclip className="h-2.5 w-2.5" />
+                                  {rowAnns.length}
+                                </span>
+                              )}
+                            </div>
+                          </TableCell>
+                          <TableCell className="py-1 p-0 text-center">
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon"
+                              className="text-destructive hover:text-destructive h-6 w-6"
+                              onClick={() => remove(index)}
+                            >
+                              <Trash2 className="h-3 w-3" />
+                            </Button>
+                          </TableCell>
+                        </SortableRow>
+                      );
+                    }
+
                     if (isHeading) {
+                      const headingInput = (
+                        <FormField
+                          control={form.control}
+                          name={`${name}.${index}.heading`}
+                          render={({ field }) => (
+                            <FormItem className="flex-1 min-w-0">
+                              <FormControl>
+                                <Input
+                                  {...field}
+                                  value={field.value ?? ""}
+                                  placeholder="Heading"
+                                  style={factsHeadingStyle.smallCaps ? { fontVariant: "small-caps" } : undefined}
+                                  className={cn(
+                                    "h-7 border-dashed bg-muted/40 text-xs tracking-wide text-justify w-full",
+                                    factsHeadingStyle.bold && "font-semibold",
+                                    factsHeadingStyle.italics && "italic",
+                                    factsHeadingStyle.underline && "underline",
+                                    factsHeadingStyle.allCaps && "uppercase"
+                                  )}
+                                />
+                              </FormControl>
+                            </FormItem>
+                          )}
+                        />
+                      );
                       return (
                         <React.Fragment key={rowKey}>
                           {allowHeadings && <InsertHeadingStrip at={index} />}
-                          <SortableRow id={rowKey}>
-                            <TableCell className="font-medium text-xs align-middle p-0 text-center text-muted-foreground">
-                              {headingLabelFor(fields as any, index, factsHeadingStyle)}
-                            </TableCell>
-                            <TableCell colSpan={hideDate ? 1 : 2} className="p-0">
-                              <FormField
-                                control={form.control}
-                                name={`${name}.${index}.heading`}
-                                render={({ field }) => (
-                                  <FormItem>
-                                    <FormControl>
-                                      <Input
-                                        {...field}
-                                        value={field.value ?? ""}
-                                        placeholder="Heading"
-                                        style={factsHeadingStyle.smallCaps ? { fontVariant: "small-caps" } : undefined}
-                                        className={cn(
-                                          "h-7 border-dashed bg-muted/40 text-xs tracking-wide text-justify",
-                                          factsHeadingStyle.bold && "font-semibold",
-                                          factsHeadingStyle.italics && "italic",
-                                          factsHeadingStyle.underline && "underline",
-                                          factsHeadingStyle.allCaps && "uppercase"
-                                        )}
-                                      />
-                                    </FormControl>
-                                  </FormItem>
-                                )}
-                              />
-                            </TableCell>
+                          <SortableRow
+                            id={rowKey}
+                            index={index}
+                            total={fields.length}
+                            onMoveTo={(to) => handleMoveTo(index, to)}
+                          >
+                            {hideDate ? (
+                              <TableCell className="p-0 min-w-0">
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  <span className="font-medium text-xs text-muted-foreground shrink-0">
+                                    {headingLabelFor(fields as any, index, factsHeadingStyle)}
+                                  </span>
+                                  {headingInput}
+                                </div>
+                              </TableCell>
+                            ) : (
+                              <>
+                                <TableCell className="font-medium text-xs align-middle p-0 text-center text-muted-foreground">
+                                  {headingLabelFor(fields as any, index, factsHeadingStyle)}
+                                </TableCell>
+                                <TableCell className="p-0 min-w-0">
+                                  {headingInput}
+                                </TableCell>
+                              </>
+                            )}
                             <TableCell className="align-top pt-1 p-0 text-center">
                               <Button
                                 type="button"
@@ -559,11 +665,15 @@ function LoDTableInner({
                     }
 
                     const rowAnnexures = getRowAnnexures(currentLod, index);
-                    const hasAnnexures = rowAnnexures.length > 0;
                     return (
                       <React.Fragment key={rowKey}>
                         {allowHeadings && <InsertHeadingStrip at={index} />}
-                        <SortableRow id={rowKey}>
+                        <SortableRow
+                          id={rowKey}
+                          index={index}
+                          total={fields.length}
+                          onMoveTo={(to) => handleMoveTo(index, to)}
+                        >
                         {!hideDate && (
                         <TableCell className="align-top pt-2 p-0" style={{ width: dateColWidth, minWidth: dateColWidth }}>
                           <FormField
@@ -583,17 +693,9 @@ function LoDTableInner({
                               </FormItem>
                             )}
                           />
-                          {!hideAnnexures && showAnnexureSentences && (
-                            <AddAnnexureButton
-                              lodIndex={index}
-                              rowsName={name}
-                              annexureNumberingMap={annexureNumberingMap}
-                              annexPrefix={prefix}
-                            />
-                          )}
                         </TableCell>
                         )}
-                        <TableCell className="align-top p-0">
+                        <TableCell className="align-top p-0 min-w-0 overflow-hidden">
                           <FormField
                             control={form.control}
                             name={`${name}.${index}.event`}
@@ -601,19 +703,30 @@ function LoDTableInner({
                               <FormItem>
                                 <FormControl>
                                   <BadhiyaBox
+                                    lazy
                                     value={field.value}
                                     onChange={field.onChange}
                                     path={field.name}
                                     onCtrlSpace={() => insert(index + 1, { id: `lod_${Date.now()}`, date: "", event: "", annexures: [] })}
                                     onCtrlEnter={(editor) => handleSplitRow(index, editor)}
                                     onMoveRow={(dir) => handleMoveRow(index, dir)}
+                                    onAddAnnexure={!hideAnnexures && showAnnexureSentences ? () => {
+                                      const cur = form.getValues(`${name}.${index}.annexures` as any) || [];
+                                      const parentDateRaw = form.getValues(`${name}.${index}.date` as any);
+                                      const parentDate = typeof parentDateRaw === "string" ? parentDateRaw.trim() : "";
+                                      const blank = annexureSchema.parse(parentDate ? { date: parentDate } : {});
+                                      form.setValue(`${name}.${index}.annexures` as any, [...cur, blank], {
+                                        shouldDirty: true,
+                                        shouldTouch: true,
+                                      });
+                                    } : undefined}
                                   />
                                 </FormControl>
                               </FormItem>
                             )}
                           />
 
-                          {/* Inline Annexures Editor directly below Particulars */}
+                          {/* Inline Annexures + "+ Annex ▾" at bottom-left of Particulars */}
                           {!hideAnnexures && showAnnexureSentences && (
                             <div className="px-1 pb-1">
                               <InlineAnnexuresStrip
@@ -622,35 +735,33 @@ function LoDTableInner({
                                 annexureNumberingMap={annexureNumberingMap}
                                 annexPrefix={prefix}
                               />
-                              {hideDate && (
-                                <div className="pt-1">
-                                  <AddAnnexureButton
-                                    lodIndex={index}
-                                    rowsName={name}
-                                    annexureNumberingMap={annexureNumberingMap}
-                                    annexPrefix={prefix}
-                                  />
-                                </div>
-                              )}
+                              <div className="flex items-center justify-start pt-0.5">
+                                <AddAnnexureButton
+                                  lodIndex={index}
+                                  rowsName={name}
+                                  annexureNumberingMap={annexureNumberingMap}
+                                  annexPrefix={prefix}
+                                />
+                              </div>
                             </div>
                           )}
 
                           {/* When in separate Facts mode with annexures marked in LoD (hideAnnexures=true), show read-only linked annexure preview pills */}
                           {hideAnnexures && rowAnnexures.length > 0 && (
-                            <div className="flex flex-wrap items-center gap-1.5 px-1 py-1">
+                            <div className="flex flex-wrap items-center gap-1.5 px-1 py-1 max-w-full min-w-0">
                               {rowAnnexures.map((annex: any) => {
                                 const num = annexureNumberingMap.get(annex.id);
                                 const label = num !== undefined ? `Annexure ${prefix}-${num}` : "Annexure";
                                 return (
                                   <span
                                     key={annex.id}
-                                    className="inline-flex items-center gap-1 text-[11px] bg-muted/60 text-muted-foreground border rounded px-1.5 py-0.5"
+                                    className="inline-flex items-center gap-1 text-[11px] bg-muted/60 text-muted-foreground border rounded px-1.5 py-0.5 max-w-full min-w-0 overflow-hidden"
                                     title="Attached in List of Dates"
                                   >
                                     <Paperclip className="h-3 w-3 text-primary/70 shrink-0" />
-                                    <span className="font-medium text-foreground">{label}</span>
+                                    <span className="font-medium text-foreground shrink-0">{label}</span>
                                     {(annex.title || annex.particulars) && (
-                                      <span className="truncate max-w-[240px] text-muted-foreground">
+                                      <span className="truncate min-w-0 text-muted-foreground">
                                         — {annex.title || annex.particulars}
                                       </span>
                                     )}
@@ -675,7 +786,7 @@ function LoDTableInner({
                       </React.Fragment>
                     )
                   })}
-                  {allowHeadings && fields.length > 0 && <InsertHeadingStrip at={fields.length} />}
+                  {allowHeadings && fields.length > 0 && !reorderMode && <InsertHeadingStrip at={fields.length} />}
                    {fields.length === 0 && (
                       <TableRow>
                         <TableCell colSpan={hideDate ? 3 : 4} className="h-24 text-center text-muted-foreground p-0">
@@ -686,6 +797,11 @@ function LoDTableInner({
                 </TableBody>
               </SortableContext>
             </Table>
+            <DragOverlay dropAnimation={null}>
+              {activeDragPreview ? (
+                <DragPreviewChip badge={activeDragPreview.badge} snippet={activeDragPreview.snippet} />
+              ) : null}
+            </DragOverlay>
           </DndContext>
         </ClientSideDnd>
       </div>
@@ -713,39 +829,6 @@ function LoDTableInner({
              Add Heading
            </Button>
          )}
-         <Button
-           type="button"
-           variant="ghost"
-           size="sm"
-           className="h-7 text-xs text-muted-foreground hover:text-foreground gap-1.5 px-2 cursor-pointer"
-           title="Borrow dates and annexures from another project"
-           onClick={() => window.dispatchEvent(new CustomEvent("drafto-open-import-dialog"))}
-         >
-           <FileUp className="h-3.5 w-3.5" />
-           Borrow List of Dates
-         </Button>
-         <Button
-           type="button"
-           variant="ghost"
-           size="sm"
-           className="h-7 text-xs text-muted-foreground hover:text-foreground gap-1.5 px-2 cursor-pointer"
-           title="View all annexures, missing PDFs, preview and drag-drop attach"
-           onClick={() => window.dispatchEvent(new CustomEvent("drafto-open-annexure-drawer"))}
-         >
-           <FolderKanban className="h-3.5 w-3.5" />
-           Annexures
-         </Button>
-         <Button
-           type="button"
-           variant="ghost"
-           size="sm"
-           className="h-7 text-xs text-muted-foreground hover:text-foreground gap-1.5 px-2 cursor-pointer"
-           title="Split a single combined PDF bundle into separate annexures"
-           onClick={() => window.dispatchEvent(new CustomEvent("drafto-open-pdf-splitter"))}
-         >
-           <Scissors className="h-3.5 w-3.5" />
-           Split PDF Bundle
-         </Button>
        </div>
     </div>
   )

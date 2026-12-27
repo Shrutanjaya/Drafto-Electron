@@ -10,7 +10,7 @@
  *   3. macOS textutil + Electron printToPDF  (built-in, no external tools needed;
  *      lower formatting fidelity but always available)
  */
-const { exec } = require("child_process");
+const { exec, spawn } = require("child_process");
 const { promisify } = require("util");
 const path = require("path");
 const fs = require("fs");
@@ -192,4 +192,227 @@ async function convertWithDocx2Pdf(docxPath, pdfPath, { pythonCommand, pythonScr
   throw new Error(msg);
 }
 
-module.exports = { convertWithDocx2Pdf };
+// ---------------------------------------------------------------------------
+// Helper: Batched LibreOffice headless conversion (single soffice boot)
+// ---------------------------------------------------------------------------
+async function convertBatchWithSoffice(items, sofficeCommand, onItemDone) {
+  if (!sofficeCommand || !fs.existsSync(sofficeCommand)) {
+    throw new Error("LibreOffice (soffice) was not found.");
+  }
+  if (!items.length) return;
+
+  const outDir = path.dirname(items[0].pdfPath);
+  const profileDir = path.join(os.tmpdir(), `drafto_lo_batch_${Date.now()}_${Math.random().toString(36).slice(2)}`);
+  const profileUrl = "file:///" + profileDir.replace(/\\/g, "/");
+  const args = [
+    `-env:UserInstallation=${profileUrl}`,
+    "--headless",
+    "--norestore",
+    "--convert-to",
+    "pdf",
+    "--outdir",
+    outDir,
+    ...items.map((it) => it.docxPath),
+  ];
+
+  try {
+    await new Promise((resolve, reject) => {
+      const child = spawn(sofficeCommand, args, { windowsHide: true });
+      let stderr = "";
+      const timer = setTimeout(() => {
+        try { child.kill(); } catch {}
+        reject(new Error("LibreOffice batch conversion timed out."));
+      }, Math.max(120000, items.length * 30000));
+
+      child.stderr.on("data", (chunk) => { stderr += chunk.toString(); });
+      child.on("error", (err) => { clearTimeout(timer); reject(err); });
+      child.on("close", (code) => {
+        clearTimeout(timer);
+        if (code === 0) resolve();
+        else reject(new Error(`LibreOffice batch exited with code ${code}: ${stderr.trim()}`));
+      });
+    });
+  } finally {
+    try { fs.rmSync(profileDir, { recursive: true, force: true }); } catch {}
+  }
+
+  for (const it of items) {
+    const stem = path.basename(it.docxPath, path.extname(it.docxPath));
+    const produced = path.join(outDir, stem + ".pdf");
+    if (fs.existsSync(produced)) {
+      if (produced !== it.pdfPath) fs.renameSync(produced, it.pdfPath);
+      if (typeof onItemDone === "function") onItemDone(it.id);
+    }
+  }
+}
+
+/**
+ * Convert multiple DOCX files to PDF in ONE Word (Windows) or ONE LibreOffice
+ * session, streaming per-document progress via `onItemDone(id)`.
+ *
+ * Each item in `items` must have `{ id, docxPath, pdfPath }`.
+ * Returns a Map<id, { ok: boolean, error?: string }>.
+ */
+async function convertBatchWithDocx2Pdf(items, { pythonCommand, pythonScriptsPath, sofficeCommand, onItemDone } = {}) {
+  const status = new Map();
+  for (const it of items) status.set(it.id, { ok: false, error: undefined });
+  if (!items.length) return status;
+
+  const markOk = (id) => {
+    const prev = status.get(id);
+    if (!prev || !prev.ok) {
+      status.set(id, { ok: true });
+      if (typeof onItemDone === "function") {
+        try { onItemDone(id); } catch {}
+      }
+    }
+  };
+
+  if (process.platform === "darwin") {
+    if (sofficeCommand && fs.existsSync(sofficeCommand)) {
+      try {
+        await convertBatchWithSoffice(items, sofficeCommand, markOk);
+      } catch (e) {
+        console.warn("[PDF Batch] macOS soffice batch failed, falling back per-item:", e.message);
+      }
+    }
+    // Fallback for any unconverted items on macOS
+    for (const it of items) {
+      if (fs.existsSync(it.pdfPath) && fs.statSync(it.pdfPath).size > 0) {
+        markOk(it.id);
+        continue;
+      }
+      try {
+        await convertWithDocx2Pdf(it.docxPath, it.pdfPath, { pythonCommand, pythonScriptsPath, sofficeCommand });
+        if (fs.existsSync(it.pdfPath)) markOk(it.id);
+      } catch (e) {
+        status.set(it.id, { ok: false, error: e.message });
+      }
+    }
+    return status;
+  }
+
+  // ── Windows / Linux ──────────────────────────────────────────────────────
+  const pyCmd = pythonCommand || "python";
+  const scriptPath = path.join(pythonScriptsPath || "", "convert_to_pdf.py");
+
+  if (fs.existsSync(scriptPath)) {
+    const manifestPath = path.join(
+      path.dirname(items[0].docxPath),
+      `_batch_manifest_${Date.now()}.json`
+    );
+    const manifestData = items.map((it) => ({
+      id: it.id,
+      docx: it.docxPath,
+      pdf: it.pdfPath,
+    }));
+    fs.writeFileSync(manifestPath, JSON.stringify(manifestData), "utf8");
+
+    try {
+      await new Promise((resolve) => {
+        const child = spawn(pyCmd, [scriptPath, "--batch", manifestPath], {
+          windowsHide: true,
+        });
+        let stdoutBuf = "";
+        let stderrBuf = "";
+        const timeoutMs = Math.max(120000, items.length * 45000);
+        const timer = setTimeout(() => {
+          try { child.kill(); } catch {}
+          resolve();
+        }, timeoutMs);
+
+        const processLine = (line) => {
+          const trimmed = line.trim();
+          if (!trimmed) return;
+          if (trimmed.startsWith("ITEM_OK:")) {
+            const id = trimmed.slice("ITEM_OK:".length);
+            markOk(id);
+          } else if (trimmed.startsWith("ITEM_ERR:")) {
+            const rest = trimmed.slice("ITEM_ERR:".length);
+            const sep = rest.indexOf(":");
+            const id = sep >= 0 ? rest.slice(0, sep) : rest;
+            const err = sep >= 0 ? rest.slice(sep + 1) : "Word conversion failed";
+            if (!status.get(id)?.ok) {
+              status.set(id, { ok: false, error: err });
+            }
+          }
+        };
+
+        child.stdout.on("data", (chunk) => {
+          stdoutBuf += chunk.toString();
+          let nl;
+          while ((nl = stdoutBuf.indexOf("\n")) >= 0) {
+            processLine(stdoutBuf.slice(0, nl));
+            stdoutBuf = stdoutBuf.slice(nl + 1);
+          }
+        });
+        child.stderr.on("data", (chunk) => {
+          stderrBuf += chunk.toString();
+        });
+        child.on("error", (err) => {
+          clearTimeout(timer);
+          console.warn("[PDF Batch] Python Word spawn error:", err.message);
+          resolve();
+        });
+        child.on("close", (code) => {
+          clearTimeout(timer);
+          if (stdoutBuf.trim()) processLine(stdoutBuf);
+          if (code !== 0 && stderrBuf.trim()) {
+            console.warn("[PDF Batch] Python Word stderr:", stderrBuf.trim());
+          }
+          resolve();
+        });
+      });
+    } finally {
+      try { fs.unlinkSync(manifestPath); } catch {}
+    }
+  }
+
+  // Reconcile disk outputs and collect any items that still need fallback
+  const remaining = [];
+  for (const it of items) {
+    if (fs.existsSync(it.pdfPath) && fs.statSync(it.pdfPath).size > 0) {
+      markOk(it.id);
+    } else {
+      remaining.push(it);
+    }
+  }
+
+  // Batched LibreOffice fallback for any remaining items
+  if (remaining.length > 0 && sofficeCommand && fs.existsSync(sofficeCommand)) {
+    try {
+      await convertBatchWithSoffice(remaining, sofficeCommand, markOk);
+    } catch (e) {
+      console.warn("[PDF Batch] LibreOffice batch fallback failed:", e.message);
+      for (const it of remaining) {
+        if (fs.existsSync(it.pdfPath) && fs.statSync(it.pdfPath).size > 0) {
+          markOk(it.id);
+        } else {
+          const prevErr = status.get(it.id)?.error;
+          status.set(it.id, {
+            ok: false,
+            error: prevErr
+              ? `Microsoft Word: ${prevErr}\nLibreOffice: ${e.message}`
+              : `LibreOffice: ${e.message}`,
+          });
+        }
+      }
+    }
+  }
+
+  // Final check for every remaining item
+  for (const it of remaining) {
+    if (fs.existsSync(it.pdfPath) && fs.statSync(it.pdfPath).size > 0) {
+      markOk(it.id);
+    } else if (!status.get(it.id)?.error) {
+      status.set(it.id, {
+        ok: false,
+        error: "Microsoft Word could not be automated and LibreOffice was not available.",
+      });
+    }
+  }
+
+  return status;
+}
+
+module.exports = { convertWithDocx2Pdf, convertBatchWithDocx2Pdf };

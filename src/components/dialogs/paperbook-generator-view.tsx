@@ -58,6 +58,8 @@ export interface PaperbookItem {
   id: string;
   label?: string;
   sNo: string | number;
+  /** Optional custom label for the missing-upload button (defaults to "Upload", e.g. "Upload Affidavit") */
+  uploadLabel?: string;
   particulars: React.ReactNode;
   notes?: (string | PaperbookNote)[];
   tooltip?: React.ReactNode;
@@ -204,7 +206,7 @@ function ActionPill({ item }: { item: PaperbookItem }) {
                 className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium transition-colors border leading-tight select-none whitespace-nowrap shrink-0 cursor-pointer border-red-500/40 bg-red-500/10 text-red-600 dark:text-red-400 hover:bg-red-500/20"
               >
                 <AlertCircle className="h-2.5 w-2.5 shrink-0" />
-                <span>Upload</span>
+                <span>{item.uploadLabel || "Upload"}</span>
               </button>
             </TooltipTrigger>
             <TooltipContent side="top" className="max-w-[280px] text-xs">
@@ -225,7 +227,7 @@ function ActionPill({ item }: { item: PaperbookItem }) {
                 className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium transition-colors border leading-tight select-none whitespace-nowrap shrink-0 cursor-pointer border-yellow-500/40 bg-yellow-500/10 text-yellow-600 dark:text-yellow-400 hover:bg-yellow-500/20"
               >
                 <AlertCircle className="h-2.5 w-2.5 shrink-0" />
-                <span>Upload</span>
+                <span>{item.uploadLabel || "Upload"}</span>
               </button>
             </TooltipTrigger>
             <TooltipContent side="top" className="max-w-[280px] text-xs">
@@ -473,9 +475,9 @@ export function PaperbookGeneratorView({
               )}
               <span className="truncate">
                 {overallStatus === "mandatory"
-                  ? `Not ready — ${mandatoryMissing.length} item${
+                  ? `Missing ${mandatoryMissing.length} required item${
                       mandatoryMissing.length === 1 ? "" : "s"
-                    } needed before you can generate.`
+                    } — you can still generate a draft paperbook with placeholders.`
                   : overallStatus === "optional"
                   ? `Ready to generate — ${optionalMissing.length} optional upload${
                       optionalMissing.length === 1 ? "" : "s"

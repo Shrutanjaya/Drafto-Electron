@@ -10,12 +10,16 @@ import {
   type WpFiledByLayoutItem,
 } from "@/lib/wp/wp-settings";
 
+import { readStoredSignature } from "@/lib/signature-storage";
+
 const KEY = "drafto-settings";
 
 function readSettings(): any {
   if (typeof window === "undefined") return {};
   try {
-    return JSON.parse(window.localStorage.getItem(KEY) || "{}");
+    const parsed = JSON.parse(window.localStorage.getItem(KEY) || "{}");
+    parsed.oaSignaturePng = readStoredSignature("oaSignaturePng", parsed.oaSignaturePng);
+    return parsed;
   } catch {
     return {};
   }

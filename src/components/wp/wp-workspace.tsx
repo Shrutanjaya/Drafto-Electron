@@ -3,8 +3,7 @@
 import React, { useState, useEffect, useRef, useMemo } from "react";
 import { useFormContext, useFieldArray } from "react-hook-form";
 import { useDerivedFormState } from "@/hooks/use-derived-form-state";
-import { useStickyState } from "@/hooks/useStickyState";
-import { Sparkles, PlusCircle, Columns2, Columns3, LayoutList, ListPlus, RotateCcw, Maximize2, Minimize2, ArrowRight } from "lucide-react";
+import { PlusCircle, LayoutList, RotateCcw } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { DraftoProject } from "@/lib/schema";
 import { customIaSchema } from "@/lib/schema";
@@ -27,102 +26,27 @@ import { AamTable } from "@/components/custom/aam-table";
 import { BadhiyaBox } from "@/components/custom/badhiya-box";
 import { EditorProvider } from "@/components/custom/editor-provider";
 import { EditorToolbar } from "@/components/custom/editor-toolbar";
-import { SectionPillStrip } from "@/components/custom/section-pill-strip";
+import { PetitionPaneWorkspace, type WorkspaceSectionDef } from "@/components/custom/petition-pane-workspace";
+import {
+  ApplicationSheet,
+  ApplicationHeader,
+  ApplicationInputCard,
+} from "@/components/custom/application-sheet";
 import { SectionPageStats } from "@/components/custom/section-page-stats";
 import { DateInput } from "@/components/custom/date-input";
-import { getSettings } from "@/components/dialogs/settings-dialog";
 import { UseFirstPartyButton } from "@/components/custom/use-first-party-button";
 import { getWpFiledBy } from "@/lib/wp/wp-settings";
 import { countParties, getPartyGrammar, adaptPartyText } from "@/lib/party-grammar";
 import { MayurButton } from "@/components/custom/mayur-button";
-import { SectionTunePopover } from "@/components/custom/section-tune-popover";
 import { FIND_REVEAL_EVENT, getPendingReveal } from "@/lib/find-reveal";
 
-// ── Header for modular pane in High Court Writ Petitions ────────────────────
-function WpPaneHeader({
-  paneIndex,
-  section,
-  onSelectSection,
-  sections,
-  isMaximized,
-  onToggleMaximize,
-}: {
-  paneIndex: number;
-  section: EditorSection;
-  onSelectSection: (section: EditorSection) => void;
-  sections: { id: EditorSection; label: string; active: boolean }[];
-  isMaximized: boolean;
-  onToggleMaximize: () => void;
-}) {
-  const current = sections.find((s) => s.id === section);
-  const mayurSecMap: Record<EditorSection, string> = {
-    synopsis: "synopsis",
-    listOfDates: "lod",
-    reliefs: "reliefs",
-    facts: "facts",
-    grounds: "grounds",
-  };
-
-  return (
-    <div className="flex items-center justify-between gap-1 pb-1 mb-1 border-b border-border/50 shrink-0 min-w-0 overflow-hidden">
-      <div className="flex items-center gap-1.5 min-w-0 overflow-hidden">
-        <Select value={section} onValueChange={(v) => onSelectSection(v as EditorSection)}>
-          <SelectTrigger className="h-7 text-xs font-semibold px-2 py-0 border-0 bg-transparent hover:bg-muted/60 shadow-none gap-1.5 focus:ring-0 w-auto min-w-0 max-w-full cursor-pointer">
-            <span className="flex items-center gap-1.5 truncate">
-              <span
-                className={cn(
-                  "h-2 w-2 rounded-full flex-shrink-0 transition-colors",
-                  current?.active ? "bg-green-500" : "bg-muted-foreground/30"
-                )}
-              />
-              <SelectValue />
-            </span>
-          </SelectTrigger>
-          <SelectContent className="text-xs">
-            {sections.map((s) => (
-              <SelectItem key={s.id} value={s.id} className="cursor-pointer">
-                <div className="flex items-center gap-2">
-                  <span
-                    className={cn(
-                      "h-2 w-2 rounded-full flex-shrink-0",
-                      s.active ? "bg-green-500" : "bg-muted-foreground/30"
-                    )}
-                  />
-                  <span>{s.label}</span>
-                </div>
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-
-        {mayurSecMap[section] && <MayurButton section={mayurSecMap[section]} />}
-      </div>
-
-      <div className="flex items-center gap-0.5 shrink-0">
-        {section === "reliefs" && (
-          <SectionTunePopover preset="reliefs-wp" court="wp" title="Writ Title & Reliefs style" />
-        )}
-        {(section === "synopsis" || section === "grounds" || section === "facts") && (
-          <SectionTunePopover preset="quotes" court="wp" title="Quote & spacing settings" />
-        )}
-        {section === "listOfDates" && (
-          <SectionTunePopover preset="lod" court="wp" title="List of Dates settings" />
-        )}
-        <Button
-          type="button"
-          data-ro-nav
-          variant="ghost"
-          size="icon"
-          className="h-6 w-6 text-muted-foreground hover:text-foreground cursor-pointer"
-          title={isMaximized ? "Restore split view" : "Maximize this pane"}
-          onClick={onToggleMaximize}
-        >
-          {isMaximized ? <Minimize2 className="h-3 w-3" /> : <Maximize2 className="h-3 w-3" />}
-        </Button>
-      </div>
-    </div>
-  );
-}
+const stripHtml = (s: unknown) => String(s ?? "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+const hasSubstantiveRelief = (rows: any[] | undefined): boolean =>
+  Array.isArray(rows) &&
+  rows.some((r: any) => {
+    const plain = stripHtml(r?.particulars);
+    return plain.length > 0 && !/^pass\s+(any\s+)?such\s+other/i.test(plain);
+  });
 
 function NavRow({ label, active, selected, onClick }: { label: string; active: boolean; selected: boolean; onClick: () => void }) {
   return (
@@ -182,10 +106,12 @@ export function WpWorkspace() {
     return {
       isIoWrit: wpIsIoWrit(vals),
       annexureMode: ((vals.wp as any)?.annexureMode || "lod") as "lod" | "facts",
-      synopsisActive: !!String(vals.synopsis ?? "").trim(),
+      synopsisActive: stripHtml(vals.synopsis).length > 0,
       lodActive: hasLoD(vals.listOfDates),
-      reliefsActive: hasAam(vals.wp?.reliefs),
-      factsActive: (Array.isArray(factsRows) && factsRows.length > 0) || !!String(vals.wp?.facts ?? "").trim(),
+      reliefsActive: hasSubstantiveRelief(vals.wp?.reliefs),
+      factsActive:
+        (Array.isArray(factsRows) && factsRows.some((r: any) => stripHtml(r?.event).length > 0)) ||
+        stripHtml(vals.wp?.facts).length > 0,
       groundsActive: hasAam(vals.grounds),
       petitionerCount: countParties(vals.petitioners),
       respondentCount: countParties(vals.respondents),
@@ -217,83 +143,6 @@ export function WpWorkspace() {
     prelimDeponentReady,
   } = derived;
 
-  // Modular 2-pane / 3-pane state for High Court Writ Petitions
-  const defaultWpSlots: [EditorSection, EditorSection, EditorSection] = [
-    "listOfDates",
-    "grounds",
-    "synopsis",
-  ];
-
-  const [paneCount, setPaneCount] = useStickyState<2 | 3>("wp-tab-pane-count", getSettings().defaultPanes ?? 3);
-  const [paneSlots, setPaneSlots] = useStickyState<[EditorSection, EditorSection, EditorSection]>(
-    "wp-tab-pane-slots",
-    defaultWpSlots
-  );
-  const [maximizedPane, setMaximizedPane] = useState<number | null>(null);
-
-  // Sequences for "View Next" cycling (5 sections)
-  const twoPaneSets: [EditorSection, EditorSection][] = useMemo(() => [
-    ["listOfDates", "synopsis"],
-    ["grounds", "facts"],
-    ["reliefs", "listOfDates"],
-  ], []);
-
-  const threePaneSets: [EditorSection, EditorSection, EditorSection][] = useMemo(() => [
-    ["listOfDates", "grounds", "synopsis"],
-    ["facts", "reliefs", "grounds"],
-  ], []);
-
-  const handleTogglePaneCount = () => {
-    const nextCount: 2 | 3 = paneCount === 3 ? 2 : 3;
-    setPaneCount(nextCount);
-    setMaximizedPane(null);
-    if (nextCount === 2) {
-      const current = [paneSlots[0], paneSlots[1]];
-      const match = twoPaneSets.some(([a, b]) => a === current[0] && b === current[1]);
-      if (!match) {
-        const [s0, s1] = twoPaneSets[0];
-        setPaneSlots((prev) => [s0, s1, prev[2]]);
-      }
-    } else {
-      const match = threePaneSets.some(([a, b, c]) => a === paneSlots[0] && b === paneSlots[1] && c === paneSlots[2]);
-      if (!match) {
-        setPaneSlots(threePaneSets[0]);
-      }
-    }
-  };
-
-  const handleViewNext = () => {
-    setMaximizedPane(null);
-    if (paneCount === 2) {
-      const current = [paneSlots[0], paneSlots[1]];
-      const matchIdx = twoPaneSets.findIndex(
-        ([a, b]) => a === current[0] && b === current[1]
-      );
-      const nextIdx = (matchIdx + 1) % twoPaneSets.length;
-      const [s0, s1] = twoPaneSets[nextIdx];
-      setPaneSlots((prev) => [s0, s1, prev[2]]);
-    } else {
-      const matchIdx = threePaneSets.findIndex(
-        ([a, b, c]) => a === paneSlots[0] && b === paneSlots[1] && c === paneSlots[2]
-      );
-      const nextIdx = (matchIdx + 1) % threePaneSets.length;
-      const [s0, s1, s2] = threePaneSets[nextIdx];
-      setPaneSlots([s0, s1, s2]);
-    }
-  };
-
-  const handleSelectPane = (paneIndex: number, newSection: EditorSection) => {
-    setPaneSlots((prev) => {
-      const next = [...prev] as [EditorSection, EditorSection, EditorSection];
-      const maxSlots = paneCount;
-      const existingIndex = next.slice(0, maxSlots).findIndex((s, idx) => s === newSection && idx !== paneIndex);
-      if (existingIndex !== -1) {
-        next[existingIndex] = next[paneIndex];
-      }
-      next[paneIndex] = newSection;
-      return next;
-    });
-  };
   const [wpTab, setWpTab] = useState<"preliminary" | "petition" | "cms">(() => {
     const vals = form.getValues();
     const hasParties = Boolean(
@@ -308,7 +157,7 @@ export function WpWorkspace() {
     setWpTab(next);
     setVisitedTabs((prev) => (prev.has(next) ? prev : new Set(prev).add(next)));
   };
-  const [prelim, setPrelim] = useStickyState<"parties" | "details" | "disclosures" | "advocate" | "deponent">("wp-prelim-section", "parties");
+  const [prelim, setPrelim] = useState<"parties" | "details" | "disclosures" | "advocate" | "deponent">("parties");
   const [cmSection, setCmSection] = useState<"stay" | "lengthySynopsis" | "exemptionCopies" | "custom">(() => {
     const cms = form.getValues("wp.cms");
     const customList = form.getValues("wp.customCms") || [];
@@ -330,13 +179,6 @@ export function WpWorkspace() {
         setPrelim(p.subSection as any);
       } else if (p.tab === "cms" && p.subSection) {
         setCmSection(p.subSection as any);
-      } else if (p.tab === "petition" && p.section) {
-        const sec = p.section as EditorSection;
-        setPaneSlots((prev) => {
-          if (prev.slice(0, paneCount).includes(sec)) return prev;
-          return [sec, prev[1], prev[2]];
-        });
-        setMaximizedPane(null);
       }
     };
     const wpTabOrder: ("preliminary" | "petition" | "cms")[] = ["preliminary", "petition", "cms"];
@@ -346,14 +188,28 @@ export function WpWorkspace() {
         handleWpTabChange(wpTabOrder[idx]);
       }
     };
+    const onProjectReset = () => {
+      const vals = form.getValues();
+      const hasParties = Boolean(
+        vals?.petitioners?.some((p) => p?.name?.trim()) ||
+        vals?.respondents?.some((r) => r?.name?.trim()) ||
+        vals?.synopsis?.trim()
+      );
+      const landing = hasParties ? "petition" : "preliminary";
+      setWpTab(landing);
+      setVisitedTabs(new Set([landing]));
+      setPrelim("parties");
+    };
     window.addEventListener(FIND_REVEAL_EVENT, applyPending);
     window.addEventListener("drafto-switch-tab", onSwitchTab);
+    window.addEventListener("drafto-reset-history", onProjectReset);
     applyPending();
     return () => {
       window.removeEventListener(FIND_REVEAL_EVENT, applyPending);
       window.removeEventListener("drafto-switch-tab", onSwitchTab);
+      window.removeEventListener("drafto-reset-history", onProjectReset);
     };
-  }, [paneCount, setPaneSlots]);
+  }, [form]);
 
   // Auto-sync unedited preset CM body/prayer sentences between singular/plural when party counts change
   const partyGrammarSyncedRef = useRef(false);
@@ -404,17 +260,7 @@ export function WpWorkspace() {
     )} />
   );
 
-  const lodEditor = (
-    <div className="space-y-2">
-      <FormField control={form.control} name="wp.splitSynopsisAndLod" render={({ field }) => (
-        <div className="flex items-center gap-2">
-          <Checkbox id="wp-split" checked={field.value} onCheckedChange={field.onChange} />
-          <label htmlFor="wp-split" className="text-xs">Start List of Dates on a fresh page</label>
-        </div>
-      )} />
-      <LoDTable hideAnnexures={annexureMode === "facts"} />
-    </div>
-  );
+  const lodEditor = <LoDTable hideAnnexures={annexureMode === "facts"} />;
 
   const reliefsEditor = (
     <div className="space-y-2">
@@ -426,7 +272,7 @@ export function WpWorkspace() {
   );
 
   const factsEditor = (
-    <div className="space-y-2">
+    <div className="space-y-2 min-w-0">
       <FactsSection />
     </div>
   );
@@ -440,145 +286,64 @@ export function WpWorkspace() {
     facts: factsEditor,
     grounds: groundsEditor,
   };
-  const editorLabels: [EditorSection, string][] = [
-    ["synopsis", "Synopsis"],
-    ["listOfDates", "List of Dates"],
-    ["reliefs", "Reliefs"],
-    ["facts", "Facts"],
-    ["grounds", "Grounds"],
-  ];
 
-  const editorSectionsList: { id: EditorSection; label: string; active: boolean }[] = [
-    { id: "listOfDates", label: "List of Dates", active: active.listOfDates },
-    { id: "grounds", label: "Grounds", active: active.grounds },
-    { id: "synopsis", label: "Synopsis", active: active.synopsis },
-    { id: "facts", label: "Facts", active: active.facts },
-    { id: "reliefs", label: "Reliefs", active: active.reliefs },
-  ];
+  const editorSectionsList = useMemo<WorkspaceSectionDef<EditorSection>[]>(
+    () => [
+      {
+        id: "listOfDates",
+        label: "List of Dates",
+        active: active.listOfDates,
+        mayurSection: "lod",
+        docxExport: { action: "wp-slod", tooltip: "Download Synopsis & List of Dates (.docx)" },
+        tune: { preset: "lod", court: "wp", title: "List of Dates settings" },
+      },
+      {
+        id: "grounds",
+        label: "Grounds",
+        active: active.grounds,
+        mayurSection: "grounds",
+        docxExport: { action: "wp-petition", tooltip: "Download Writ Petition (.docx)" },
+        tune: { preset: "grounds", court: "wp", title: "Grounds settings" },
+      },
+      {
+        id: "synopsis",
+        label: "Synopsis",
+        active: active.synopsis,
+        mayurSection: "synopsis",
+        docxExport: { action: "wp-slod", tooltip: "Download Synopsis & List of Dates (.docx)" },
+        tune: { preset: "quotes", court: "wp", title: "Quote & spacing settings" },
+      },
+      {
+        id: "facts",
+        label: "Facts",
+        active: active.facts,
+        mayurSection: "facts",
+        docxExport: { action: "wp-petition", tooltip: "Download Writ Petition (.docx)" },
+        tune: { preset: "facts", court: "wp", title: "Facts settings" },
+      },
+      {
+        id: "reliefs",
+        label: "Reliefs",
+        active: active.reliefs,
+        mayurSection: "reliefs",
+        docxExport: { action: "wp-petition", tooltip: "Download Writ Petition (.docx)" },
+        tune: { preset: "reliefs-wp", court: "wp", title: "Writ Title & Reliefs style" },
+      },
+    ],
+    [active.listOfDates, active.grounds, active.synopsis, active.facts, active.reliefs]
+  );
 
-  // ── Petition tab (modular 2-pane or 3-pane workspace) ───────────────────────
+  // ── Petition tab (collapsible section rail + drag-and-drop panes) ───────────
   const petitionTab = (
-    <EditorProvider>
-      <div className={cn("flex flex-col", PANEL_H)}>
-        <div className="mb-1 flex items-center gap-1.5">
-          {/* Panes Switch Button: 1-click toggle between 3 Panes and 2 Panes */}
-          <Button
-            data-ro-nav
-            variant="outline"
-            size="sm"
-            onClick={handleTogglePaneCount}
-            className="h-8 text-xs gap-1.5 px-2.5 font-normal cursor-pointer select-none"
-            title={paneCount === 3 ? "Click to switch to 2 Panes" : "Click to switch to 3 Panes"}
-          >
-            {paneCount === 3 ? (
-              <>
-                <Columns3 className="h-3.5 w-3.5 text-muted-foreground" />
-                <span>3 Panes</span>
-              </>
-            ) : (
-              <>
-                <Columns2 className="h-3.5 w-3.5 text-muted-foreground" />
-                <span>2 Panes</span>
-              </>
-            )}
-          </Button>
-
-          {/* Visible Section Pill Strip (replaces opaque View Next cycling) */}
-          <SectionPillStrip
-            sections={editorSectionsList.map((s) => ({
-              ...s,
-              shortLabel: s.id === "listOfDates" ? "LoD" : s.label,
-            }))}
-            openSections={paneSlots.slice(0, paneCount)}
-            maximizedSection={maximizedPane !== null ? paneSlots[maximizedPane] : null}
-            onSelectSection={(sec) => {
-              if (maximizedPane !== null) {
-                const idx = paneSlots.indexOf(sec);
-                if (idx !== -1) setMaximizedPane(idx);
-                else handleSelectPane(maximizedPane, sec);
-                return;
-              }
-              if (paneSlots.slice(0, paneCount).includes(sec)) return;
-              handleSelectPane(paneCount - 1, sec);
-            }}
-          />
-
-          <SectionPageStats court="wp" />
-          <div className="flex-grow" />
-          <EditorToolbar />
-        </div>
-
-        {maximizedPane !== null ? (
-          <div className="flex-grow rounded-lg border p-1.5 flex flex-col min-h-0 bg-card">
-            <WpPaneHeader
-              paneIndex={maximizedPane}
-              section={paneSlots[maximizedPane]}
-              onSelectSection={(s) => handleSelectPane(maximizedPane, s)}
-              sections={editorSectionsList}
-              isMaximized={true}
-              onToggleMaximize={() => setMaximizedPane(null)}
-            />
-            <div key={paneSlots[maximizedPane]} className="flex-grow overflow-auto min-h-0 pt-1">
-              {editorContent[paneSlots[maximizedPane]]}
-            </div>
-          </div>
-        ) : (
-          <ResizablePanelGroup direction="horizontal" className="flex-grow rounded-lg border overflow-hidden">
-            <ResizablePanel id="wp-p0" order={1} defaultSize={paneCount === 2 ? 50 : 42} minSize={20} className="min-w-0 overflow-hidden">
-              <div className="flex flex-col h-full p-1.5 min-w-0 overflow-hidden">
-                <WpPaneHeader
-                  paneIndex={0}
-                  section={paneSlots[0]}
-                  onSelectSection={(s) => handleSelectPane(0, s)}
-                  sections={editorSectionsList}
-                  isMaximized={false}
-                  onToggleMaximize={() => setMaximizedPane(0)}
-                />
-                <div key={paneSlots[0]} className="flex-grow overflow-auto min-h-0 pt-1">
-                  {editorContent[paneSlots[0]]}
-                </div>
-              </div>
-            </ResizablePanel>
-            <ResizableHandle withHandle />
-            <ResizablePanel id="wp-p1" order={2} defaultSize={paneCount === 2 ? 50 : 33} minSize={20} className="min-w-0 overflow-hidden">
-              <div className="flex flex-col h-full p-1.5 min-w-0 overflow-hidden">
-                <WpPaneHeader
-                  paneIndex={1}
-                  section={paneSlots[1]}
-                  onSelectSection={(s) => handleSelectPane(1, s)}
-                  sections={editorSectionsList}
-                  isMaximized={false}
-                  onToggleMaximize={() => setMaximizedPane(1)}
-                />
-                <div key={paneSlots[1]} className="flex-grow overflow-auto min-h-0 pt-1">
-                  {editorContent[paneSlots[1]]}
-                </div>
-              </div>
-            </ResizablePanel>
-            {paneCount === 3 && (
-              <>
-                <ResizableHandle withHandle />
-                <ResizablePanel id="wp-p2" order={3} defaultSize={25} minSize={18} className="min-w-0 overflow-hidden">
-                  <div className="flex flex-col h-full p-1.5 min-w-0 overflow-hidden">
-                    <WpPaneHeader
-                      paneIndex={2}
-                      section={paneSlots[2]}
-                      onSelectSection={(s) => handleSelectPane(2, s)}
-                      sections={editorSectionsList}
-                      isMaximized={false}
-                      onToggleMaximize={() => setMaximizedPane(2)}
-                    />
-                    <div key={paneSlots[2]} className="flex-grow overflow-auto min-h-0 pt-1">
-                      {editorContent[paneSlots[2]]}
-                    </div>
-                  </div>
-                </ResizablePanel>
-              </>
-            )}
-          </ResizablePanelGroup>
-        )}
-      </div>
-    </EditorProvider>
+    <PetitionPaneWorkspace<EditorSection>
+      workspaceId="wp"
+      sections={editorSectionsList}
+      defaultOrder={["listOfDates", "grounds", "synopsis"]}
+      revealTab="petition"
+      heightClass={PANEL_H}
+      topBarLeft={<SectionPageStats court="wp" />}
+      renderSection={(sec) => editorContent[sec]}
+    />
   );
 
   // ── Preliminary content ─────────────────────────────────────────────────────
@@ -593,8 +358,8 @@ export function WpWorkspace() {
         <MayurButton section="parties" />
       </div>
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-        <div><p className="mb-1 text-xs font-medium">{petitionerCount > 1 ? "Petitioners" : "Petitioner"}</p><VaadiTable name="petitioners" showPosition={false} showThrough throughPlaceholder={petitionerThrough} compactAdd /></div>
-        <div><p className="mb-1 text-xs font-medium">{respondentCount > 1 ? "Respondents" : "Respondent"}</p><VaadiTable name="respondents" showPosition={false} showThrough throughPlaceholder={respondentThrough} compactAdd /></div>
+        <div><p className="mb-1 text-xs font-medium">{petitionerCount > 1 ? "Petitioners" : "Petitioner"}</p><VaadiTable name="petitioners" showPosition={false} showThrough throughPlaceholder={petitionerThrough} /></div>
+        <div><p className="mb-1 text-xs font-medium">{respondentCount > 1 ? "Respondents" : "Respondent"}</p><VaadiTable name="respondents" showPosition={false} showThrough throughPlaceholder={respondentThrough} /></div>
       </div>
     </div>
   );
@@ -1022,132 +787,171 @@ export function WpWorkspace() {
   // ── Applications content ────────────────────────────────────────────────────
   const cmToggle = (name: any, id: string, label: string) => (
     <FormField control={form.control} name={name} render={({ field }) => (
-      <div className="flex items-center gap-2">
+      <div className="flex items-center gap-1.5">
         <Checkbox id={id} checked={field.value} onCheckedChange={field.onChange} />
-        <label htmlFor={id} className="text-xs">{label}</label>
+        <label htmlFor={id} className="text-xs cursor-pointer">{label}</label>
       </div>
     )} />
   );
   const cmTitle = (name: any, defaultTitle: string) => (
-    <FormField control={form.control} name={name} render={({ field }) => (
-      <div className="space-y-1">
-        <label className="text-xs font-medium">
-          Application Title <span className="font-normal text-muted-foreground">(blank uses standard title)</span>
-        </label>
+    <ApplicationInputCard label="Application Title" hint="(leave blank to use standard title)">
+      <FormField control={form.control} name={name} render={({ field }) => (
         <Textarea {...field} rows={2} placeholder={defaultTitle} className="text-xs" />
-      </div>
-    )} />
+      )} />
+    </ApplicationInputCard>
   );
   const cmBody = (name: any) => (
-    <div className="space-y-1">
-      <div className="flex items-center justify-between">
-        <span className="text-xs font-medium">Body Paragraphs</span>
-        <span className="text-[11px] text-muted-foreground">Opening &amp; good-faith closing added automatically</span>
-      </div>
-      <AamTable name={name} />
-    </div>
+    <ApplicationInputCard label="Body Paragraphs" hint="Opening & good-faith closing added automatically">
+      <AamTable name={name} labelMode="numeric" numericStart={1} />
+    </ApplicationInputCard>
   );
   const cmPrayers = (name: any) => (
-    <div className="space-y-1">
-      <span className="text-xs font-medium block">Prayers</span>
-      <AamTable name={name} />
-    </div>
+    <ApplicationInputCard label="Prayers">
+      <AamTable name={name} labelMode="lower-alpha-parens" />
+    </ApplicationInputCard>
   );
   const stayContent = (
-    <div className="space-y-3">
-      <div className="flex items-center justify-between gap-2">
-        {cmToggle("wp.cms.stay.active", "cm-stay", "Include a CM for Stay of the impugned order")}
-        <MayurButton section="cm:stay" />
-      </div>
+    <ApplicationSheet>
+      <ApplicationHeader
+        title="Application for Stay of Impugned Order"
+        subtitle="Under Section 151 of the Code of Civil Procedure, 1908"
+        right={cmToggle("wp.cms.stay.active", "cm-stay", "Include")}
+      />
       {cmTitle("wp.cms.stay.title", WP_STD_CM_TITLES.stay)}
       {cmBody("wp.cms.stay.body")}
       {cmPrayers("wp.cms.stay.prayers")}
-    </div>
+    </ApplicationSheet>
   );
   const lengthyContent = (
-    <div className="space-y-3">
-      <div className="flex items-center justify-between gap-2">
-        {cmToggle("wp.cms.lengthySynopsis.active", "cm-syn", "Include a CM seeking permission to file a lengthy Synopsis & List of Dates")}
-        <MayurButton section="cm:lengthySynopsis" />
-      </div>
+    <ApplicationSheet>
+      <ApplicationHeader
+        title="Application for Permission to File Lengthy Synopsis & List of Dates"
+        subtitle="Under Section 151 of the Code of Civil Procedure, 1908"
+        right={cmToggle("wp.cms.lengthySynopsis.active", "cm-syn", "Include")}
+      />
       {cmTitle("wp.cms.lengthySynopsis.title", WP_STD_CM_TITLES.lengthySynopsis)}
       {cmBody("wp.cms.lengthySynopsis.body")}
       {cmPrayers("wp.cms.lengthySynopsis.prayers")}
-    </div>
+    </ApplicationSheet>
   );
   const exemptionContent = (
-    <div className="space-y-3">
-      <div className="flex items-center justify-between gap-2">
-        {cmToggle("wp.cms.exemptionCopies.active", "cm-exempt", "Include a CM for exemption from filing certified / legible / true-typed copies")}
-        <MayurButton section="cm:exemptionCopies" />
-      </div>
+    <ApplicationSheet>
+      <ApplicationHeader
+        title="Application for Exemption from Filing Certified / Legible / True-Typed Copies"
+        subtitle="Under Section 151 of the Code of Civil Procedure, 1908"
+        right={cmToggle("wp.cms.exemptionCopies.active", "cm-exempt", "Include")}
+      />
       {cmTitle("wp.cms.exemptionCopies.title", WP_STD_CM_TITLES.exemptionCopies)}
       {cmBody("wp.cms.exemptionCopies.body")}
       {cmPrayers("wp.cms.exemptionCopies.prayers")}
-    </div>
+    </ApplicationSheet>
   );
   const customContent = (
-    <div className="space-y-2">
-      <div className="flex items-center justify-between">
-        <span className="text-xs font-medium">Custom CMs</span>
-        <Button type="button" size="sm" variant="outline" onClick={() => customCms.append(customIaSchema.parse({}))}>
-          <PlusCircle className="mr-1 h-3.5 w-3.5" />Add
-        </Button>
-      </div>
+    <ApplicationSheet>
+      <ApplicationHeader
+        title="Custom Civil Miscellaneous Applications"
+        subtitle="Add any additional CM beyond the three standard applications (each carries its own A-series annexures)"
+        right={
+          <Button type="button" size="sm" variant="outline" className="h-7 text-xs cursor-pointer" onClick={() => customCms.append(customIaSchema.parse({}))}>
+            <PlusCircle className="mr-1 h-3.5 w-3.5" />Add CM
+          </Button>
+        }
+      />
       {customCms.fields.length === 0
-        ? <p className="text-xs text-muted-foreground">No custom applications. Add one for any CM beyond the three standard ones (each gets its own A-series annexures).</p>
+        ? <p className="text-xs text-muted-foreground py-4 text-center">No custom applications added yet.</p>
         : <div className="space-y-3">{customCms.fields.map((f, i) => (
-            <div key={f.id} className="space-y-1">
-              <div className="flex items-center justify-end">
-                <MayurButton section={`cm:custom:${i}`} label={`Custom CM #${i + 1}`} />
-              </div>
+            <ApplicationInputCard
+              key={f.id}
+              label={`Custom CM #${i + 1}`}
+              right={<MayurButton section={`cm:custom:${i}`} label={`Custom CM #${i + 1}`} />}
+            >
               <CustomIaCard index={i} basePath={`wp.customCms.${i}`} para2Label="This application is being filed praying that…" onRemove={() => customCms.remove(i)} />
-            </div>
+            </ApplicationInputCard>
           ))}</div>}
-    </div>
+    </ApplicationSheet>
   );
-  const cmNav: { id: typeof cmSection; label: string; active: boolean; content: React.ReactNode }[] = [
-    // Available once an annexure is marked as the impugned order (or the
-    // application is already switched on) — see wpIsIoWrit.
-    ...(isIoWrit ? [{ id: "stay" as const, label: "Stay of Impugned Order", active: derived.cmStayActive, content: stayContent }] : []),
-    { id: "lengthySynopsis", label: "Lengthy Synopsis", active: derived.cmLengthyActive, content: lengthyContent },
-    { id: "exemptionCopies", label: "Exemption of Copies", active: derived.cmExemptionActive, content: exemptionContent },
-    { id: "custom", label: "Custom CMs", active: customCms.fields.length > 0, content: customContent },
-  ];
-  const cmActive = cmNav.find(c => c.id === cmSection) ?? cmNav[0];
+  const cmSections = useMemo<WorkspaceSectionDef<"stay" | "lengthySynopsis" | "exemptionCopies" | "custom">[]>(() => [
+    {
+      id: "stay",
+      label: "Stay of Impugned Order",
+      active: derived.cmStayActive,
+      included: derived.cmStayActive,
+      locked: !isIoWrit,
+      lockedReason: "Mark at least one annexure as an Impugned Order (IO) to enable Stay CM.",
+      mayurSection: "cm:stay",
+    },
+    {
+      id: "lengthySynopsis",
+      label: "Lengthy Synopsis",
+      active: derived.cmLengthyActive,
+      included: derived.cmLengthyActive,
+      mayurSection: "cm:lengthySynopsis",
+    },
+    {
+      id: "exemptionCopies",
+      label: "Exemption of Copies",
+      active: derived.cmExemptionActive,
+      included: derived.cmExemptionActive,
+      mayurSection: "cm:exemptionCopies",
+    },
+    {
+      id: "custom",
+      label: "Custom CMs",
+      active: customCms.fields.length > 0,
+      included: customCms.fields.length > 0,
+      badge: customCms.fields.length > 0 ? String(customCms.fields.length) : undefined,
+    },
+  ], [derived.cmStayActive, derived.cmLengthyActive, derived.cmExemptionActive, isIoWrit, customCms.fields.length]);
 
-  // Generic nav layout (left nav rows + right content), used by Preliminary & CMs.
-  const navLayout = (rows: { id: string; label: string; active: boolean; heading?: string; pushDown?: boolean }[], selected: string, onSelect: (id: any) => void, content: React.ReactNode, autoSaveId: string) => (
-    <div className={cn("flex flex-col", PANEL_H)}>
-      <ResizablePanelGroup direction="horizontal" className="flex-grow rounded-lg border" autoSaveId={autoSaveId}>
-        <ResizablePanel defaultSize={22} minSize={16} maxSize={40}>
-          <div className="flex h-full flex-col space-y-1 p-2">
-            {rows.map(r => (
-              <React.Fragment key={r.id}>
-                {r.heading && (
-                  // pushDown holds the group at the foot of the panel, under a
-                  // rule, so what is being filed reads as one list and what is
-                  // not sits apart from it.
-                  <p className={cn(
-                    "px-2 pt-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground/70",
-                    r.pushDown && "mt-auto border-t pt-2",
-                  )}>{r.heading}</p>
-                )}
-                <NavRow label={r.label} active={r.active} selected={selected === r.id} onClick={() => onSelect(r.id)} />
-              </React.Fragment>
-            ))}
-          </div>
-        </ResizablePanel>
-        <ResizableHandle withHandle />
-        <ResizablePanel defaultSize={78} minSize={60}>
-          {/* Keyed by the selected section: the sections render structurally
-              identical field trees, so without a remount React reuses the live
-              Controllers and only swaps their `name` prop — react-hook-form then
-              bleeds values across fields (the blank/garbled Advocate & Deponent
-              pages). */}
-          <div key={selected} className="h-full overflow-auto p-3">{content}</div>
-        </ResizablePanel>
-      </ResizablePanelGroup>
+  const cmDefaultOpen = useMemo<("stay" | "lengthySynopsis" | "exemptionCopies" | "custom")[]>(() => {
+    if (isIoWrit && derived.cmStayActive) return ["stay"];
+    if (derived.cmLengthyActive) return ["lengthySynopsis"];
+    if (derived.cmExemptionActive) return ["exemptionCopies"];
+    if (customCms.fields.length > 0) return ["custom"];
+    return [isIoWrit ? "stay" : "lengthySynopsis"];
+  }, [isIoWrit, derived.cmStayActive, derived.cmLengthyActive, derived.cmExemptionActive, customCms.fields.length]);
+
+  const cmContentMap: Record<"stay" | "lengthySynopsis" | "exemptionCopies" | "custom", React.ReactNode> = {
+    stay: stayContent,
+    lengthySynopsis: lengthyContent,
+    exemptionCopies: exemptionContent,
+    custom: customContent,
+  };
+
+  const prelimSections = useMemo<WorkspaceSectionDef<"parties" | "details" | "disclosures" | "advocate" | "deponent">[]>(() => [
+    { id: "parties", label: "Parties", active: prelimPartiesReady, mayurSection: "parties" },
+    { id: "details", label: "Petition Details", active: prelimDetailsReady },
+    { id: "disclosures", label: "Index Disclosures", active: prelimDisclosuresReady },
+    { id: "advocate", label: "Advocate Details", active: prelimAdvocateReady },
+    { id: "deponent", label: "Deponent", active: prelimDeponentReady, mayurSection: "deponent" },
+  ], [prelimPartiesReady, prelimDetailsReady, prelimDisclosuresReady, prelimAdvocateReady, prelimDeponentReady]);
+
+  const prelimContentMap: Record<"parties" | "details" | "disclosures" | "advocate" | "deponent", React.ReactNode> = {
+    parties: partiesContent,
+    details: detailsContent,
+    disclosures: disclosuresContent,
+    advocate: advocateContent,
+    deponent: deponentContent,
+  };
+
+  const wpCauseTitleText = (() => {
+    const pets = (form.getValues("petitioners") || []).filter((p: any) => p?.name?.trim());
+    const ress = (form.getValues("respondents") || []).filter((r: any) => r?.name?.trim());
+    const fmt = (arr: any[], fallback: string) => {
+      if (arr.length === 0) return fallback;
+      if (arr.length === 1) return arr[0].name.trim();
+      if (arr.length === 2) return `${arr[0].name.trim()} & Anr.`;
+      return `${arr[0].name.trim()} & Ors.`;
+    };
+    return `${fmt(pets, "[Petitioners]")} v. ${fmt(ress, "[Respondents]")}`;
+  })();
+
+  const wpCauseTitleBadge = (
+    <div
+      className="rounded-md border bg-muted/60 px-2.5 py-1 text-center max-w-[440px] truncate"
+      title={wpCauseTitleText}
+    >
+      <p className="font-semibold text-[11px] truncate">{wpCauseTitleText}</p>
     </div>
   );
 
@@ -1160,15 +964,20 @@ export function WpWorkspace() {
       </TabsList>
 
       <TabsContent value="preliminary" forceMount className="mt-1 data-[state=inactive]:hidden">
-        {visitedTabs.has("preliminary") && navLayout(
-          [
-            { id: "parties", label: "Parties", active: prelimPartiesReady },
-            { id: "details", label: "Petition Details", active: prelimDetailsReady },
-            { id: "disclosures", label: "Index Disclosures", active: prelimDisclosuresReady },
-            { id: "advocate", label: "Advocate Details", active: prelimAdvocateReady },
-            { id: "deponent", label: "Deponent", active: prelimDeponentReady },
-          ],
-          prelim, setPrelim, prelimContent, "wp-prelim-nav",
+        {visitedTabs.has("preliminary") && (
+          <PetitionPaneWorkspace<"parties" | "details" | "disclosures" | "advocate" | "deponent">
+            workspaceId="wp-prelim"
+            sections={prelimSections}
+            defaultOpen={["parties"]}
+            showToolbar={false}
+            revealTab="preliminary"
+            revealField="subSection"
+            heightClass={PANEL_H}
+            paneContentClass="p-2"
+            ariaLabel="Preliminary sections"
+            topBarRight={wpCauseTitleBadge}
+            renderSection={(sec) => prelimContentMap[sec]}
+          />
         )}
       </TabsContent>
 
@@ -1178,42 +987,18 @@ export function WpWorkspace() {
 
       <TabsContent value="cms" forceMount className="mt-1 data-[state=inactive]:hidden">
         {visitedTabs.has("cms") && (
-        <EditorProvider>
-          <div className={cn("flex flex-col", PANEL_H)}>
-            <div className="mb-1 flex items-center justify-end">
-              <EditorToolbar />
-            </div>
-            <ResizablePanelGroup direction="horizontal" className="flex-grow rounded-lg border min-h-0" autoSaveId="wp-cm-nav">
-              <ResizablePanel defaultSize={22} minSize={16} maxSize={40}>
-                <div className="flex h-full flex-col space-y-1 p-2">
-                  {(() => {
-                    const inc = cmNav.filter(c => c.active);
-                    const exc = cmNav.filter(c => !c.active);
-                    const rows = [
-                      ...inc.map((c, i) => ({ id: c.id, label: c.label, active: true, heading: i === 0 ? "Included" : undefined, pushDown: false })),
-                      ...exc.map((c, i) => ({ id: c.id, label: c.label, active: false, heading: i === 0 ? "Not included" : undefined, pushDown: i === 0 })),
-                    ];
-                    return rows.map((r) => (
-                      <React.Fragment key={r.id}>
-                        {r.heading && (
-                          <p className={cn(
-                            "px-2 pt-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground/70",
-                            r.pushDown && "mt-auto border-t pt-2",
-                          )}>{r.heading}</p>
-                        )}
-                        <NavRow label={r.label} active={r.active} selected={cmSection === r.id} onClick={() => setCmSection(r.id)} />
-                      </React.Fragment>
-                    ));
-                  })()}
-                </div>
-              </ResizablePanel>
-              <ResizableHandle withHandle />
-              <ResizablePanel defaultSize={78} minSize={60}>
-                <div key={cmSection} className="h-full overflow-auto p-3">{cmActive.content}</div>
-              </ResizablePanel>
-            </ResizablePanelGroup>
-          </div>
-        </EditorProvider>
+          <PetitionPaneWorkspace<"stay" | "lengthySynopsis" | "exemptionCopies" | "custom">
+            workspaceId="wp-cms"
+            sections={cmSections}
+            defaultOpen={cmDefaultOpen}
+            showToolbar={true}
+            revealTab="cms"
+            revealField="subSection"
+            heightClass={PANEL_H}
+            paneContentClass="p-2"
+            ariaLabel="Applications"
+            renderSection={(sec) => cmContentMap[sec]}
+          />
         )}
       </TabsContent>
     </Tabs>

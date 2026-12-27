@@ -22,6 +22,7 @@ Usage:
 
 import sys
 import os
+import json
 import time
 import subprocess
 
@@ -196,10 +197,198 @@ def convert_docx_to_pdf(docx_path: str, pdf_path: str) -> None:
     print("SUCCESS")
 
 
+def _launch_word():
+    """Launch a hidden, modal-suppressed Word.Application COM instance."""
+    import win32com.client
+
+    word = win32com.client.DispatchEx("Word.Application")
+    spawned_pid = None
+    try:
+        import win32process
+        if hasattr(word, "Hwnd") and word.Hwnd:
+            _, spawned_pid = win32process.GetWindowThreadProcessId(word.Hwnd)
+    except Exception:
+        pass
+    try:
+        word.Visible = False
+    except Exception:
+        pass
+    try:
+        word.DisplayAlerts = 0  # wdAlertsNone
+    except Exception:
+        pass
+    try:
+        # msoAutomationSecurityForceDisable = 3 — never run macros/prompts.
+        word.AutomationSecurity = 3
+    except Exception:
+        pass
+    try:
+        word.ScreenUpdating = False
+    except Exception:
+        pass
+    return word, spawned_pid
+
+
+def _close_word(word, pre_existing_pids: set[int], spawned_pid: int | None) -> None:
+    try:
+        if word is not None:
+            word.Quit(0)  # wdDoNotSaveChanges
+    except Exception:
+        try:
+            if word is not None:
+                word.Quit()
+        except Exception:
+            _kill_spawned_word(pre_existing_pids, spawned_pid)
+
+
+def _convert_batch_with_word(items: list[dict], pre_existing_pids: set[int]) -> dict[str, str]:
+    """
+    Convert multiple DOCX files to PDF in ONE Word.Application COM session.
+    Streams `ITEM_OK:<id>` or `ITEM_ERR:<id>:<reason>` to stdout after each file
+    so the Electron UI can report real-time per-document progress.
+    Returns a dict of {id: error_message} for any items that failed.
+    """
+    import pythoncom
+
+    pythoncom.CoInitialize()
+    word = None
+    spawned_pid = None
+    errors: dict[str, str] = {}
+
+    def _ensure_word():
+        nonlocal word, spawned_pid
+        if word is None:
+            word, spawned_pid = _launch_word()
+
+    def _reset_word():
+        nonlocal word, spawned_pid
+        _close_word(word, pre_existing_pids, spawned_pid)
+        word = None
+        spawned_pid = None
+        _kill_spawned_word(pre_existing_pids)
+        time.sleep(0.8)
+
+    try:
+        _ensure_word()
+        for item in items:
+            item_id = str(item.get("id", ""))
+            docx_path = item["docx"]
+            pdf_path = item["pdf"]
+
+            if not os.path.exists(docx_path):
+                err = f"Input DOCX file not found: {docx_path}"
+                errors[item_id] = err
+                print(f"ITEM_ERR:{item_id}:{err}", flush=True)
+                continue
+
+            out_dir = os.path.dirname(pdf_path)
+            if out_dir and not os.path.exists(out_dir):
+                os.makedirs(out_dir, exist_ok=True)
+
+            ok = False
+            last_err = None
+            for attempt in range(2):
+                doc = None
+                try:
+                    _ensure_word()
+                    doc = word.Documents.Open(
+                        os.path.abspath(docx_path),
+                        ConfirmConversions=False,
+                        ReadOnly=True,
+                        AddToRecentFiles=False,
+                    )
+                    doc.SaveAs(os.path.abspath(pdf_path), FileFormat=WD_FORMAT_PDF)
+                    try:
+                        doc.Close(False)
+                    except Exception:
+                        pass
+                    doc = None
+                    if os.path.exists(pdf_path) and os.path.getsize(pdf_path) > 0:
+                        ok = True
+                        break
+                    last_err = "Word reported success but no PDF was written."
+                except Exception as e:  # noqa: BLE001
+                    last_err = str(e)
+                    try:
+                        if doc is not None:
+                            doc.Close(False)
+                    except Exception:
+                        pass
+                    _reset_word()
+
+            if ok:
+                print(f"ITEM_OK:{item_id}", flush=True)
+            else:
+                errors[item_id] = last_err or "Unknown Word conversion error."
+                clean_err = (errors[item_id] or "").replace("\r", " ").replace("\n", " ")
+                print(f"ITEM_ERR:{item_id}:{clean_err}", flush=True)
+    finally:
+        _close_word(word, pre_existing_pids, spawned_pid)
+        _kill_spawned_word(pre_existing_pids, spawned_pid)
+        try:
+            pythoncom.CoUninitialize()
+        except Exception:
+            pass
+
+    return errors
+
+
+def convert_batch(manifest_path: str) -> None:
+    with open(manifest_path, "r", encoding="utf-8") as f:
+        items = json.load(f)
+    if not isinstance(items, list) or len(items) == 0:
+        print("BATCH_DONE", flush=True)
+        return
+
+    is_windows = sys.platform.startswith("win")
+    if is_windows:
+        try:
+            import win32com.client  # noqa: F401
+            have_win32 = True
+        except ImportError:
+            have_win32 = False
+
+        if have_win32:
+            pre_existing_pids = _get_word_pids()
+            errors = _convert_batch_with_word(items, pre_existing_pids)
+            print("BATCH_DONE", flush=True)
+            if errors:
+                sys.exit(2)  # partial failure; caller can fallback for missing items
+            return
+
+    # Non-Windows or pywin32 unavailable: convert item-by-item via docx2pdf
+    had_error = False
+    for item in items:
+        item_id = str(item.get("id", ""))
+        try:
+            _convert_with_docx2pdf(item["docx"], item["pdf"])
+            if os.path.exists(item["pdf"]) and os.path.getsize(item["pdf"]) > 0:
+                print(f"ITEM_OK:{item_id}", flush=True)
+            else:
+                had_error = True
+                print(f"ITEM_ERR:{item_id}:No PDF written", flush=True)
+        except Exception as e:  # noqa: BLE001
+            had_error = True
+            clean_err = str(e).replace("\r", " ").replace("\n", " ")
+            print(f"ITEM_ERR:{item_id}:{clean_err}", flush=True)
+    print("BATCH_DONE", flush=True)
+    if had_error:
+        sys.exit(2)
+
+
 if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "--batch":
+        try:
+            convert_batch(sys.argv[2])
+            sys.exit(0)
+        except Exception as e:  # noqa: BLE001
+            print(f"ERROR: {str(e)}", file=sys.stderr)
+            sys.exit(1)
+
     if len(sys.argv) != 3:
         print("ERROR: Invalid arguments", file=sys.stderr)
         print("Usage: python convert_to_pdf.py <input_docx_path> <output_pdf_path>", file=sys.stderr)
+        print("   or: python convert_to_pdf.py --batch <manifest.json>", file=sys.stderr)
         sys.exit(1)
 
     docx_path = sys.argv[1]

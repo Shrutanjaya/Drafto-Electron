@@ -40,6 +40,7 @@ import type { DraftoProject, Annexure } from "@/lib/schema";
 import { getIaList } from "@/lib/ia-list-utils";
 import { isScWpFamily, isAppeal, annexurePrefix } from "@/lib/court-family";
 import { safeParseDate } from "@/lib/docx-helpers";
+import { withSilentFormUpdate } from "@/lib/dirty-guard";
 import { getScWpIaList } from "@/lib/sc-wp/sc-wp-actions";
 import { wpAnnexureOrderFromLods } from "@/lib/wp/wp-annexures";
 import { annexureRowsOf, annexureModeOf, factsRowsOf, factsRowsPath } from "@/lib/wp/facts-mode";
@@ -54,12 +55,14 @@ import { getSettings } from "./settings-dialog";
 import { incrementGenerationCount } from "@/lib/firebase/usage-service";
 import { cleanProjectName } from "@/lib/project-name";
 import { checkAnnexureChronology } from "@/lib/annexure-chronology";
+import { FIND_REVEAL_EVENT, setPendingReveal } from "@/lib/find-reveal";
 import { Upload, Loader2, Info, Lock, CheckCircle2, AlertCircle, Settings2, AlertTriangle, X, ChevronRight } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Checkbox } from "@/components/ui/checkbox";
 import { FormControl, FormField, FormItem } from "@/components/ui/form";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "../ui/tooltip";
-import { pickFile } from "@/lib/utils/pick-file";
+import { pickFile, materializeLazyFile, isLazyDiskFile } from "@/lib/utils/pick-file";
+import { isPathUnavailable, refreshFileAvailability } from "@/lib/file-availability";
 import { annexureDetails } from "@/lib/annexure-details";
 import {
     getAppendixItems,
@@ -76,14 +79,31 @@ import { format } from "date-fns";
 
 // ─── Pre-generation validation ─────────────────────────────────────────────
 
+interface ValidationJumpTarget {
+    tabId: string;
+    section?: string;
+    subSection?: string;
+}
+
+interface ValidationWarning extends ValidationJumpTarget {
+    text: string;
+}
+
+interface ValidationIssueItem extends ValidationJumpTarget {
+    label: string;
+}
+
 type ValidationResult = {
-    warnings: string[];
-    issues: { tab: string; items: string[] }[];
+    warnings: ValidationWarning[];
+    issues: { tab: string; tabId: string; items: ValidationIssueItem[] }[];
 };
 
 function validateProjectForPdf(data: DraftoProject): ValidationResult {
-    const warnings: string[] = [];
-    const issues: { tab: string; items: string[] }[] = [];
+    const warnings: ValidationWarning[] = [];
+    const issues: { tab: string; tabId: string; items: ValidationIssueItem[] }[] = [];
+    const isScWp = isScWpFamily(data.courtType);
+    const isAppealDoc = isAppeal(data.courtType);
+    const partyNoun = isAppealDoc ? "Appellant" : "Petitioner";
 
     // Filing date check
     const today = new Date();
@@ -93,109 +113,152 @@ function validateProjectForPdf(data: DraftoProject): ValidationResult {
         fd.getMonth() !== today.getMonth() ||
         fd.getDate() !== today.getDate()
     )) {
-        warnings.push("Filing Date is different from today's date. This might affect the calculation of number of days of delay, if any.");
+        warnings.push({
+            text: "Filing Date is different from today's date. This might affect the calculation of number of days of delay, if any.",
+            tabId: "basic",
+            subSection: "advocates",
+        });
     }
 
     // Advocate's Checklist declaration attestation
     if (!data.checklist?.declarationVerified) {
-        warnings.push("Advocate's Checklist: the Declaration has not been ticked. Please verify the checklist and tick the declaration before filing.");
+        warnings.push({
+            text: "Advocate's Checklist: the Declaration has not been ticked. Please verify the checklist and tick the declaration before filing.",
+            tabId: "checklist",
+        });
     }
 
-    // Basic Info
-    const isScWp = isScWpFamily(data.courtType);
-    const basicIssues: string[] = [];
+    // Preliminary (Parties, Impugned Order, Advocates, Deponent)
+    const basicIssues: ValidationIssueItem[] = [];
+    const effectivePetitioners = data.isCommonOrder && (data.commonOrderParties?.length ?? 0) > 0
+        ? data.commonOrderParties[0].petitioners
+        : data.petitioners;
+    const effectiveRespondents = data.isCommonOrder && (data.commonOrderParties?.length ?? 0) > 0
+        ? data.commonOrderParties[0].respondents
+        : data.respondents;
+    if (!(effectivePetitioners || []).some(p => p?.name?.trim())) {
+        basicIssues.push({ label: `Memo of Parties: ${partyNoun} No. 1`, tabId: "basic", subSection: "parties" });
+    }
+    if (!(effectiveRespondents || []).some(r => r?.name?.trim())) {
+        basicIssues.push({ label: "Memo of Parties: Respondent No. 1", tabId: "basic", subSection: "parties" });
+    }
     if (!isScWp) {
         (data.impugnedOrders || []).forEach((order, i) => {
             const suffix = (data.impugnedOrders || []).length > 1 ? ` ${i + 1}` : '';
-            if (!order.caseNumber?.trim()) basicIssues.push(`Impugned Order${suffix}: Case Number`);
-            if (!order.effect?.trim()) basicIssues.push(`Impugned Order${suffix}: HC Action`);
+            if (!order.court?.trim() || (order.court === 'Other' && !order.customCourt?.trim())) {
+                basicIssues.push({ label: `Impugned Order${suffix}: High Court`, tabId: "basic", subSection: "impugned" });
+            }
+            if (!order.caseNumber?.trim()) {
+                basicIssues.push({ label: `Impugned Order${suffix}: Case Number`, tabId: "basic", subSection: "impugned" });
+            }
+            if (!order.effect?.trim()) {
+                basicIssues.push({ label: `Impugned Order${suffix}: HC Action`, tabId: "basic", subSection: "impugned" });
+            }
         });
     }
-    if (!data.advocate?.aorName?.trim()) basicIssues.push('Advocates: AoR Name');
-    if (!data.advocate?.aorCode?.trim()) basicIssues.push('Advocates: AoR Code');
-    if (!data.deponent?.name?.trim()) basicIssues.push('Deponent: Name');
-    if (!data.deponent?.fatherName?.trim()) basicIssues.push("Deponent: Parent's/Husband's Name");
-    if (!data.deponent?.age?.trim()) basicIssues.push('Deponent: Age');
-    if (!data.deponent?.address?.trim()) basicIssues.push('Deponent: Address');
-    if (basicIssues.length) issues.push({ tab: 'Basic Info', items: basicIssues });
+    if (!data.advocate?.aorName?.trim()) basicIssues.push({ label: 'Advocates: AoR Name', tabId: "basic", subSection: "advocates" });
+    if (!data.advocate?.aorCode?.trim()) basicIssues.push({ label: 'Advocates: AoR Code', tabId: "basic", subSection: "advocates" });
+    if (!data.deponent?.name?.trim()) basicIssues.push({ label: 'Deponent: Name', tabId: "basic", subSection: "deponent" });
+    if (!data.deponent?.fatherName?.trim()) basicIssues.push({ label: "Deponent: Parent's/Husband's Name", tabId: "basic", subSection: "deponent" });
+    if (!data.deponent?.age?.trim()) basicIssues.push({ label: 'Deponent: Age', tabId: "basic", subSection: "deponent" });
+    if (!data.deponent?.address?.trim()) basicIssues.push({ label: 'Deponent: Address', tabId: "basic", subSection: "deponent" });
+    if (!data.deponent?.location?.trim()) basicIssues.push({ label: 'Deponent: Location ("presently at")', tabId: "basic", subSection: "deponent" });
+    if (basicIssues.length) issues.push({ tab: 'Preliminary', tabId: 'basic', items: basicIssues });
 
-    // Petition (SLP or Writ Petition)
-    const slpIssues: string[] = [];
-    if (!(data.listOfDates || []).some(r => String(r?.event ?? "").trim())) slpIssues.push('List of Dates table is empty');
+    // Petition / Appeal
+    const slpIssues: ValidationIssueItem[] = [];
+    if (!(data.listOfDates || []).some(r => String(r?.event ?? "").trim())) {
+        slpIssues.push({ label: 'List of Dates table is empty', tabId: "slp", section: "listOfDates" });
+    }
     if (!isScWp) {
-        if (!(data.questionsOfLaw || []).some(r => String(r?.particulars ?? "").trim())) slpIssues.push('Questions of Law table is empty');
+        if (!(data.questionsOfLaw || []).some(r => String(r?.particulars ?? "").trim())) {
+            slpIssues.push({ label: 'Questions of Law table is empty', tabId: "slp", section: "questionsOfLaw" });
+        }
     } else {
         const hasFacts = factsRowsOf(data).some((r: any) => String(r?.event ?? "").replace(/<[^>]+>/g, "").trim()) || !!String(data.wp?.facts ?? "").trim();
-        if (!hasFacts) slpIssues.push('Facts section is empty (click "Populate from List of Dates")');
-        if (!(data.wp?.reliefs || []).some(r => String(r?.particulars ?? "").trim())) slpIssues.push('Relief(s) table is empty');
+        if (!hasFacts) slpIssues.push({ label: 'Facts section is empty (click "Populate from LoD")', tabId: "slp", section: "facts" });
+        if (!(data.wp?.reliefs || []).some(r => String(r?.particulars ?? "").trim())) {
+            slpIssues.push({ label: 'Relief(s) table is empty', tabId: "slp", section: "reliefs" });
+        }
     }
-    if (!(data.grounds || []).some(r => String(r?.particulars ?? "").trim())) slpIssues.push('Grounds table is empty');
-    if (!String(data.synopsis ?? "").trim()) slpIssues.push('Synopsis is blank');
-    // Each Appendix row in the Index is built from its description; without one
-    // the row prints a placeholder. Rows with nothing attached are dropped from
-    // the paper-book altogether, so say so rather than filing silently short.
+    if (!(data.grounds || []).some(r => String(r?.particulars ?? "").trim())) {
+        slpIssues.push({ label: 'Grounds table is empty', tabId: "slp", section: "grounds" });
+    }
+    if (!String(data.synopsis ?? "").trim()) {
+        slpIssues.push({ label: 'Synopsis is blank', tabId: "slp", section: "synopsis" });
+    }
     const appendixRows = getAppendixItems(data);
     if (appendixRows.length > 0) {
         appendixRows.forEach((item, index) => {
             if (!String(item.description ?? "").trim() && !String(item.indexTextOverride ?? "").trim()) {
-                slpIssues.push(`${appendixLabel(index, appendixRows.length)}: description (shown in the Index)`);
+                slpIssues.push({
+                    label: `${appendixLabel(index, appendixRows.length)}: description (shown in the Index)`,
+                    tabId: "slp",
+                    section: "appendix",
+                });
             }
         });
     }
-    if (slpIssues.length) issues.push({ tab: isScWp ? 'Petition' : isAppeal(data.courtType) ? 'Appeal' : 'SLP', items: slpIssues });
+    if (slpIssues.length) issues.push({ tab: isAppealDoc ? 'Appeal' : 'Petition', tabId: 'slp', items: slpIssues });
 
-    // IAs
-    const iaIssues: string[] = [];
+    // Applications (IAs)
+    const iaIssues: ValidationIssueItem[] = [];
     if (!isScWp && data.standardIas?.condonationOfDelay?.active) {
         if (!(data.standardIas.condonationOfDelay.grounds || []).some(g => String(g?.particulars ?? "").trim()))
-            iaIssues.push('Condonation of Delay: Grounds table is empty');
+            iaIssues.push({ label: 'Condonation of Delay: Grounds table is empty', tabId: "ias", subSection: "delay" });
     }
     if (!isScWp && data.standardIas?.condonationOfDelayInRefiling?.active) {
         if (!(data.standardIas.condonationOfDelayInRefiling.grounds || []).some(g => String(g?.particulars ?? "").trim()))
-            iaIssues.push('Condonation of Delay in Refiling: Grounds table is empty');
+            iaIssues.push({ label: 'Condonation of Delay in Refiling: Grounds table is empty', tabId: "ias", subSection: "delayRefiling" });
     }
     if (data.standardIas?.exemptionFromSurrendering?.active) {
         if (!(data.standardIas.exemptionFromSurrendering.grounds || []).some(g => String(g?.particulars ?? "").trim()))
-            iaIssues.push('Exemption from Surrendering: Grounds table is empty');
+            iaIssues.push({ label: 'Exemption from Surrendering: Grounds table is empty', tabId: "ias", subSection: "surrender" });
     }
     (data.customIas || []).forEach(ia => {
         if (!(ia.grounds || []).some(g => String(g?.particulars ?? "").trim()))
-            iaIssues.push(`${String(ia.title ?? "").trim() || 'Custom IA'}: Grounds table is empty`);
+            iaIssues.push({
+                label: `${String(ia.title ?? "").trim() || 'Custom IA'}: Grounds table is empty`,
+                tabId: "ias",
+                subSection: ia.id,
+            });
     });
-    if (iaIssues.length) issues.push({ tab: 'IAs', items: iaIssues });
+    if (iaIssues.length) issues.push({ tab: 'Applications', tabId: 'ias', items: iaIssues });
 
     // Listing Proforma
-    const lpIssues: string[] = [];
+    const lpIssues: ValidationIssueItem[] = [];
     const g = data.listingProforma?.general;
     const sc = data.listingProforma?.specialCategories;
-    const lpChecks: [string, string | undefined][] = [
-        ['Petitioner Phone', g?.petitionerPhone],
-        ['Petitioner Email', g?.petitionerEmail],
-        ['Respondent Phone', g?.respondentPhone],
-        ['Respondent Email', g?.respondentEmail],
-        ['Main Category', g?.mainCategory],
-        ['Sub-Category', g?.subCategory],
-        ['Not to List Before', g?.notToListBefore],
-        ['Judges who passed Impugned Order', g?.judgesPassedImpugned],
-        ['Similar disposed of matter (6a)', g?.similarDisposed],
-        ['Similar pending matter (6b)', g?.similarPending],
-        ['Litigation on same point (12)', g?.litigationOnSamePoint],
-        ['FIR No. and Date', sc?.firNoAndDate],
-        ['Police Station', sc?.policeStation],
-        ['Sentence Awarded', sc?.sentenceAwarded],
-        ['Sentence Undergone', sc?.sentenceUndergone],
-        ['Particulars of FIR and Case', sc?.firAndCaseParticulars],
-        ['Bail Application History', sc?.bailApplicationHistory],
-        ['Tax Effect', sc?.taxEffect],
-        ['Vehicle No.', sc?.vehicleNo],
-        ['Land Acquisition S.4', sc?.landAcqS4],
-        ['Land Acquisition S.6', sc?.landAcqS6],
-        ['Land Acquisition S.17', sc?.landAcqS17],
+    const lpChecks: [string, string | undefined, string][] = [
+        [`${partyNoun} Phone`, g?.petitionerPhone, 'basicInfo'],
+        [`${partyNoun} Email`, g?.petitionerEmail, 'basicInfo'],
+        ['Respondent Phone', g?.respondentPhone, 'basicInfo'],
+        ['Respondent Email', g?.respondentEmail, 'basicInfo'],
+        ['Main Category', g?.mainCategory, 'basicInfo'],
+        ['Sub-Category', g?.subCategory, 'basicInfo'],
+        ['Not to List Before', g?.notToListBefore, 'basicInfo'],
+        ['Judges who passed Impugned Order', g?.judgesPassedImpugned, 'basicInfo'],
+        ['Similar disposed of matter (6a)', g?.similarDisposed, 'linkedMatters'],
+        ['Similar pending matter (6b)', g?.similarPending, 'linkedMatters'],
+        ['Litigation on same point (12)', g?.litigationOnSamePoint, 'linkedMatters'],
+        ['FIR No. and Date', sc?.firNoAndDate, 'optionalCategories'],
+        ['Police Station', sc?.policeStation, 'optionalCategories'],
+        ['Sentence Awarded', sc?.sentenceAwarded, 'optionalCategories'],
+        ['Sentence Undergone', sc?.sentenceUndergone, 'optionalCategories'],
+        ['Particulars of FIR and Case', sc?.firAndCaseParticulars, 'optionalCategories'],
+        ['Bail Application History', sc?.bailApplicationHistory, 'optionalCategories'],
+        ['Tax Effect', sc?.taxEffect, 'optionalCategories'],
+        ['Vehicle No.', sc?.vehicleNo, 'optionalCategories'],
+        ['Land Acquisition S.4', sc?.landAcqS4, 'optionalCategories'],
+        ['Land Acquisition S.6', sc?.landAcqS6, 'optionalCategories'],
+        ['Land Acquisition S.17', sc?.landAcqS17, 'optionalCategories'],
     ];
-    for (const [label, value] of lpChecks) {
-        if (value !== undefined && !String(value ?? "").trim()) lpIssues.push(label);
+    for (const [label, value, subSection] of lpChecks) {
+        if (value !== undefined && !String(value ?? "").trim()) {
+            lpIssues.push({ label, tabId: "proforma", subSection });
+        }
     }
-    if (lpIssues.length) issues.push({ tab: 'Listing Proforma', items: lpIssues });
+    if (lpIssues.length) issues.push({ tab: 'Listing Proforma', tabId: 'proforma', items: lpIssues });
 
     return { warnings, issues };
 }
@@ -263,25 +326,29 @@ const cleanAnnexureTitle = (title?: string): string => {
 const getCompactIaTitle = (iaId: string, fullTitle?: string): string => {
     switch (iaId) {
         case "exemptionCertifiedCopy":
-            return "IA: Exemption (Certified Copy)";
+            return "IA: Exemption (Certified Copy) & Affidavit";
         case "exemptionOfficialTranslation":
-            return "IA: Exemption (Official Translation)";
+            return "IA: Exemption (Official Translation) & Affidavit";
         case "additionalDocuments":
-            return "IA: Additional Documents";
+            return "IA: Additional Documents & Affidavit";
         case "condonationOfDelay":
-            return "IA: Condonation of Delay";
+            return "IA: Condonation of Delay & Affidavit";
         case "condonationOfDelayInRefiling":
-            return "IA: Condonation of Delay (Refiling)";
+            return "IA: Condonation of Delay (Refiling) & Affidavit";
         case "exemptionFromSurrendering":
-            return "IA: Exemption (Surrender)";
+            return "IA: Exemption (Surrender) & Affidavit";
         case "suspensionOfSentence":
-            return "IA: Suspension of Sentence";
+            return "IA: Suspension of Sentence & Affidavit";
         default: {
             if (fullTitle) {
-                const clean = fullTitle.replace(/^Application\s+for\s+/i, "").replace(/^Application\s+/i, "");
-                return `IA: ${clean}`;
+                const trimmed = fullTitle.trim();
+                const clean = /^Application\s+for\s+/i.test(trimmed)
+                    ? trimmed.replace(/^Application\s+for\s+/i, "")
+                    : trimmed;
+                const formatted = clean.charAt(0).toUpperCase() + clean.slice(1);
+                return `IA: ${formatted} & Affidavit`;
             }
-            return `IA: ${iaId}`;
+            return `IA: ${iaId} & Affidavit`;
         }
     }
 };
@@ -719,7 +786,36 @@ function PdfGenerationDialogContent({ onClose, onGeneratingChange }: { onClose: 
         });
         
         resetUploadForm({ mergeItems: initialMergeItems });
-    }, [componentList, resetUploadForm, mainForm]);
+
+        // Re-verify lazy disk-backed Files in one fast batched stat call so any
+        // PDF moved or deleted on disk after the project was opened is flagged
+        // as missing instead of silently turning into a blank page during merge.
+        const lazyPaths = initialMergeItems
+            .map((it) => (isLazyDiskFile(it.userFile) ? ((it.userFile as any).path as string | undefined) : undefined))
+            .filter((p): p is string => Boolean(p));
+        if (lazyPaths.length > 0) {
+            let cancelled = false;
+            refreshFileAvailability(lazyPaths).then(() => {
+                if (cancelled) return;
+                const current = getValues('mergeItems') || [];
+                let anyMissing = false;
+                const next = current.map((it) => {
+                    if (isLazyDiskFile(it.userFile)) {
+                        const fp = (it.userFile as any).path as string | undefined;
+                        if (isPathUnavailable(fp)) {
+                            anyMissing = true;
+                            return { ...it, userFile: null };
+                        }
+                    }
+                    return it;
+                });
+                if (anyMissing) {
+                    resetUploadForm({ mergeItems: next });
+                }
+            });
+            return () => { cancelled = true; };
+        }
+    }, [componentList, resetUploadForm, mainForm, getValues]);
 
     // Cancel on unmount: fires for every close path (X, Escape, backdrop, Back)
     useEffect(() => {
@@ -786,7 +882,7 @@ function PdfGenerationDialogContent({ onClose, onGeneratingChange }: { onClose: 
         }
         // Save current state to main form before closing
         const currentState = getValues('mergeItems');
-        mainForm.setValue('pdfMergeItems', currentState, { shouldDirty: false });
+        withSilentFormUpdate(() => mainForm.setValue('pdfMergeItems', currentState, { shouldDirty: false }));
         onClose();
     };
 
@@ -794,7 +890,7 @@ function PdfGenerationDialogContent({ onClose, onGeneratingChange }: { onClose: 
         setShowCloseConfirm(false);
         // cancelledRef + OCR kill are handled by the unmount cleanup effect
         const currentState = getValues('mergeItems');
-        mainForm.setValue('pdfMergeItems', currentState, { shouldDirty: false });
+        withSilentFormUpdate(() => mainForm.setValue('pdfMergeItems', currentState, { shouldDirty: false }));
         onClose();
     };
 
@@ -989,21 +1085,37 @@ function PdfGenerationDialogContent({ onClose, onGeneratingChange }: { onClose: 
         pendingSubmitData.current = null;
 
         setIsGenerating(true);
-        setProgressLabel("Starting…");
+        setProgressLabel("Loading attached PDFs…");
         const formData = new FormData();
         const fileMetas: {id: string, label: string, useSystem: boolean, fileName?: string}[] = [];
         const projectData = mainForm.getValues();
 
-        // Append files from merge items (includes pre-populated annexures and user uploads)
-        data.mergeItems.forEach(item => {
+        // Materialize lazy disk Files in parallel right before FormData append
+        // (FormData strips JS method overrides on lazy File wrappers).
+        const materializedItems = await Promise.all(
+            data.mergeItems.map(async (item) => {
+                if (item.userFile instanceof File) {
+                    try {
+                        const realFile = await materializeLazyFile(item.userFile);
+                        return { item, realFile };
+                    } catch (err) {
+                        console.warn(`[PDF GEN] Could not read attached file for ${item.id}:`, err);
+                        return { item, realFile: null as File | null };
+                    }
+                }
+                return { item, realFile: null as File | null };
+            })
+        );
+
+        materializedItems.forEach(({ item, realFile }) => {
             const fileMeta: {id: string, label: string, useSystem: boolean, fileName?: string} = {
                 id: item.id,
                 label: item.label,
                 useSystem: item.useSystem,
             };
-            if (item.userFile instanceof File) {
-                formData.append(item.id, item.userFile, item.userFile.name);
-                fileMeta.fileName = item.userFile.name;
+            if (realFile instanceof File) {
+                formData.append(item.id, realFile, realFile.name);
+                fileMeta.fileName = realFile.name;
             }
             fileMetas.push(fileMeta);
         });
@@ -1011,10 +1123,12 @@ function PdfGenerationDialogContent({ onClose, onGeneratingChange }: { onClose: 
         formData.append('fileMetas', JSON.stringify(fileMetas));
         formData.append('projectData', JSON.stringify(projectData));
         if (projectData.vakalatnamaWithBoardResolution && projectData.vakalatnamaBoardResolution?.file instanceof File) {
-            formData.append('vakalatnamaBoardResolution', projectData.vakalatnamaBoardResolution.file, projectData.vakalatnamaBoardResolution.file.name);
+            const realBr = await materializeLazyFile(projectData.vakalatnamaBoardResolution.file).catch(() => null);
+            if (realBr) formData.append('vakalatnamaBoardResolution', realBr, realBr.name);
         }
         if (projectData.vakalatnamaWithAuthorityLetter && projectData.vakalatnamaAuthorityLetter?.file instanceof File) {
-            formData.append('vakalatnamaAuthorityLetter', projectData.vakalatnamaAuthorityLetter.file, projectData.vakalatnamaAuthorityLetter.file.name);
+            const realAl = await materializeLazyFile(projectData.vakalatnamaAuthorityLetter.file).catch(() => null);
+            if (realAl) formData.append('vakalatnamaAuthorityLetter', realAl, realAl.name);
         }
         formData.append('settings', JSON.stringify(getSettings()));
         formData.append('enableOcr', String(enableOcr));
@@ -1456,8 +1570,8 @@ function PdfGenerationDialogContent({ onClose, onGeneratingChange }: { onClose: 
     }
 
     const chronologyErrors = useMemo(
-        () => checkAnnexureChronology(allAnnexures, annexureNumberingMap),
-        [allAnnexures, annexureNumberingMap]
+        () => checkAnnexureChronology(allAnnexures, annexureNumberingMap, annexurePrefix(mainFormValues.courtType)),
+        [allAnnexures, annexureNumberingMap, mainFormValues.courtType]
     );
 
     // Collect IA ground annexures
@@ -1706,7 +1820,7 @@ function PdfGenerationDialogContent({ onClose, onGeneratingChange }: { onClose: 
             )}>
                 <span className="font-medium">
                     {overallStatus === 'mandatory'
-                        ? `Not ready — ${mandatoryCount} item${mandatoryCount === 1 ? '' : 's'} needed before you can generate.`
+                        ? `Missing ${mandatoryCount} required item${mandatoryCount === 1 ? '' : 's'} — you can still generate a draft paperbook with placeholders.`
                         : overallStatus === 'optional'
                             ? `Ready to generate — ${optionalCount} optional upload${optionalCount === 1 ? '' : 's'} still pending.`
                             : 'All set — ready to generate.'}
@@ -1826,7 +1940,7 @@ function PdfGenerationDialogContent({ onClose, onGeneratingChange }: { onClose: 
                                                         )}
                                                         {entry.iaAffidavitIndex !== undefined && entry.iaAffidavitIndex >= 0 && (
                                                             <ActionPill
-                                                                label="Affidavit"
+                                                                label={isAffUploaded ? "Affidavit" : "Upload Affidavit"}
                                                                 isUploaded={isAffUploaded}
                                                                 isOptional={true}
                                                                 fileName={isAffUploaded ? entry.iaAffidavitItem!.userFile!.name : undefined}
@@ -2304,6 +2418,21 @@ export function PdfGenerationDialog({ children }: { children: React.ReactNode })
         setIsOpen(true);
     };
 
+    const jumpToIssue = (target: ValidationJumpTarget) => {
+        setPreCheckOpen(false);
+        setPendingReveal({
+            tab: target.tabId,
+            section: target.section,
+            subSection: target.subSection,
+            path: "",
+            occurrence: 0,
+            isHtml: false,
+            query: "",
+            caseSensitive: false,
+        });
+        window.dispatchEvent(new CustomEvent(FIND_REVEAL_EVENT));
+    };
+
     const hasIssues = validation.issues.length > 0;
 
     return (
@@ -2320,23 +2449,49 @@ export function PdfGenerationDialog({ children }: { children: React.ReactNode })
                         </DialogTitle>
                         {hasIssues && (
                             <DialogDescription className="text-xs">
-                                The following fields were found to be blank. Do you wish to go back and fill them, or proceed anyway?
+                                Click any item below to jump straight to that section, or proceed anyway.
                             </DialogDescription>
                         )}
                     </DialogHeader>
                     <ScrollArea className="max-h-[55vh] pr-2">
                         <div className="space-y-4">
                             {validation.warnings.map((w, i) => (
-                                <div key={i} className="rounded-md border border-amber-200 bg-amber-50 p-3 dark:border-amber-800/50 dark:bg-amber-950/30">
-                                    <p className="text-xs text-amber-800 dark:text-amber-200">{w}</p>
-                                </div>
+                                <button
+                                    key={i}
+                                    type="button"
+                                    onClick={() => jumpToIssue(w)}
+                                    className="w-full text-left rounded-md border border-amber-200 bg-amber-50 hover:bg-amber-100/80 p-3 dark:border-amber-800/50 dark:bg-amber-950/30 dark:hover:bg-amber-950/50 transition-colors cursor-pointer flex items-center justify-between gap-2"
+                                    title="Click to jump to this section"
+                                >
+                                    <p className="text-xs text-amber-800 dark:text-amber-200">{w.text}</p>
+                                    <ChevronRight className="h-3.5 w-3.5 shrink-0 text-amber-700/70 dark:text-amber-300/70" />
+                                </button>
                             ))}
-                            {validation.issues.map(({ tab, items }) => (
-                                <div key={tab}>
-                                    <p className="text-xs font-semibold">{tab}</p>
-                                    <ul className="mt-1 list-disc pl-5 space-y-0.5">
+                            {validation.issues.map(({ tab, tabId, items }) => (
+                                <div key={tab} className="space-y-1">
+                                    <button
+                                        type="button"
+                                        onClick={() => jumpToIssue({ tabId })}
+                                        className="inline-flex items-center gap-1 text-xs font-semibold text-foreground hover:text-primary transition-colors cursor-pointer"
+                                    >
+                                        <span>{tab}</span>
+                                        <ChevronRight className="h-3 w-3 text-muted-foreground" />
+                                    </button>
+                                    <ul className="space-y-0.5 pl-2">
                                         {items.map(item => (
-                                            <li key={item} className="text-xs text-muted-foreground">{item}</li>
+                                            <li key={item.label}>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => jumpToIssue(item)}
+                                                    className="w-full flex items-center justify-between gap-2 rounded px-2 py-1 text-left text-xs text-muted-foreground hover:text-primary hover:bg-muted/60 transition-colors cursor-pointer group"
+                                                >
+                                                    <span className="flex items-center gap-1.5 min-w-0">
+                                                        <span className="h-1 w-1 rounded-full bg-muted-foreground/60 group-hover:bg-primary shrink-0" />
+                                                        <span className="truncate">{item.label}</span>
+                                                    </span>
+                                                    <ChevronRight className="h-3 w-3 shrink-0 opacity-0 group-hover:opacity-100 text-primary transition-opacity" />
+                                                </button>
+                                            </li>
                                         ))}
                                     </ul>
                                 </div>

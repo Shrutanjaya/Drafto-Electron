@@ -13,6 +13,7 @@ import { EditorContext } from './editor-provider'
 import { useFieldReveal } from './field-reveal-provider'
 import { useCanEdit } from '@/providers/entitlement-provider'
 import { escapeRegExp } from '@/lib/find-replace'
+import { FIND_CLEAR_EVENT, FIND_REVEAL_EVENT, getPendingReveal } from '@/lib/find-reveal'
 import { cn } from '@/lib/utils'
 import TextAlign from '@tiptap/extension-text-align'
 import { Paragraph } from '@tiptap/extension-paragraph'
@@ -29,19 +30,13 @@ import TableRow from '@tiptap/extension-table-row'
 import TableHeader from '@tiptap/extension-table-header'
 import TableCell from '@tiptap/extension-table-cell'
 import { AnnexureBadge } from './annexure-badge-node'
+import { useAnnexureNumbering } from '@/lib/annexure-numbering-context'
 import { moveTableRow } from './editor-toolbar'
 import {
-  ArrowUpToLine,
-  ArrowDownToLine,
-  ArrowLeftToLine,
-  ArrowRightToLine,
-  ChevronsUp,
-  ChevronsDown,
-  Columns2,
-  Rows2,
-  TableCellsMerge,
-  TableCellsSplit,
-  Trash2,
+  BadhiyaContextMenu,
+  registerBadhiyaContextHandler,
+} from './badhiya-context-menu'
+import {
   Bold as BoldIcon,
   Italic as ItalicIcon,
   Underline as UnderlineIcon,
@@ -58,10 +53,51 @@ interface BadhiyaBoxProps {
   onCtrlSpace?: () => void
   onCtrlEnter?: (editor: any) => void
   onMoveRow?: (direction: -1 | 1) => void
+  onAddAnnexure?: () => void
   /** RHF field path; when set, the editor registers itself for Find & Replace navigation. */
   path?: string
   /** When true, the editor grabs keyboard focus once ready (e.g. a freshly-inserted row). */
   autoFocus?: boolean
+  /** When true (used in multi-row tables), renders lightweight identical HTML until clicked/focused or revealed by Find & Replace. */
+  lazy?: boolean
+}
+
+interface PendingRevealCall {
+  query: string;
+  caseSensitive: boolean;
+  occurrence: number;
+  preserveFocus: boolean;
+}
+
+const PROSE_BOX_CLASS =
+  'ProseMirror prose dark:prose-invert min-h-[40px] w-full rounded-md border border-input bg-transparent px-2 py-1 text-xs caret-foreground ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50';
+
+function escapeHtmlAttr(s: string): string {
+  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+function hydrateLazyPreviewHtml(
+  rawHtml: string,
+  byId: Map<string, { label: string; details: string; exists: boolean }>
+): string {
+  if (!rawHtml) return '<p><br></p>';
+  let html = rawHtml.includes('data-colratio') ? hydrateTableColWidths(rawHtml) : rawHtml;
+  if (html.includes('data-annexure-id')) {
+    html = html.replace(
+      /<span\b[^>]*data-annexure-id="([^"]*)"[^>]*>([\s\S]*?)<\/span>/gi,
+      (_match, id: string, fallback: string) => {
+        const info = byId.get(id);
+        const exists = info ? info.exists : byId.size === 0;
+        const label = info?.exists ? info.label : (fallback || info?.label || 'Annexure');
+        const cls = exists
+          ? 'inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-semibold tracking-tight border bg-primary/10 text-primary border-primary/25 mx-0.5 align-baseline not-prose select-none'
+          : 'inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-semibold tracking-tight border bg-destructive/10 text-destructive border-destructive/30 mx-0.5 align-baseline not-prose select-none';
+        const titleAttr = info?.details ? ` title="${escapeHtmlAttr(`${info.label} — ${info.details}`)}"` : '';
+        return `<span data-type="annexure-badge" data-annexure-id="${escapeHtmlAttr(id)}" class="${cls}"${titleAttr}>${escapeHtmlAttr(label)}</span>`;
+      }
+    );
+  }
+  return html;
 }
 
 // ── Table column-ratio annotation ─────────────────────────────────────────────
@@ -435,6 +471,12 @@ const CustomBulletList = BulletList.extend({
             ? { 'data-bullet': attributes.bullet }
             : {},
       },
+      compact: {
+        default: false,
+        parseHTML: (element: HTMLElement) => element.getAttribute('data-compact') === 'true',
+        renderHTML: (attributes: Record<string, any>) =>
+          attributes.compact ? { 'data-compact': 'true' } : {},
+      },
     };
   },
   addInputRules() {
@@ -467,6 +509,12 @@ const CustomOrderedList = OrderedList.extend({
         parseHTML: (element: HTMLElement) => element.getAttribute('data-regime'),
         renderHTML: (attributes: Record<string, any>) =>
           attributes.regime ? { 'data-regime': attributes.regime } : {},
+      },
+      compact: {
+        default: false,
+        parseHTML: (element: HTMLElement) => element.getAttribute('data-compact') === 'true',
+        renderHTML: (attributes: Record<string, any>) =>
+          attributes.compact ? { 'data-compact': 'true' } : {},
       },
     };
   },
@@ -509,6 +557,45 @@ const CustomParagraph = Paragraph.extend({
   },
 });
 
+const findHighlightPluginKey = new PluginKey<DecorationSet>('draftoFindHighlight');
+
+const FindHighlight = Extension.create({
+  name: 'findHighlight',
+  addProseMirrorPlugins() {
+    return [
+      new Plugin({
+        key: findHighlightPluginKey,
+        state: {
+          init: () => DecorationSet.empty,
+          apply(tr, prev) {
+            const meta = tr.getMeta(findHighlightPluginKey);
+            if (meta === null) return DecorationSet.empty;
+            if (meta && typeof meta.from === 'number' && typeof meta.to === 'number' && meta.to > meta.from) {
+              const clampedFrom = Math.max(0, Math.min(meta.from, tr.doc.content.size));
+              const clampedTo = Math.max(clampedFrom, Math.min(meta.to, tr.doc.content.size));
+              if (clampedTo > clampedFrom) {
+                return DecorationSet.create(tr.doc, [
+                  Decoration.inline(clampedFrom, clampedTo, {
+                    class: 'bg-amber-300/85 dark:bg-amber-500/50 text-foreground rounded-[2px] ring-1 ring-amber-500/75',
+                    'data-find-highlight': 'true',
+                  }),
+                ]);
+              }
+              return DecorationSet.empty;
+            }
+            return tr.docChanged ? prev.map(tr.mapping, tr.doc) : prev;
+          },
+        },
+        props: {
+          decorations(state) {
+            return findHighlightPluginKey.getState(state);
+          },
+        },
+      }),
+    ];
+  },
+});
+
 const BADHIYA_EXTENSIONS = [
   StarterKit.configure({
     bulletList: false,
@@ -539,9 +626,28 @@ const BADHIYA_EXTENSIONS = [
   QuoteCue,
   ListEditingKeys,
   AnnexureBadge,
+  FindHighlight,
 ];
 
-const BadhiyaBoxInner = ({ value, onChange, disabled: disabledProp, onTab, onCtrlSpace, onCtrlEnter, onMoveRow, path, autoFocus }: BadhiyaBoxProps) => {
+const BadhiyaBoxInner = ({
+  value,
+  onChange,
+  disabled: disabledProp,
+  onTab,
+  onCtrlSpace,
+  onCtrlEnter,
+  onMoveRow,
+  onAddAnnexure,
+  path,
+  autoFocus,
+  initialClickCoords,
+  initialFocus,
+  pendingRevealRef,
+}: BadhiyaBoxProps & {
+  initialClickCoords?: { left: number; top: number } | null;
+  initialFocus?: boolean;
+  pendingRevealRef?: React.MutableRefObject<PendingRevealCall | null>;
+}) => {
   // Read-only (lapsed subscription) locks the rich-text editor too — fieldset/
   // capture-phase guards can't disable tiptap's contentEditable, so honor it here.
   const canEdit = useCanEdit();
@@ -564,6 +670,8 @@ const BadhiyaBoxInner = ({ value, onChange, disabled: disabledProp, onTab, onCtr
   onCtrlEnterRef.current = onCtrlEnter;
   const onMoveRowRef = useRef(onMoveRow);
   onMoveRowRef.current = onMoveRow;
+  const onAddAnnexureRef = useRef(onAddAnnexure);
+  onAddAnnexureRef.current = onAddAnnexure;
 
   const bubblePluginKey = useMemo(
     () => new PluginKey(`bubbleMenu_${path || Math.random().toString(36).slice(2)}`),
@@ -641,12 +749,25 @@ const BadhiyaBoxInner = ({ value, onChange, disabled: disabledProp, onTab, onCtr
   }, [disabled, editor]);
 
   // Grab focus once the editor is ready when asked to (e.g. a row inserted via
-  // Ctrl+Space — the caller wants the cursor in the new row immediately).
+  // Ctrl+Space, or a lazy table cell the user just clicked/tabbed into).
   useEffect(() => {
-    if (autoFocus && editor && !disabled) {
+    if (!editor || disabled) return;
+    if (initialClickCoords) {
+      requestAnimationFrame(() => {
+        if (editor.isDestroyed) return;
+        try {
+          const hit = editor.view.posAtCoords(initialClickCoords);
+          if (hit && typeof hit.pos === 'number') {
+            editor.chain().focus().setTextSelection(hit.pos).run();
+            return;
+          }
+        } catch { /* fall back to end */ }
+        editor.commands.focus('end');
+      });
+    } else if (autoFocus || initialFocus) {
       editor.commands.focus('end');
     }
-    // Only the initial autoFocus/editor-ready transition matters here.
+    // Only the initial mount / editor-ready transition matters here.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoFocus, editor]);
 
@@ -669,12 +790,27 @@ const BadhiyaBoxInner = ({ value, onChange, disabled: disabledProp, onTab, onCtr
     }
   }, [value, editor]);
 
-  // Register this editor for Find & Replace navigation: select + scroll to the
+  // Register this editor for Find & Replace navigation: highlight + scroll to the
   // Nth match of a query. Offsets are computed against the editor's own text, so
   // ProseMirror positions line up exactly with what's highlighted.
   useEffect(() => {
     if (!editor || !path || !fieldReveal) return;
-    fieldReveal.register(path, (query, caseSensitive, occurrence) => {
+    const clearHighlight = () => {
+      if (editor.isDestroyed) return;
+      const cur = findHighlightPluginKey.getState(editor.state);
+      if (cur && cur !== DecorationSet.empty) {
+        editor.view.dispatch(editor.state.tr.setMeta(findHighlightPluginKey, null));
+      }
+    };
+    const onRevealEvent = () => {
+      const p = getPendingReveal();
+      if (!p || p.path !== path) clearHighlight();
+    };
+    window.addEventListener(FIND_CLEAR_EVENT, clearHighlight);
+    window.addEventListener(FIND_REVEAL_EVENT, onRevealEvent);
+
+    const revealFn = (query: string, caseSensitive: boolean, occurrence: number, preserveFocus = false) => {
+      if (editor.isDestroyed) return;
       const { doc } = editor.state;
       let text = '';
       const posMap: number[] = [];
@@ -692,7 +828,21 @@ const BadhiyaBoxInner = ({ value, onChange, disabled: disabledProp, onTab, onCtr
         if (k === occurrence) {
           const from = posMap[m.index];
           const to = (posMap[m.index + m[0].length - 1] ?? from) + 1;
-          editor.chain().focus().setTextSelection({ from, to }).scrollIntoView().run();
+          editor.view.dispatch(editor.state.tr.setMeta(findHighlightPluginKey, { from, to }));
+          if (!preserveFocus) {
+            editor.chain().focus().setTextSelection({ from, to }).scrollIntoView().run();
+          } else {
+            // Scroll the highlighted range into view without stealing focus from Find input
+            try {
+              const domPos = editor.view.domAtPos(from);
+              const el = domPos.node.nodeType === 1
+                ? (domPos.node as HTMLElement)
+                : domPos.node.parentElement;
+              el?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+            } catch {
+              editor.view.dom.scrollIntoView({ block: 'center', behavior: 'smooth' });
+            }
+          }
           return;
         }
         k++;
@@ -700,42 +850,84 @@ const BadhiyaBoxInner = ({ value, onChange, disabled: disabledProp, onTab, onCtr
       }
       // Occurrence not found in live text (rare drift): at least scroll the field in.
       editor.view.dom.scrollIntoView({ block: 'center' });
-    });
-    return () => fieldReveal.unregister(path);
+    };
+
+    fieldReveal.register(path, revealFn);
+
+    // If Find & Replace triggered activation from a lazy preview, run the reveal now!
+    if (pendingRevealRef?.current) {
+      const p = pendingRevealRef.current;
+      pendingRevealRef.current = null;
+      requestAnimationFrame(() => revealFn(p.query, p.caseSensitive, p.occurrence, p.preserveFocus));
+    }
+    return () => {
+      window.removeEventListener(FIND_CLEAR_EVENT, clearHighlight);
+      window.removeEventListener(FIND_REVEAL_EVENT, onRevealEvent);
+      clearHighlight();
+      fieldReveal.unregister(path);
+    };
   }, [editor, path, fieldReveal]);
 
-  const [contextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null);
-  const contextMenuRef = useRef<HTMLDivElement>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const [contextMenu, setContextMenu] = useState<{
+    x: number;
+    y: number;
+    spellcheck: { misspelledWord: string; suggestions: string[] } | null;
+    editFlags?: NativeContextMenuPayload["editFlags"];
+  } | null>(null);
 
+  // Register this editor root with the global Electron native-context-menu router
+  // so right-clicks receive native Chromium spellcheck suggestions without
+  // preventing Electron's context-menu event.
   useEffect(() => {
-    if (!contextMenu) return;
-    const handleDown = (e: MouseEvent) => {
-      if (contextMenuRef.current && !contextMenuRef.current.contains(e.target as Node)) {
-        setContextMenu(null);
+    const el = rootRef.current;
+    if (!el || !editor) return;
+    return registerBadhiyaContextHandler(el, (payload) => {
+      if (disabled || editor.isDestroyed) {
+        if (payload.selectionText && payload.selectionText.trim().length > 0) {
+          window.electron?.showNativeContextMenu?.(payload);
+        }
+        return;
       }
-    };
-    const handleKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setContextMenu(null);
-    };
-    document.addEventListener("mousedown", handleDown);
-    document.addEventListener("keydown", handleKey);
-    return () => {
-      document.removeEventListener("mousedown", handleDown);
-      document.removeEventListener("keydown", handleKey);
-    };
-  }, [contextMenu]);
+      // If there is no misspelledWord (where Chromium already anchored its
+      // replacement range) and no active text selection, move the caret to the
+      // right-clicked spot so List / Table context sections match the click target.
+      if (!payload.misspelledWord && editor.state.selection.empty) {
+        try {
+          const hit = editor.view.posAtCoords({ left: payload.x, top: payload.y });
+          if (hit && typeof hit.pos === "number") {
+            editor.chain().focus().setTextSelection(hit.pos).run();
+          }
+        } catch { /* ignore coordinate misses */ }
+      }
+      setContextMenu({
+        x: payload.x,
+        y: payload.y,
+        spellcheck: payload.misspelledWord
+          ? {
+              misspelledWord: payload.misspelledWord,
+              suggestions: payload.dictionarySuggestions || [],
+            }
+          : null,
+        editFlags: payload.editFlags,
+      });
+    });
+  }, [editor, disabled]);
 
+  // Fallback for non-Electron browser preview (no native Electron context-menu IPC).
   const handleContextMenu = (e: React.MouseEvent) => {
+    if (window.electron?.onNativeContextMenu) return;
     if (disabled || !editor) return;
-    const cell = (e.target as HTMLElement)?.closest("td, th");
-    if (cell && editor.isActive("table")) {
-      e.preventDefault();
-      const x = Math.min(e.clientX, window.innerWidth - 220);
-      const y = Math.min(e.clientY, window.innerHeight - 340);
-      setContextMenu({ x, y });
-    } else {
-      setContextMenu(null);
+    e.preventDefault();
+    if (editor.state.selection.empty) {
+      try {
+        const hit = editor.view.posAtCoords({ left: e.clientX, top: e.clientY });
+        if (hit && typeof hit.pos === "number") {
+          editor.chain().focus().setTextSelection(hit.pos).run();
+        }
+      } catch { /* ignore */ }
     }
+    setContextMenu({ x: e.clientX, y: e.clientY, spellcheck: null });
   };
 
   const handlePasteCapture = (e: React.ClipboardEvent) => {
@@ -770,7 +962,13 @@ const BadhiyaBoxInner = ({ value, onChange, disabled: disabledProp, onTab, onCtr
   };
 
   return (
-    <div onContextMenu={handleContextMenu} onPaste={handlePasteCapture} className="relative w-full">
+    <div
+      ref={rootRef}
+      data-badhiya-context-root="true"
+      onContextMenu={handleContextMenu}
+      onPaste={handlePasteCapture}
+      className="relative w-full"
+    >
       <EditorContent editor={editor} />
       {messyPaste && editor && (
         <div
@@ -818,101 +1016,18 @@ const BadhiyaBoxInner = ({ value, onChange, disabled: disabledProp, onTab, onCtr
           </button>
         </div>
       )}
-      {contextMenu && editor && editor.isActive("table") && (
-        <div
-          ref={contextMenuRef}
-          style={{ top: contextMenu.y, left: contextMenu.x }}
-          className="fixed z-50 min-w-[200px] rounded-md border bg-popover text-popover-foreground shadow-lg py-1 text-xs animate-in fade-in-50 zoom-in-95"
-          onClick={(e) => e.stopPropagation()}
-        >
-          <div className="px-2 py-1 font-semibold text-[10px] uppercase tracking-wider text-muted-foreground border-b mb-1">
-            Table Actions
-          </div>
-          <button
-            type="button"
-            className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-accent text-left cursor-pointer"
-            onClick={() => { editor.chain().focus().addRowBefore().run(); setContextMenu(null); }}
-          >
-            <ArrowUpToLine className="h-3.5 w-3.5 text-muted-foreground" /> Add row above
-          </button>
-          <button
-            type="button"
-            className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-accent text-left cursor-pointer"
-            onClick={() => { editor.chain().focus().addRowAfter().run(); setContextMenu(null); }}
-          >
-            <ArrowDownToLine className="h-3.5 w-3.5 text-muted-foreground" /> Add row below
-          </button>
-          <button
-            type="button"
-            className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-accent text-left cursor-pointer"
-            onClick={() => { editor.chain().focus().addColumnBefore().run(); setContextMenu(null); }}
-          >
-            <ArrowLeftToLine className="h-3.5 w-3.5 text-muted-foreground" /> Add column left
-          </button>
-          <button
-            type="button"
-            className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-accent text-left cursor-pointer"
-            onClick={() => { editor.chain().focus().addColumnAfter().run(); setContextMenu(null); }}
-          >
-            <ArrowRightToLine className="h-3.5 w-3.5 text-muted-foreground" /> Add column right
-          </button>
-          <div className="border-t my-1" />
-          <button
-            type="button"
-            className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-accent text-left cursor-pointer"
-            onClick={() => { moveTableRow(editor, -1); setContextMenu(null); }}
-          >
-            <ChevronsUp className="h-3.5 w-3.5 text-muted-foreground" /> Move row up
-          </button>
-          <button
-            type="button"
-            className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-accent text-left cursor-pointer"
-            onClick={() => { moveTableRow(editor, 1); setContextMenu(null); }}
-          >
-            <ChevronsDown className="h-3.5 w-3.5 text-muted-foreground" /> Move row down
-          </button>
-          <div className="border-t my-1" />
-          {editor.can().mergeCells() && (
-            <button
-              type="button"
-              className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-accent text-left cursor-pointer"
-              onClick={() => { editor.chain().focus().mergeCells().run(); setContextMenu(null); }}
-            >
-              <TableCellsMerge className="h-3.5 w-3.5 text-muted-foreground" /> Merge cells
-            </button>
-          )}
-          {editor.can().splitCell() && (
-            <button
-              type="button"
-              className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-accent text-left cursor-pointer"
-              onClick={() => { editor.chain().focus().splitCell().run(); setContextMenu(null); }}
-            >
-              <TableCellsSplit className="h-3.5 w-3.5 text-muted-foreground" /> Split cell
-            </button>
-          )}
-          <div className="border-t my-1" />
-          <button
-            type="button"
-            className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-destructive/10 text-destructive text-left cursor-pointer"
-            onClick={() => { editor.chain().focus().deleteRow().run(); setContextMenu(null); }}
-          >
-            <Rows2 className="h-3.5 w-3.5" /> Delete row
-          </button>
-          <button
-            type="button"
-            className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-destructive/10 text-destructive text-left cursor-pointer"
-            onClick={() => { editor.chain().focus().deleteColumn().run(); setContextMenu(null); }}
-          >
-            <Columns2 className="h-3.5 w-3.5" /> Delete column
-          </button>
-          <button
-            type="button"
-            className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-destructive/10 text-destructive text-left cursor-pointer"
-            onClick={() => { editor.chain().focus().deleteTable().run(); setContextMenu(null); }}
-          >
-            <Trash2 className="h-3.5 w-3.5" /> Delete table
-          </button>
-        </div>
+      {contextMenu && editor && !disabled && (
+        <BadhiyaContextMenu
+          editor={editor}
+          x={contextMenu.x}
+          y={contextMenu.y}
+          spellcheck={contextMenu.spellcheck}
+          editFlags={contextMenu.editFlags}
+          onClose={() => setContextMenu(null)}
+          onInsertRowBelow={onCtrlSpace ? () => onCtrlSpaceRef.current?.() : undefined}
+          onMoveRow={onMoveRow ? (dir) => onMoveRowRef.current?.(dir) : undefined}
+          onAddAnnexure={onAddAnnexure ? () => onAddAnnexureRef.current?.() : undefined}
+        />
       )}
       {editor && !disabled && hasFocused && (
         <BubbleMenu
@@ -922,7 +1037,10 @@ const BadhiyaBoxInner = ({ value, onChange, disabled: disabledProp, onTab, onCtr
           shouldShow={({ editor, from, to }) => {
             return from !== to && !editor.isActive('table');
           }}
-          className="flex items-center gap-0.5 rounded-md border bg-popover/95 p-1 text-popover-foreground shadow-md backdrop-blur-xs select-none"
+          className={cn(
+            contextMenu ? "hidden" : "flex items-center gap-0.5",
+            "rounded-md border bg-popover/95 p-1 text-popover-foreground shadow-md backdrop-blur-xs select-none"
+          )}
         >
           <button
             type="button"
@@ -971,13 +1089,87 @@ const BadhiyaBoxInner = ({ value, onChange, disabled: disabledProp, onTab, onCtr
   );
 };
 
+const BadhiyaBoxShell = (props: BadhiyaBoxProps) => {
+  const { lazy = false, autoFocus, disabled: disabledProp, path, value } = props;
+  const canEdit = useCanEdit();
+  const disabled = disabledProp || !canEdit;
+  const fieldReveal = useFieldReveal();
+  const { byId } = useAnnexureNumbering();
+
+  const [activated, setActivated] = useState<boolean>(() => !lazy || Boolean(autoFocus));
+  const clickCoordsRef = useRef<{ left: number; top: number } | null>(null);
+  const focusOnMountRef = useRef<boolean>(false);
+  const pendingRevealRef = useRef<PendingRevealCall | null>(null);
+
+  // If autoFocus flips true (e.g. Ctrl+Space inserted row), activate immediately
+  useEffect(() => {
+    if (autoFocus && !activated) {
+      focusOnMountRef.current = true;
+      setActivated(true);
+    }
+  }, [autoFocus, activated]);
+
+  // Register a lightweight Find & Replace proxy while inactive so Find & Replace
+  // seamlessly activates and highlights matches inside untouched table rows.
+  useEffect(() => {
+    if (activated || !path || !fieldReveal) return;
+    fieldReveal.register(path, (query, caseSensitive, occurrence, preserveFocus = false) => {
+      pendingRevealRef.current = { query, caseSensitive, occurrence, preserveFocus };
+      setActivated(true);
+    });
+    return () => {
+      fieldReveal.unregister(path);
+    };
+  }, [activated, path, fieldReveal]);
+
+  const previewHtml = useMemo(
+    () => (activated ? '' : hydrateLazyPreviewHtml(typeof value === 'string' ? value : '', byId)),
+    [activated, value, byId]
+  );
+
+  if (activated) {
+    return (
+      <BadhiyaBoxInner
+        {...props}
+        initialClickCoords={clickCoordsRef.current}
+        initialFocus={focusOnMountRef.current}
+        pendingRevealRef={pendingRevealRef}
+      />
+    );
+  }
+
+  return (
+    <div className="relative w-full" data-badhiya-lazy="true">
+      <div
+        role="textbox"
+        aria-multiline="true"
+        tabIndex={disabled ? -1 : 0}
+        onPointerDown={(e) => {
+          if (disabled) return;
+          clickCoordsRef.current = { left: e.clientX, top: e.clientY };
+          focusOnMountRef.current = true;
+          setActivated(true);
+        }}
+        onFocus={() => {
+          if (disabled) return;
+          focusOnMountRef.current = true;
+          setActivated(true);
+        }}
+        className={cn(PROSE_BOX_CLASS, !disabled && 'cursor-text', disabled && 'opacity-80')}
+        dangerouslySetInnerHTML={{ __html: previewHtml }}
+      />
+    </div>
+  );
+};
+
 // `path` encodes `${name}.${index}.event`, so any row-index change already
 // invalidates memo and refreshes the callback refs inside BadhiyaBoxInner.
-export const BadhiyaBox = memo(BadhiyaBoxInner, (prev, next) => {
+export const BadhiyaBox = memo(BadhiyaBoxShell, (prev, next) => {
   return (
     prev.value === next.value &&
     prev.disabled === next.disabled &&
     prev.path === next.path &&
-    prev.autoFocus === next.autoFocus
+    prev.autoFocus === next.autoFocus &&
+    prev.lazy === next.lazy
   );
 });

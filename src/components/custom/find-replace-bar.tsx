@@ -16,8 +16,10 @@ import {
 } from "@/lib/find-replace";
 import {
   FIND_REVEAL_EVENT,
+  FIND_CLEAR_EVENT,
   setPendingReveal,
   revealPlainInput,
+  clearPlainFindHighlight,
   getAnnexureLodIndex,
 } from "@/lib/find-reveal";
 import { useFieldReveal } from "./field-reveal-provider";
@@ -49,6 +51,19 @@ export function FindReplaceBar({ readOnly = false }: { readOnly?: boolean }) {
   const findInputRef = useRef<HTMLInputElement>(null);
   const replaceInputRef = useRef<HTMLInputElement>(null);
   const scopeRef = useRef<HTMLDivElement>(null);
+  const revealDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const revealRetryRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearHighlights = () => {
+    clearPlainFindHighlight();
+    window.dispatchEvent(new CustomEvent(FIND_CLEAR_EVENT));
+  };
+
+  const closeBar = () => {
+    setOpen(false);
+    setShowScope(false);
+    clearHighlights();
+  };
 
   // Ctrl/Cmd+F opens (and focuses Find); Ctrl/Cmd+H opens (and focuses Replace); Escape closes.
   useEffect(() => {
@@ -70,12 +85,12 @@ export function FindReplaceBar({ readOnly = false }: { readOnly?: boolean }) {
           }
         }, 0);
       } else if (e.key === 'Escape' && open) {
-        setOpen(false);
-        setShowScope(false);
+        closeBar();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, canEdit]);
 
   // Close the scope dropdown on outside click.
@@ -90,35 +105,19 @@ export function FindReplaceBar({ readOnly = false }: { readOnly?: boolean }) {
   const groupsFilter = selectedGroups.size === 0 ? null : selectedGroups;
   const groupsKey = [...selectedGroups].sort().join('|');
 
-  // Rebuild the ordered match list whenever the query, options, or scope change.
-  const refreshMatches = (resetIndex = true) => {
-    const list = query ? buildMatchList(form.getValues(), query, { caseSensitive }, groupsFilter) : [];
-    setMatches(list);
-    if (resetIndex) setCurrent(-1);
-    return list;
-  };
-  useEffect(() => {
-    if (!open) return;
-    refreshMatches(true);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, query, caseSensitive, groupsKey]);
-
-  if (!open) return null;
-
-  const toggleGroup = (g: SearchGroup) =>
-    setSelectedGroups(prev => {
-      const next = new Set(prev);
-      next.has(g) ? next.delete(g) : next.add(g);
-      return next;
-    });
-
   // Switch to the match's tab/section, then highlight it (retrying while the
   // target mounts). Rich-text fields go through the editor registry; plain
   // fields are located by their input `name`.
-  const revealAt = (list: NavMatch[], index: number) => {
+  const revealAt = (list: NavMatch[], index: number, preserveFocus = true) => {
+    if (revealRetryRef.current) {
+      clearTimeout(revealRetryRef.current);
+      revealRetryRef.current = null;
+    }
     const m = list[index];
     if (!m) return;
-    const route = resolveRevealRoute(form.getValues("courtType"), m);
+    clearPlainFindHighlight();
+    const allValues = form.getValues();
+    const route = resolveRevealRoute(allValues.courtType, m, allValues);
     setPendingReveal({
       tab: route.tab,
       section: route.section,
@@ -136,13 +135,60 @@ export function FindReplaceBar({ readOnly = false }: { readOnly?: boolean }) {
     const tryReveal = () => {
       attempts++;
       const ok = m.isHtml
-        ? (fieldReveal?.reveal(m.path, query, caseSensitive, m.occurrence) ?? false)
-        : revealPlainInput(m.path, query, caseSensitive, m.occurrence);
-      if (ok || attempts >= 20) { setPendingReveal(null); return; }
-      setTimeout(tryReveal, 60);
+        ? (fieldReveal?.reveal(m.path, query, caseSensitive, m.occurrence, preserveFocus) ?? false)
+        : revealPlainInput(m.path, query, caseSensitive, m.occurrence, preserveFocus);
+      if (ok || attempts >= 20) {
+        setPendingReveal(null);
+        revealRetryRef.current = null;
+        return;
+      }
+      revealRetryRef.current = setTimeout(tryReveal, 60);
     };
-    setTimeout(tryReveal, 80);
+    revealRetryRef.current = setTimeout(tryReveal, 80);
   };
+
+  // Rebuild the ordered match list whenever the query, options, or scope change,
+  // and auto-select + highlight Match 1 smoothly without stealing Find input focus.
+  const refreshMatches = (resetIndex = true) => {
+    const list = query ? buildMatchList(form.getValues(), query, { caseSensitive }, groupsFilter) : [];
+    setMatches(list);
+    if (resetIndex) {
+      setCurrent(list.length > 0 ? 0 : -1);
+    }
+    return list;
+  };
+  useEffect(() => {
+    if (!open) return;
+    if (revealDebounceRef.current) clearTimeout(revealDebounceRef.current);
+    const list = refreshMatches(true);
+    if (list.length === 0) {
+      clearHighlights();
+      return;
+    }
+    revealDebounceRef.current = setTimeout(() => {
+      revealAt(list, 0, true);
+    }, 150);
+    return () => {
+      if (revealDebounceRef.current) clearTimeout(revealDebounceRef.current);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, query, caseSensitive, groupsKey]);
+
+  useEffect(() => {
+    return () => {
+      if (revealDebounceRef.current) clearTimeout(revealDebounceRef.current);
+      if (revealRetryRef.current) clearTimeout(revealRetryRef.current);
+    };
+  }, []);
+
+  if (!open) return null;
+
+  const toggleGroup = (g: SearchGroup) =>
+    setSelectedGroups(prev => {
+      const next = new Set(prev);
+      next.has(g) ? next.delete(g) : next.add(g);
+      return next;
+    });
 
   const goTo = (delta: number) => {
     if (matches.length === 0) return;
@@ -150,7 +196,7 @@ export function FindReplaceBar({ readOnly = false }: { readOnly?: boolean }) {
       ? (delta > 0 ? 0 : matches.length - 1)
       : (current + delta + matches.length) % matches.length;
     setCurrent(next);
-    revealAt(matches, next);
+    revealAt(matches, next, true);
   };
 
   const handleReplaceCurrent = () => {
@@ -163,10 +209,14 @@ export function FindReplaceBar({ readOnly = false }: { readOnly?: boolean }) {
     window.dispatchEvent(new CustomEvent("drafto-table-reload"));
     // The list shrank by one; keep the same index so we land on the following match.
     const list = refreshMatches(false);
-    if (list.length === 0) { setCurrent(-1); return; }
+    if (list.length === 0) {
+      setCurrent(-1);
+      clearHighlights();
+      return;
+    }
     const next = Math.min(current, list.length - 1);
     setCurrent(next);
-    revealAt(list, next);
+    revealAt(list, next, true);
   };
 
   const handleReplaceAll = () => {
@@ -183,7 +233,8 @@ export function FindReplaceBar({ readOnly = false }: { readOnly?: boolean }) {
       title: n > 0 ? `Replaced ${n} occurrence${n === 1 ? '' : 's'}` : "No matches",
       description: n > 0 ? `“${query}” → “${replacement}”` : `“${query}” not found in scope.`,
     });
-    refreshMatches(true);
+    const remaining = refreshMatches(true);
+    if (remaining.length === 0) clearHighlights();
   };
 
   const scopeLabel = selectedGroups.size === 0 ? "All sections" : `${selectedGroups.size} selected`;
@@ -193,7 +244,7 @@ export function FindReplaceBar({ readOnly = false }: { readOnly?: boolean }) {
     : (current >= 0 ? `${current + 1} of ${total}` : `${total} found`);
 
   return (
-    <div className="fixed top-16 right-4 z-50 w-80 rounded-lg border bg-popover text-popover-foreground shadow-xl p-3 space-y-2 text-xs">
+    <div className="fixed bottom-3 right-4 z-50 w-80 rounded-lg border bg-popover text-popover-foreground shadow-xl p-3 space-y-2 text-xs">
       <div className="flex items-center justify-between">
         <span className="font-semibold flex items-center gap-1.5">
           <Search className="h-3.5 w-3.5" /> Find &amp; Replace
@@ -204,13 +255,13 @@ export function FindReplaceBar({ readOnly = false }: { readOnly?: boolean }) {
                   <Info className="h-3 w-3 text-muted-foreground" />
                 </span>
               </TooltipTrigger>
-              <TooltipContent side="bottom" className="max-w-[260px] whitespace-pre-line text-xs font-normal leading-relaxed">
+              <TooltipContent side="top" className="max-w-[260px] whitespace-pre-line text-xs font-normal leading-relaxed">
                 {EDGE_CASE_TOOLTIP}
               </TooltipContent>
             </Tooltip>
           </TooltipProvider>
         </span>
-        <button type="button" onClick={() => setOpen(false)} className="p-0.5 rounded hover:bg-muted" title="Close (Esc)">
+        <button type="button" onClick={closeBar} className="p-0.5 rounded hover:bg-muted cursor-pointer" title="Close (Esc)">
           <X className="h-3.5 w-3.5" />
         </button>
       </div>
@@ -263,7 +314,7 @@ export function FindReplaceBar({ readOnly = false }: { readOnly?: boolean }) {
             {scopeLabel} <ChevronDown className="h-3 w-3" />
           </button>
           {showScope && (
-            <div className="absolute top-full right-0 mt-1 z-50 w-44 rounded-md border bg-popover shadow-md py-1">
+            <div className="absolute bottom-full right-0 mb-1 z-50 w-44 rounded-md border bg-popover shadow-md py-1">
               <button type="button" onClick={() => setSelectedGroups(new Set())}
                 className="flex items-center gap-2 w-full px-2 py-1 hover:bg-muted text-left">
                 <span className="w-3">{selectedGroups.size === 0 && <Check className="h-3 w-3" />}</span>

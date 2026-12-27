@@ -96,7 +96,7 @@ export function DeclarationsDialog() {
   return (
     <Dialog>
       <DialogTrigger asChild>
-        <Button variant="outline" size="sm" className="h-8 gap-1.5 text-xs font-normal shrink-0 cursor-pointer">
+        <Button variant="outline" size="sm" className="h-7 gap-1.5 text-xs font-normal shrink-0 cursor-pointer">
           <span
             className={`h-1.5 w-1.5 rounded-full shrink-0 ${allDone ? "bg-green-500" : "bg-amber-500"}`}
           />

@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button"
 import { UserRoundCheck } from "lucide-react"
 import { useToast } from "@/hooks/use-toast"
 import { deponentFromParty, firstNamedParty } from "@/lib/deponent-from-party"
+import { isAppeal } from "@/lib/court-family"
 
 export function UseFirstPartyButton() {
   const form = useFormContext<DraftoProject>()
@@ -19,7 +20,7 @@ export function UseFirstPartyButton() {
   const courtType = useWatch({ control: form.control, name: "courtType" })
 
   const party = firstNamedParty({ petitioners } as Partial<DraftoProject>)
-  const noun = courtType === "OriginalApplicationCAT" ? "Applicant" : "Petitioner"
+  const noun = courtType === "OriginalApplicationCAT" ? "Applicant" : isAppeal(courtType) ? "Appellant" : "Petitioner"
 
   const apply = () => {
     const fill = deponentFromParty(form.getValues())

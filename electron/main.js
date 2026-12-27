@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, shell, protocol, dialog } = require("electron");
+const { app, BrowserWindow, ipcMain, shell, protocol, dialog, Menu } = require("electron");
 const path = require("path");
 const fs = require("fs");
 const os = require("os");
@@ -272,6 +272,7 @@ function createWindow() {
     webPreferences: {
       nodeIntegration: false,
       contextIsolation: true,
+      spellcheck: true,
       preload: path.join(__dirname, "preload.js"),
     },
     show: false,
@@ -304,6 +305,46 @@ function createWindow() {
   // This also allows the Tiptap editor to use Ctrl+R freely for right text alignment.
   mainWindow.webContents.on("will-navigate", (event) => {
     event.preventDefault();
+  });
+
+  // Configure Chromium spellchecker for Indian/Commonwealth/US English without automatic autocorrect.
+  try {
+    const sess = mainWindow.webContents.session;
+    const avail = Array.isArray(sess.availableSpellCheckerLanguages)
+      ? sess.availableSpellCheckerLanguages
+      : [];
+    const preferred = ["en-IN", "en-GB", "en-US"].filter((l) => avail.includes(l));
+    if (preferred.length > 0) {
+      sess.setSpellCheckerLanguages(preferred);
+    }
+  } catch (err) {
+    console.warn("[spellcheck] Could not configure spellchecker languages:", err?.message || err);
+  }
+
+  // Forward native Chromium right-click + spellcheck info to the renderer.
+  // Inside rich-text editors (BadhiyaBox), the renderer opens Drafto's compact
+  // context-aware menu; on plain inputs/textareas/selections it calls back into
+  // `show-native-context-menu` to display a clean native OS menu.
+  mainWindow.webContents.on("context-menu", (_event, params) => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    mainWindow.webContents.send("native-context-menu", {
+      x: params.x,
+      y: params.y,
+      misspelledWord: params.misspelledWord || "",
+      dictionarySuggestions: Array.isArray(params.dictionarySuggestions)
+        ? params.dictionarySuggestions.slice(0, 6)
+        : [],
+      selectionText: params.selectionText || "",
+      isEditable: !!params.isEditable,
+      editFlags: {
+        canCut: !!params.editFlags?.canCut,
+        canCopy: !!params.editFlags?.canCopy,
+        canPaste: !!params.editFlags?.canPaste,
+        canSelectAll: !!params.editFlags?.canSelectAll,
+        canUndo: !!params.editFlags?.canUndo,
+        canRedo: !!params.editFlags?.canRedo,
+      },
+    });
   });
 
   // Auto-check for updates after the renderer has had time to mount (~4 s)
@@ -953,7 +994,7 @@ ipcMain.handle("google-auth-start", (_event, { clientId }) => {
 // All heavy document operations run here in the main process.
 // Defect-curing rebuilds reuse unchanged DOCX→PDF outputs in ~5 ms instead of
 // invoking LibreOffice again.
-const { convertWithDocx2Pdf } = require("./ipc/pdf-converter");
+const { convertWithDocx2Pdf, convertBatchWithDocx2Pdf } = require("./ipc/pdf-converter");
 const PDF_CACHE_MAX = 80;
 
 function getDocxPdfCacheDir() {
@@ -1022,6 +1063,128 @@ ipcMain.handle("convert-docx-to-pdf", async (_event, { docxBase64 }) => {
   } finally {
     fsPromises.unlink(tempDocx.name).catch(() => {});
     fsPromises.unlink(tempPdf.name).catch(() => {});
+  }
+});
+
+ipcMain.handle("convert-docx-batch-to-pdf", async (event, { batchId, items }) => {
+  const fsPromises = require("fs").promises;
+  if (!Array.isArray(items) || items.length === 0) {
+    return { success: true, results: {} };
+  }
+
+  const cacheDir = getDocxPdfCacheDir();
+  const results = {};
+  const misses = [];
+  const total = items.length;
+  let completed = 0;
+
+  const emitProgress = (key, label, cached) => {
+    completed++;
+    try {
+      if (event && event.sender && !event.sender.isDestroyed()) {
+        event.sender.send("pdf-convert-progress", {
+          batchId,
+          key,
+          label,
+          completed,
+          total,
+          cached,
+        });
+      }
+    } catch { /* non-critical */ }
+  };
+
+  // 1. Check SHA-256 content-hash cache first
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i];
+    const key = String(it.key);
+    const buf = Buffer.from(it.docxBase64 || "", "base64");
+    const hash = crypto.createHash("sha256").update(buf).digest("hex");
+    const cachedPdfPath = path.join(cacheDir, `${hash}.pdf`);
+    let hit = false;
+    try {
+      if (fs.existsSync(cachedPdfPath)) {
+        const cachedBuf = await fsPromises.readFile(cachedPdfPath);
+        if (cachedBuf.length > 100) {
+          const now = new Date();
+          fsPromises.utimes(cachedPdfPath, now, now).catch(() => {});
+          results[key] = { success: true, pdfBase64: cachedBuf.toString("base64"), cached: true };
+          emitProgress(key, it.label, true);
+          hit = true;
+        }
+      }
+    } catch { /* fall through to fresh conversion */ }
+
+    if (!hit) {
+      misses.push({
+        id: String(i),
+        key,
+        label: it.label,
+        buf,
+        cachedPdfPath,
+      });
+    }
+  }
+
+  if (misses.length === 0) {
+    return { success: true, results };
+  }
+
+  // 2. Write all cache-miss DOCX files to one temp directory and convert in ONE session
+  const batchDir = path.join(
+    os.tmpdir(),
+    `drafto_pdf_batch_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
+  );
+  await fsPromises.mkdir(batchDir, { recursive: true });
+
+  try {
+    const batchJobs = [];
+    const jobById = new Map();
+    for (let idx = 0; idx < misses.length; idx++) {
+      const m = misses[idx];
+      const docxPath = path.join(batchDir, `doc_${idx}.docx`);
+      const pdfPath = path.join(batchDir, `doc_${idx}.pdf`);
+      await fsPromises.writeFile(docxPath, m.buf);
+      const job = { id: m.id, docxPath, pdfPath };
+      batchJobs.push(job);
+      jobById.set(m.id, { ...m, docxPath, pdfPath });
+    }
+
+    const statusMap = await convertBatchWithDocx2Pdf(batchJobs, {
+      pythonCommand,
+      pythonScriptsPath,
+      sofficeCommand,
+      onItemDone: (id) => {
+        const meta = jobById.get(id);
+        if (meta) emitProgress(meta.key, meta.label, false);
+      },
+    });
+
+    // 3. Read converted PDFs and populate cache atomically
+    for (const m of misses) {
+      const info = jobById.get(m.id);
+      const st = statusMap.get(m.id);
+      if (st?.ok && fs.existsSync(info.pdfPath)) {
+        try {
+          const pdfBuf = await fsPromises.readFile(info.pdfPath);
+          results[m.key] = { success: true, pdfBase64: pdfBuf.toString("base64"), cached: false };
+          fsPromises.writeFile(m.cachedPdfPath + ".tmp", pdfBuf)
+            .then(() => fsPromises.rename(m.cachedPdfPath + ".tmp", m.cachedPdfPath))
+            .then(() => pruneDocxPdfCache(cacheDir))
+            .catch(() => {});
+        } catch (readErr) {
+          results[m.key] = { success: false, error: readErr.message };
+        }
+      } else {
+        results[m.key] = { success: false, error: st?.error || "PDF conversion failed." };
+      }
+    }
+
+    return { success: true, results };
+  } catch (err) {
+    return { success: false, results, error: err.message };
+  } finally {
+    fsPromises.rm(batchDir, { recursive: true, force: true }).catch(() => {});
   }
 });
 
@@ -1285,6 +1448,27 @@ ipcMain.handle("path-exists", (_event, filePath) => {
   } catch {
     return false;
   }
+});
+
+// Batched parallel file-existence check used on project load so opening a large
+// project with 100+ annexures verifies every attachment in ~10 ms without reading
+// tens of megabytes of PDF bytes into RAM until preview or PDF generation.
+ipcMain.handle("paths-exist-batch", async (_event, filePaths) => {
+  const out = {};
+  if (!Array.isArray(filePaths) || filePaths.length === 0) return out;
+  const unique = Array.from(new Set(filePaths.filter((p) => typeof p === "string" && p.length > 0)));
+  const fsPromises = fs.promises;
+  await Promise.all(
+    unique.map(async (fp) => {
+      try {
+        const st = await fsPromises.stat(fp);
+        out[fp] = st.isFile();
+      } catch {
+        out[fp] = false;
+      }
+    })
+  );
+  return out;
 });
 
 ipcMain.handle("open-projects-folder", () => {
@@ -1755,4 +1939,84 @@ ipcMain.handle("cancel-ocr", () => {
     try { activeOcrProcess.kill(); } catch {}
     activeOcrProcess = null;
   }
+});
+
+// ── Native Spellcheck & Context-Menu IPC ────────────────────────────────────
+ipcMain.handle("spellcheck-replace", (event, suggestion) => {
+  if (typeof suggestion === "string" && suggestion.length > 0) {
+    event.sender.replaceMisspelling(suggestion);
+    return true;
+  }
+  return false;
+});
+
+ipcMain.handle("spellcheck-add-word", (event, word) => {
+  if (typeof word === "string" && word.trim().length > 0) {
+    return event.sender.session.addWordToSpellCheckerDictionary(word.trim());
+  }
+  return false;
+});
+
+ipcMain.handle("context-menu-edit-action", (event, action) => {
+  const wc = event.sender;
+  switch (action) {
+    case "cut": wc.cut(); return true;
+    case "copy": wc.copy(); return true;
+    case "paste": wc.paste(); return true;
+    case "pasteAndMatchStyle": wc.pasteAndMatchStyle(); return true;
+    case "selectAll": wc.selectAll(); return true;
+    case "undo": wc.undo(); return true;
+    case "redo": wc.redo(); return true;
+    default: return false;
+  }
+});
+
+ipcMain.handle("show-native-context-menu", (event, payload) => {
+  const wc = event.sender;
+  const win = BrowserWindow.fromWebContents(wc) || mainWindow;
+  if (!win || win.isDestroyed()) return;
+
+  const isEditable = !!payload?.isEditable;
+  const misspelledWord = typeof payload?.misspelledWord === "string" ? payload.misspelledWord : "";
+  const suggestions = Array.isArray(payload?.dictionarySuggestions) ? payload.dictionarySuggestions : [];
+  const selectionText = typeof payload?.selectionText === "string" ? payload.selectionText : "";
+  const editFlags = payload?.editFlags || {};
+
+  const template = [];
+
+  if (isEditable && misspelledWord) {
+    if (suggestions.length > 0) {
+      for (const s of suggestions.slice(0, 6)) {
+        template.push({
+          label: s,
+          click: () => wc.replaceMisspelling(s),
+        });
+      }
+    } else {
+      template.push({ label: "No spelling suggestions", enabled: false });
+    }
+    template.push({ type: "separator" });
+    template.push({
+      label: `Add "${misspelledWord}" to Dictionary`,
+      click: () => wc.session.addWordToSpellCheckerDictionary(misspelledWord),
+    });
+    template.push({ type: "separator" });
+  }
+
+  if (isEditable) {
+    template.push(
+      { label: "Cut", role: "cut", enabled: !!editFlags.canCut },
+      { label: "Copy", role: "copy", enabled: !!editFlags.canCopy },
+      { label: "Paste", role: "paste", enabled: !!editFlags.canPaste },
+      { label: "Paste as Plain Text", role: "pasteAndMatchStyle", enabled: !!editFlags.canPaste },
+      { type: "separator" },
+      { label: "Select All", role: "selectAll", enabled: !!editFlags.canSelectAll },
+    );
+  } else if (selectionText.trim().length > 0) {
+    template.push({ label: "Copy", role: "copy" });
+  }
+
+  if (template.length === 0) return;
+  const menu = Menu.buildFromTemplate(template);
+  menu.popup({ window: win });
 });

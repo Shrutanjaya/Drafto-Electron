@@ -104,7 +104,7 @@ export function ForkProjectDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-2xl max-h-[90vh] flex flex-col p-6 overflow-hidden">
+      <DialogContent className="max-w-2xl max-h-[86vh] flex flex-col p-6 overflow-hidden">
         <DialogHeader className="shrink-0">
           <div className="flex items-center gap-2">
             <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-indigo-50 text-indigo-600 dark:bg-indigo-950/50 dark:text-indigo-400">
@@ -119,7 +119,7 @@ export function ForkProjectDialog({
           </div>
         </DialogHeader>
 
-        <div className="space-y-4 py-2 overflow-y-auto flex-1 pr-1">
+        <div className="space-y-3.5 py-2 overflow-y-auto flex-1 min-h-0 pr-1">
           {/* Current Source Info Card */}
           <div className="rounded-lg border bg-muted/40 p-3.5 space-y-2">
             <div className="flex items-center justify-between">

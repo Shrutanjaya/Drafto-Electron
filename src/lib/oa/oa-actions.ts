@@ -262,11 +262,11 @@ function centered(text: string, o?: { bold?: boolean; italics?: boolean; size?: 
   });
 }
 
-// Document titles (OA / MA / PT) are justified within a 0.5" left+right indent
-// rather than centred.
+// Document titles (OA / MA / PT) are centred within a 0.5" left+right indent
+// so multi-line headings (such as Petition for Transfer) read cleanly.
 function docTitle(text: string): Paragraph {
   return new Paragraph({
-    alignment: AlignmentType.JUSTIFIED,
+    alignment: AlignmentType.CENTER,
     indent: { left: 720, right: 720 },
     spacing: { line: 240, before: 120, after: 240 },
     children: [smartTextRun({ text, bold: true })],
@@ -317,9 +317,17 @@ function reliefStrings(project: DraftoProject): string[] {
   const items = (project.oa.reliefs || []).map((r) => r.particulars).filter(htmlHasText);
   return [...items, `<p>${RESIDUARY}</p>`];
 }
+function lowercaseLeadInHtml(html: string): string {
+  // Lowercase the first visible word's initial capital when spliced mid-sentence
+  // ("may be pleased to [i] quash..."), preserving acronyms (e.g. "OM", "CAT").
+  return html.replace(/^((?:\s|<[^>]+>)*)([A-Z])(?=[a-z])/, (_, prefix, ch) => `${prefix}${ch.toLowerCase()}`);
+}
+
 function oaPrayersInline(project: DraftoProject): string {
   const style = (project.oa.numbering?.prayer || "lower-roman") as EnumStyle;
-  return reliefStrings(project).map((r, i) => `[${enumLabel(i, style)}] ${inlineHtml(r)}`).join(" ");
+  return reliefStrings(project)
+    .map((r, i) => `[${enumLabel(i, style)}] ${lowercaseLeadInHtml(inlineHtml(r))}`)
+    .join(" ");
 }
 
 // ── deponent / verification ──────────────────────────────────────────────────
@@ -471,7 +479,7 @@ function buildOaBody(project: DraftoProject, numbering: any[], mainRef: string):
 // applicant (multi-applicant signing); null = the sole/default deponent.
 // `pageBreak` defaults to the Settings choice; standalone components pass false
 // because they already begin their own document.
-function buildLastPage(project: DraftoProject, applicantIdx: number | null, numbering: any[], opts?: { pageBreak?: boolean }): Child[] {
+function buildLastPage(project: DraftoProject, applicantIdx: number | null, numbering: any[], opts?: { pageBreak?: boolean; includeSignature?: boolean }): Child[] {
   const wantBreak = opts?.pageBreak ?? getOaForceLastPageBreak();
   const year = new Date().getFullYear();
   // Its own numbering reference starting at 10, so every applicant's last page
@@ -483,7 +491,7 @@ function buildLastPage(project: DraftoProject, applicantIdx: number | null, numb
     ...oaPara(lastRef, "Application through Registered Post", "N.A.", numbering),
     ...oaPara(lastRef, "Particulars of postal orders in respect of the Application Fee", esc(project.oa.postalOrders?.trim() || ""), numbering),
     ...oaPara(lastRef, "List of Enclosures", "As mentioned in the Index.", numbering),
-    ...(getOaShowAdvocateOnLastPage() ? oaFiledBy(project) : []),
+    ...(getOaShowAdvocateOnLastPage() ? oaFiledBy(project, { includeSignature: opts?.includeSignature }) : []),
     // The DEPONENT / VERIFICATION / DEPONENT block. On a SHARED last page it
     // repeats once per Applicant (the Filed-by block above it does not).
     ...verificationBlocks(project, applicantIdx, year),
@@ -590,7 +598,7 @@ export function oaMaAnnexureOrder(ma: OaMa | any): OaMaAnnexureEntry[] {
   return out;
 }
 
-function buildMaChildren(project: DraftoProject, ma: OaMa, numbering: any[], opts?: { includeAffidavit?: boolean; annexPageRanges?: Record<string, string> }): Child[] {
+function buildMaChildren(project: DraftoProject, ma: OaMa, numbering: any[], opts?: { includeAffidavit?: boolean; annexPageRanges?: Record<string, string>; includeSignature?: boolean }): Child[] {
   const p = plurals(project);
   const isPt = ma.kind === "pt";
   const shortLabel = isPt ? "Petition for Transfer" : "MA";
@@ -653,7 +661,7 @@ function buildMaChildren(project: DraftoProject, ma: OaMa, numbering: any[], opt
     ...maPara(`<b>PRAYERS:</b> In view of the foregoing submissions, it is most respectfully prayed that this Hon’ble Tribunal may be pleased to:`),
     ...prayers.map((t) => listItem(prayerRef, t)),
     new Paragraph({ alignment: AlignmentType.RIGHT, spacing: { before: 160 }, children: [smartTextRun({ text: `And for which act of kindness, the humble ${p.Appl} shall ever pray.`, italics: true })] }),
-    ...oaFiledBy(project),
+    ...oaFiledBy(project, { includeSignature: opts?.includeSignature }),
     // Affidavit (omitted on the PDF path, which appends the generated or
     // uploaded signed affidavit as its own component).
     ...((opts?.includeAffidavit ?? true)
@@ -695,7 +703,7 @@ function buildMaAffidavit(project: DraftoProject, ma: OaMa, numbering: any[], ap
 const cellMargins = { top: 0, bottom: 0, left: 115, right: 115 };
 const tableSpacing = { before: 120, after: 120 };
 function centeredBoldCell(text: string): Paragraph { return new Paragraph({ alignment: AlignmentType.CENTER, children: [smartTextRun({ text, bold: true })], spacing: tableSpacing }); }
-function buildOaMemo(project: DraftoProject): Child[] {
+function buildOaMemo(project: DraftoProject, includeSignature = false): Child[] {
   const rows = (parties: typeof project.petitioners, role: string) => parties.map((pt, i) => new TableRow({ children: [
     new TableCell({ children: [new Paragraph({ text: `${i + 1}.`, spacing: tableSpacing })], verticalAlign: VerticalAlign.TOP, margins: cellMargins }),
     new TableCell({ children: [new Paragraph({ children: [smartTextRun({ text: pt.name || "[Name]", bold: true })], spacing: tableSpacing }), ...(pt.through?.trim() ? [new Paragraph({ children: [smartTextRun({ text: pt.through.trim(), italics: true })], spacing: tableSpacing })] : []), ...(pt.address ? [new Paragraph({ text: pt.address, spacing: tableSpacing })] : [])], verticalAlign: VerticalAlign.TOP, margins: cellMargins }),
@@ -707,7 +715,7 @@ function buildOaMemo(project: DraftoProject): Child[] {
     new TableRow({ children: [new TableCell({ columnSpan: 3, children: [new Paragraph({ alignment: AlignmentType.CENTER, children: [smartTextRun("Versus")], spacing: tableSpacing })], margins: cellMargins })] }),
     ...rows(project.respondents, "Respondent"),
   ] });
-  return [...createOaHeader(), ...createOaPartiesHeader(project), centered("MEMO OF PARTIES", { bold: true }), table, ...oaFiledBy(project)];
+  return [...createOaHeader(), ...createOaPartiesHeader(project), centered("MEMO OF PARTIES", { bold: true }), table, ...oaFiledBy(project, { includeSignature })];
 }
 
 // ── Synopsis & List of Dates ─────────────────────────────────────────────────
@@ -806,7 +814,7 @@ function buildAuthorityLetter(project: DraftoProject, applicantIdx: number): Chi
 }
 
 // ── Index ────────────────────────────────────────────────────────────────────
-function buildOaIndex(project: DraftoProject, pageRanges?: Record<string, string>): Child[] {
+function buildOaIndex(project: DraftoProject, pageRanges?: Record<string, string>, includeSignature = false): Child[] {
   const items: { key: string; text: string }[] = [
     { key: "memo", text: "Memo of Parties" },
     { key: "synopsis", text: "Synopsis and List of Dates" },
@@ -844,16 +852,32 @@ function buildOaIndex(project: DraftoProject, pageRanges?: Record<string, string
   });
   items.push({ key: "courtFee", text: "Court Fee" });
   items.push({ key: "proofOfService", text: "Proof of Service" });
-  const rows = items.map((t, i) => new TableRow({ children: [
-    new TableCell({ children: [new Paragraph({ text: `${i + 1}.`, spacing: tableSpacing })], margins: cellMargins }),
-    new TableCell({ children: [new Paragraph({ children: [smartTextRun(t.text)], spacing: tableSpacing })], margins: cellMargins }),
-    new TableCell({ children: [new Paragraph({ text: pageRanges?.[t.key] ?? "", alignment: AlignmentType.CENTER, spacing: tableSpacing })], margins: cellMargins }),
-  ] }));
-  const table = new Table({ width: { size: 100, type: WidthType.PERCENTAGE }, columnWidths: [800, 7700, 1500], rows: [
-    new TableRow({ children: [new TableCell({ children: [centeredBoldCell("S. No.")], margins: cellMargins }), new TableCell({ children: [centeredBoldCell("Particulars")], margins: cellMargins }), new TableCell({ children: [centeredBoldCell("Pages")], margins: cellMargins })] }),
-    ...rows,
-  ] });
-  return [...createOaHeader(), ...createOaPartiesHeader(project), centered("INDEX", { bold: true }), table, ...oaFiledBy(project)];
+  const pageCellMargins = { top: 100, bottom: 100, left: 60, right: 60 };
+  const rows = items.map((t, i) => new TableRow({
+    cantSplit: true,
+    children: [
+      new TableCell({ children: [new Paragraph({ text: `${i + 1}.`, alignment: AlignmentType.CENTER, spacing: tableSpacing })], verticalAlign: VerticalAlign.CENTER, margins: pageCellMargins, width: { size: 8, type: WidthType.PERCENTAGE } }),
+      new TableCell({ children: [new Paragraph({ children: [smartTextRun(t.text)], alignment: AlignmentType.LEFT, spacing: tableSpacing })], verticalAlign: VerticalAlign.CENTER, margins: cellMargins, width: { size: 72, type: WidthType.PERCENTAGE } }),
+      new TableCell({ children: [new Paragraph({ text: pageRanges?.[t.key] ?? "", alignment: AlignmentType.CENTER, spacing: tableSpacing })], verticalAlign: VerticalAlign.CENTER, margins: pageCellMargins, width: { size: 20, type: WidthType.PERCENTAGE } }),
+    ],
+  }));
+  const table = new Table({
+    width: { size: 100, type: WidthType.PERCENTAGE },
+    columnWidths: [800, 7200, 2000],
+    rows: [
+      new TableRow({
+        tableHeader: true,
+        cantSplit: true,
+        children: [
+          new TableCell({ children: [centeredBoldCell("S. No.")], verticalAlign: VerticalAlign.CENTER, margins: pageCellMargins, width: { size: 8, type: WidthType.PERCENTAGE } }),
+          new TableCell({ children: [centeredBoldCell("Particulars")], verticalAlign: VerticalAlign.CENTER, margins: cellMargins, width: { size: 72, type: WidthType.PERCENTAGE } }),
+          new TableCell({ children: [centeredBoldCell("Pages")], verticalAlign: VerticalAlign.CENTER, margins: pageCellMargins, width: { size: 20, type: WidthType.PERCENTAGE } }),
+        ],
+      }),
+      ...rows,
+    ],
+  });
+  return [...createOaHeader(), ...createOaPartiesHeader(project), centered("INDEX", { bold: true }), table, ...oaFiledBy(project, { includeSignature })];
 }
 
 // ── public generators ────────────────────────────────────────────────────────
@@ -924,11 +948,11 @@ export function oaAnnexLabel(pNumber: number, annex: { isColly?: boolean }): str
   return `Annexure A-${pNumber}${annex.isColly ? " (Colly)" : ""}`;
 }
 
-export async function generateOaIndexDoc(project: DraftoProject, pageRanges?: Record<string, string>) {
-  return pack(oaDoc(buildOaIndex(project, pageRanges)), "OA-Index.docx");
+export async function generateOaIndexDoc(project: DraftoProject, pageRanges?: Record<string, string>, includeSignature = false) {
+  return pack(oaDoc(buildOaIndex(project, pageRanges, includeSignature)), "OA-Index.docx");
 }
-export async function generateOaMemoDoc(project: DraftoProject) {
-  return pack(oaDoc(buildOaMemo(project)), "OA-MemoOfParties.docx");
+export async function generateOaMemoDoc(project: DraftoProject, includeSignature = false) {
+  return pack(oaDoc(buildOaMemo(project, includeSignature)), "OA-MemoOfParties.docx");
 }
 export async function generateOaSynopsisDoc(project: DraftoProject) {
   initOaExportContext(project);
@@ -943,13 +967,13 @@ export async function generateOaBodyOnly(project: DraftoProject) {
   const mainRef = newRef(); numbering.push(decimalDef(mainRef));
   return pack(oaDoc(buildOaBody(project, numbering, mainRef), numbering), "OA-Body.docx");
 }
-export async function generateOaLastPageDoc(project: DraftoProject, applicantIdx: number | null) {
+export async function generateOaLastPageDoc(project: DraftoProject, applicantIdx: number | null, includeSignature = false) {
   const numbering: any[] = [];
   // Drop the leading page break — as a standalone component it starts the page.
-  const children = buildLastPage(project, applicantIdx, numbering, { pageBreak: false });
+  const children = buildLastPage(project, applicantIdx, numbering, { pageBreak: false, includeSignature });
   return pack(oaDoc(children, numbering), "OA-LastPage.docx");
 }
-export async function generateOaMaDoc(project: DraftoProject, ma: OaMa, opts?: { includeAffidavit?: boolean; annexPageRanges?: Record<string, string> }) {
+export async function generateOaMaDoc(project: DraftoProject, ma: OaMa, opts?: { includeAffidavit?: boolean; annexPageRanges?: Record<string, string>; includeSignature?: boolean }) {
   initOaExportContext(project);
   const numbering: any[] = [];
   return pack(oaDoc(buildMaChildren(project, ma, numbering, opts), numbering), "OA-MA.docx");

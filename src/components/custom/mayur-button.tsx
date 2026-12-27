@@ -440,11 +440,11 @@ export function MayurProvider({ children }: { children: React.ReactNode }) {
 
       if (activeSection === "master") {
         toast({
-          title: "Master Mayur Complete",
+          title: "Mayur — All Sections Complete",
           description: `${result.message || "All sections processed."} • Check the notification bell for section-by-section breakdown.`,
           action: (
             <ToastAction
-              altText="Undo Master Mayur"
+              altText="Undo Mayur edits"
               onClick={() => {
                 form.reset(preRunSnapshot, { keepDefaultValues: false });
                 toast({ title: "Undone", description: "Restored all project fields to their pre-Mayur state." });
@@ -541,7 +541,7 @@ export function MayurProvider({ children }: { children: React.ReactNode }) {
                   setTaskError(null);
                 }}
                 className={cn(
-                  "flex-1 rounded px-2.5 py-1.5 text-xs font-medium transition-colors text-center cursor-pointer",
+                  "flex-1 rounded px-2.5 py-1.5 text-xs font-medium transition-colors text-center cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
                   activeMode === "verbatim"
                     ? "bg-primary text-primary-foreground shadow-sm"
                     : "text-muted-foreground hover:text-foreground"
@@ -557,7 +557,7 @@ export function MayurProvider({ children }: { children: React.ReactNode }) {
                   setTaskError(null);
                 }}
                 className={cn(
-                  "flex-1 rounded px-2.5 py-1.5 text-xs font-medium transition-colors text-center cursor-pointer",
+                  "flex-1 rounded px-2.5 py-1.5 text-xs font-medium transition-colors text-center cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
                   activeMode === "construct"
                     ? "bg-primary text-primary-foreground shadow-sm"
                     : "text-muted-foreground hover:text-foreground"
@@ -997,8 +997,8 @@ export interface MayurButtonProps {
   section: MayurSectionId;
   /** Optional custom title override (e.g. for custom IAs / CMs / MAs) */
   label?: string;
-  /** Visual variant: 'heading' sits next to section headings; 'master' sits in the top header bar */
-  variant?: "heading" | "master";
+  /** Visual variant: 'heading' sits next to section headings; 'compact' is an icon-compact pill for narrow 3-pane headers; 'master' sits in the top header bar */
+  variant?: "heading" | "compact" | "master";
   className?: string;
 }
 
@@ -1031,11 +1031,26 @@ export function MayurButton({
               "h-8 gap-1.5 border-primary/40 bg-primary/5 text-primary hover:bg-primary/10 hover:text-primary font-medium text-xs shadow-sm",
               className
             )}
-            title="Master Mayur — Auto-fill all sections of this project from a draft or raw case material"
+            title="Auto-fill all sections of this project from a draft or raw case material"
           >
             <Sparkles className="h-3.5 w-3.5 text-primary" />
             <span>Mayur</span>
             <ChevronDown className="h-3 w-3 opacity-70" />
+          </Button>
+        ) : variant === "compact" ? (
+          <Button
+            type="button"
+            variant="outline"
+            size="icon"
+            onClick={(e) => e.stopPropagation()}
+            aria-label={`Mayur AI for ${displayTitle}`}
+            className={cn(
+              "h-6 w-6 p-0 border-primary/30 bg-primary/5 text-primary hover:bg-primary/15 hover:text-primary transition-colors shrink-0",
+              className
+            )}
+            title={`Use Mayur AI to populate ${displayTitle}`}
+          >
+            <Sparkles className="h-3 w-3 shrink-0" />
           </Button>
         ) : (
           <Button

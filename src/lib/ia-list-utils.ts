@@ -1,8 +1,48 @@
-
 import type { DraftoProject, Annexure } from "@/lib/schema";
 import { standardIaList } from "@/lib/ia-list";
 import { annexurePrefix, isAppeal } from "@/lib/court-family";
 import { annexureRowsOf } from "@/lib/wp/facts-mode";
+
+/**
+ * Formats a sorted list of annexure numbers, collapsing runs of 3 or more
+ * consecutive numbers into compact ranges (e.g. `A-26 to A-35`).
+ * Example: `[3, 26, 27, 28, 29, 30]` -> `"Annexures A-3 and A-26 to A-30"`.
+ */
+export function formatAnnexureNumbersWithRanges(nums: number[], prefix: string): string {
+    const clean = Array.from(new Set(nums.filter((n) => typeof n === "number" && Number.isFinite(n)))).sort(
+        (a, b) => a - b
+    );
+    if (clean.length === 0) return "";
+    const p = (prefix || "P").replace(/-+$/, "");
+
+    if (clean.length === 1) {
+        return `Annexure ${p}-${clean[0]}`;
+    }
+
+    const parts: string[] = [];
+    let i = 0;
+    while (i < clean.length) {
+        let j = i;
+        while (j + 1 < clean.length && clean[j + 1] === clean[j] + 1) {
+            j++;
+        }
+        const runLen = j - i + 1;
+        if (runLen >= 3) {
+            parts.push(`${p}-${clean[i]} to ${p}-${clean[j]}`);
+        } else {
+            for (let k = i; k <= j; k++) {
+                parts.push(`${p}-${clean[k]}`);
+            }
+        }
+        i = j + 1;
+    }
+
+    if (parts.length === 1) {
+        return `Annexures ${parts[0]}`;
+    }
+    const last = parts.pop()!;
+    return `Annexures ${parts.join(", ")} and ${last}`;
+}
 
 export const getIaList = (projectData: DraftoProject) => {
     const ias: {prefix: string, title: string, id: string}[] = [];
@@ -40,19 +80,12 @@ export const getIaList = (projectData: DraftoProject) => {
         allAnnexures.filter(annex => !annex.isAdditionalDocument).forEach(annex => annexureNumberingMap.set(annex.id, pCounter++));
         allAnnexures.filter(annex => annex.isAdditionalDocument).forEach(annex => annexureNumberingMap.set(annex.id, pCounter++));
         
-        const translatedAnnexures = allAnnexures
+        const translatedNums = allAnnexures
           .filter(annex => annex.copyType === 'translated copy' || annex.copyType === 'true and translated copy')
           .map(annex => annexureNumberingMap.get(annex.id))
-          .filter(Boolean)
-          .map(pNumber => `${annexurePrefix(projectData.courtType)}-${pNumber}`);
+          .filter((n): n is number => typeof n === 'number');
         
-        let annexureList = '';
-        if (translatedAnnexures.length > 0) {
-            const last = translatedAnnexures.pop();
-            annexureList = translatedAnnexures.length > 0
-                ? `Annexures ${translatedAnnexures.join(', ')} and ${last}`
-                : `Annexure ${last}`;
-        }
+        const annexureList = formatAnnexureNumbersWithRanges(translatedNums, annexurePrefix(projectData.courtType));
         
         const title = `Application for exemption from filing Official Translation(s) of ${annexureList || projectData.standardIas.exemptionOfficialTranslation.reason || 'Annexures'}`;
         ias.push({ prefix: iaPrefix, title, id: 'exemptionOfficialTranslation' });
@@ -71,5 +104,3 @@ export const getIaList = (projectData: DraftoProject) => {
     });
     return ias;
 }
-
-    

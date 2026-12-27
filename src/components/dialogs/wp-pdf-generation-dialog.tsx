@@ -504,6 +504,7 @@ export function WpPdfGenerationDialog({
         [`cm:${i}`, `customcm:${cm.key.replace(/^custom:/, "")}`]
       ),
       status: hasAff ? "user_uploaded" : "mandatory_missing",
+      uploadLabel: "Upload Affidavit",
       fileName: affFileName,
       onUpload: affPath ? () => handlePick(affPath) : undefined,
       onRemove: hasAff && affPath ? () => handleClear(affPath) : undefined,

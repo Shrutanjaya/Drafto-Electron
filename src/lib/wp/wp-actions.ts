@@ -104,7 +104,8 @@ async function pack(doc: Document, fileName: string) {
   return { success: true as const, docx, fileName };
 }
 
-// Index-style annexure sentence: "Annexure P-1: A true copy of … dated …."
+// Index-style annexure sentence for DHC WP Index (which already has a dedicated
+// Date column, so we omit trailing "dated ..." here to prevent duplicate dates).
 function annexIndexRuns(pNumber: number, annex: Annexure): (TextRun | string)[] {
   const copy = annex.copyType || "true copy";
   const prefixPhrase = annex.isColly ? "True copies of " : `A ${copy} of `;
@@ -112,7 +113,6 @@ function annexIndexRuns(pNumber: number, annex: Annexure): (TextRun | string)[] 
     smartTextRun({ text: `${annexLabel(pNumber, annex)}: `, bold: true }),
     convertToSmartQuotes(`${prefixPhrase}${cleanAnnexureTitle(annex.title, annex.date, { stripCopyPrefix: true }) || "[description]"}`),
   ];
-  if (annex.date) runs.push(convertToSmartQuotes(` dated ${annex.date}`));
   // The user's own words for this annexure close the sentence (and carry the
   // full stop), as they do in the Supreme Court tool.
   const last = runs[runs.length - 1];
@@ -916,7 +916,7 @@ export function wpIndexItems(project: DraftoProject): { key: string; runs: (Text
     // The CM's own A-series annexures sit immediately after it.
     cm.annexures.forEach(({ annex, aNumber }) => items.push({
       key: `cmannex:${annex.id}`,
-      runs: [smartTextRun({ text: `${cmAnnexLabel(aNumber)}: `, bold: true }), convertToSmartQuotes(cmAnnexIndexText(annex))],
+      runs: [smartTextRun({ text: `${cmAnnexLabel(aNumber)}: `, bold: true }), convertToSmartQuotes(cmAnnexIndexText(annex, { includeDate: false }))],
       date: (annex.date && String(annex.date).trim()) || "-",
     }));
   });
@@ -931,21 +931,29 @@ export async function generateWpIndex(project: DraftoProject, pageRanges?: Recor
   const { petHeader, resHeader } = partyHeaders(project);
   const items = wpIndexItems(project);
 
-  const headerRow = new TableRow({ children: [
-    new TableCell({ children: [centeredBoldCell("Serial No.")], verticalAlign: VerticalAlign.CENTER, margins: cellMargins }),
-    new TableCell({ children: [centeredBoldCell("Particulars of document")], verticalAlign: VerticalAlign.CENTER, margins: cellMargins }),
-    new TableCell({ children: [centeredBoldCell("Date")], verticalAlign: VerticalAlign.CENTER, margins: cellMargins }),
-    new TableCell({ children: [centeredBoldCell("Page")], verticalAlign: VerticalAlign.CENTER, margins: cellMargins }),
-  ]});
+  const pageCellMargins = { top: 100, bottom: 100, left: 60, right: 60 };
+  const headerRow = new TableRow({
+    tableHeader: true,
+    cantSplit: true,
+    children: [
+      new TableCell({ children: [centeredBoldCell("Serial No.")], verticalAlign: VerticalAlign.CENTER, margins: pageCellMargins, width: { size: 8, type: WidthType.PERCENTAGE } }),
+      new TableCell({ children: [centeredBoldCell("Particulars of document")], verticalAlign: VerticalAlign.CENTER, margins: cellMargins, width: { size: 56, type: WidthType.PERCENTAGE } }),
+      new TableCell({ children: [centeredBoldCell("Date")], verticalAlign: VerticalAlign.CENTER, margins: pageCellMargins, width: { size: 17, type: WidthType.PERCENTAGE } }),
+      new TableCell({ children: [centeredBoldCell("Page")], verticalAlign: VerticalAlign.CENTER, margins: pageCellMargins, width: { size: 19, type: WidthType.PERCENTAGE } }),
+    ],
+  });
 
-  const rows = items.map((it, i) => new TableRow({ children: [
-    new TableCell({ children: [new Paragraph({ text: `${i + 1}`, alignment: AlignmentType.CENTER, spacing: tableSpacing })], verticalAlign: VerticalAlign.CENTER, margins: cellMargins }),
-    new TableCell({ children: [new Paragraph({ children: it.runs.map(r => (typeof r === "string" ? smartTextRun(r) : r)), spacing: tableSpacing })], verticalAlign: VerticalAlign.CENTER, margins: cellMargins }),
-    new TableCell({ children: [new Paragraph({ text: it.date || "-", alignment: AlignmentType.CENTER, spacing: tableSpacing })], verticalAlign: VerticalAlign.CENTER, margins: cellMargins }),
-    new TableCell({ children: [new Paragraph({ text: pageRanges?.[it.key] ?? "", alignment: AlignmentType.CENTER, spacing: tableSpacing })], verticalAlign: VerticalAlign.CENTER, margins: cellMargins }),
-  ]}));
+  const rows = items.map((it, i) => new TableRow({
+    cantSplit: true,
+    children: [
+      new TableCell({ children: [new Paragraph({ text: `${i + 1}`, alignment: AlignmentType.CENTER, spacing: tableSpacing })], verticalAlign: VerticalAlign.CENTER, margins: pageCellMargins, width: { size: 8, type: WidthType.PERCENTAGE } }),
+      new TableCell({ children: [new Paragraph({ children: it.runs.map(r => (typeof r === "string" ? smartTextRun(r) : r)), alignment: AlignmentType.LEFT, spacing: tableSpacing })], verticalAlign: VerticalAlign.CENTER, margins: cellMargins, width: { size: 56, type: WidthType.PERCENTAGE } }),
+      new TableCell({ children: [new Paragraph({ text: it.date || "-", alignment: AlignmentType.CENTER, spacing: tableSpacing })], verticalAlign: VerticalAlign.CENTER, margins: pageCellMargins, width: { size: 17, type: WidthType.PERCENTAGE } }),
+      new TableCell({ children: [new Paragraph({ text: pageRanges?.[it.key] ?? "", alignment: AlignmentType.CENTER, spacing: tableSpacing })], verticalAlign: VerticalAlign.CENTER, margins: pageCellMargins, width: { size: 19, type: WidthType.PERCENTAGE } }),
+    ],
+  }));
 
-  const table = new Table({ width: { size: 100, type: WidthType.PERCENTAGE }, columnWidths: [1000, 6000, 1500, 1500], rows: [headerRow, ...rows] });
+  const table = new Table({ width: { size: 100, type: WidthType.PERCENTAGE }, columnWidths: [800, 5600, 1700, 1900], rows: [headerRow, ...rows] });
 
   const d = project.wp?.indexDisclosures || ({} as any);
 

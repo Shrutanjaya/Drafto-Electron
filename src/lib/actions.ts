@@ -13,7 +13,10 @@ import { getChecklistQueries, CHECKLIST_DECLARATION } from "@/lib/checklist-quer
 import { PDFDocument, rgb, StandardFonts, PDFName, PDFDict, PDFArray, PDFRef, PDFHexString, PDFNumber, PDFRawStream, decodePDFRawStream, degrees } from 'pdf-lib';
 import { embedStampFont } from "@/lib/pdf-stamp-fonts";
 import { addIndexPageLinks } from "@/lib/pdf-index-links";
-import { convertDocxToPdf as ipcConvertDocxToPdf } from "@/lib/ipc/pdf";
+import {
+  convertDocxToPdf as ipcConvertDocxToPdf,
+  convertDocxBatchToPdf as ipcConvertDocxBatchToPdf,
+} from "@/lib/ipc/pdf";
 import { pageRotation } from "@/lib/pdf-rotation";
 import {
   groundsSequence,
@@ -46,6 +49,8 @@ import {
 } from "@/lib/sc-wp/sc-wp-actions";
 import { isScWpFamily, isAppeal, annexurePrefix } from "@/lib/court-family";
 import { appealProvisionText, appealTitle, appealOrderRule, getAppealLimitation } from "@/lib/appeal/appeal-provisions";
+import { formatAnnexureNumbersWithRanges } from "@/lib/ia-list-utils";
+import { calendarDaysBetween } from "@/hooks/use-calculated-values";
 import { resolveFactsHtml, annexureRowsOf } from "@/lib/wp/facts-mode";
 import { transposeLodToFacts, injectAnnexurePageRangesIntoFacts, injectIaAnnexurePageRanges } from "@/lib/wp/wp-facts";
 import { getOfficialCourtName } from "@/lib/court-names";
@@ -156,20 +161,12 @@ const getIaList = (projectData: DraftoProject) => {
         allAnnexures.filter(annex => !annex.isAdditionalDocument).forEach(annex => annexureNumberingMap.set(annex.id, pCounter++));
         allAnnexures.filter(annex => annex.isAdditionalDocument).forEach(annex => annexureNumberingMap.set(annex.id, pCounter++));
         
-        const translatedAnnexures = allAnnexures
+        const translatedNums = allAnnexures
           .filter(annex => annex.copyType === 'translated copy' || annex.copyType === 'true and translated copy')
           .map(annex => annexureNumberingMap.get(annex.id))
-          .filter((n): n is number => typeof n === 'number')
-          .sort((a, b) => a - b)
-          .map(pNumber => `${annexurePrefix(projectData.courtType)}-${pNumber}`);
+          .filter((n): n is number => typeof n === 'number');
         
-        let annexureList = '';
-        if (translatedAnnexures.length > 0) {
-            const last = translatedAnnexures.pop();
-            annexureList = translatedAnnexures.length > 0
-                ? `Annexures ${translatedAnnexures.join(', ')} and ${last}`
-                : `Annexure ${last}`;
-        }
+        const annexureList = formatAnnexureNumbersWithRanges(translatedNums, annexurePrefix(projectData.courtType));
         
         const title = `Application for exemption from filing Official Translation(s) of ${annexureList || projectData.standardIas.exemptionOfficialTranslation.reason || 'Annexures'}`;
         ias.push({ prefix: iaPrefix, title, id: 'exemptionOfficialTranslation' });
@@ -628,6 +625,9 @@ function buildNumericComponents(
     return components;
 }
 
+const SC_INDEX_COL_WIDTHS = [900, 4900, 1900, 1300, 1000];
+const SC_INDEX_PAGE_CELL_MARGINS = { top: 100, bottom: 100, left: 45, right: 45 };
+
 // Build volume index table rows (filtered to items assigned to `volumeNum`)
 function buildVolumeIndexTableRows(
     particularsList: (string | (TextRun | string)[])[],
@@ -669,12 +669,12 @@ function buildVolumeIndexTableRows(
             part1PageNum = volSpecific ?? (pageRanges.get(sNo) ?? '');
         }
 
-        rows.push(new TableRow({ children: [
-            new TableCell({ children: [new Paragraph({ text: `${sNo}.`, style: 'Normal', alignment: AlignmentType.CENTER, spacing: tableParagraphSpacing })], verticalAlign: VerticalAlign.CENTER, margins: defaultCellMargins }),
-            new TableCell({ children: [new Paragraph({ children: Array.isArray(item) ? item.map(i => (typeof i === 'string' ? smartTextRun(i) : i)) : [smartTextRun(item as string)], style: 'Normal', spacing: tableParagraphSpacing })], verticalAlign: VerticalAlign.CENTER, margins: defaultCellMargins }),
-            new TableCell({ children: [new Paragraph({ text: part1PageNum, style: 'Normal', alignment: AlignmentType.CENTER, spacing: tableParagraphSpacing })], verticalAlign: VerticalAlign.CENTER, margins: defaultCellMargins }),
-            new TableCell({ children: [new Paragraph({ text: part2PageNum, style: 'Normal', alignment: AlignmentType.CENTER, spacing: tableParagraphSpacing })], verticalAlign: VerticalAlign.CENTER, margins: defaultCellMargins }),
-            new TableCell({ children: [new Paragraph({ text: '', style: 'Normal', spacing: tableParagraphSpacing })], verticalAlign: VerticalAlign.CENTER, margins: defaultCellMargins }),
+        rows.push(new TableRow({ cantSplit: true, children: [
+            new TableCell({ children: [new Paragraph({ text: `${sNo}.`, style: 'Normal', alignment: AlignmentType.CENTER, spacing: tableParagraphSpacing })], verticalAlign: VerticalAlign.CENTER, margins: SC_INDEX_PAGE_CELL_MARGINS, width: { size: 9, type: WidthType.PERCENTAGE } }),
+            new TableCell({ children: [new Paragraph({ children: Array.isArray(item) ? item.map(i => (typeof i === 'string' ? smartTextRun(i) : i)) : [smartTextRun(item as string)], alignment: AlignmentType.LEFT, style: 'Normal', spacing: tableParagraphSpacing })], verticalAlign: VerticalAlign.CENTER, margins: defaultCellMargins, width: { size: 49, type: WidthType.PERCENTAGE } }),
+            new TableCell({ children: [new Paragraph({ text: part1PageNum, style: 'Normal', alignment: AlignmentType.CENTER, spacing: tableParagraphSpacing })], verticalAlign: VerticalAlign.CENTER, margins: SC_INDEX_PAGE_CELL_MARGINS, width: { size: 19, type: WidthType.PERCENTAGE } }),
+            new TableCell({ children: [new Paragraph({ text: part2PageNum, style: 'Normal', alignment: AlignmentType.CENTER, spacing: tableParagraphSpacing })], verticalAlign: VerticalAlign.CENTER, margins: SC_INDEX_PAGE_CELL_MARGINS, width: { size: 13, type: WidthType.PERCENTAGE } }),
+            new TableCell({ children: [new Paragraph({ text: '', style: 'Normal', spacing: tableParagraphSpacing })], verticalAlign: VerticalAlign.CENTER, margins: defaultCellMargins, width: { size: 10, type: WidthType.PERCENTAGE } }),
         ]}));
     });
     return rows;
@@ -694,21 +694,21 @@ function buildMasterIndexTableRows(
 
     // Standard 5-column header (same as the per-volume index)
     rows.push(
-        new TableRow({ children: [
-            new TableCell({ children: [new Paragraph({ children: [smartTextRun({ text: 'S. No.', bold: true })], alignment: AlignmentType.CENTER, style: 'Normal', spacing: tableParagraphSpacing })], verticalAlign: VerticalAlign.CENTER, rowSpan: 2, margins: defaultCellMargins }),
-            new TableCell({ children: [new Paragraph({ children: [smartTextRun({ text: 'Particulars of the Document', bold: true })], alignment: AlignmentType.CENTER, style: 'Normal', spacing: tableParagraphSpacing })], verticalAlign: VerticalAlign.CENTER, rowSpan: 2, margins: defaultCellMargins }),
-            new TableCell({ children: [new Paragraph({ children: [smartTextRun({ text: 'Page Nos. of Part to which it belongs', bold: true })], alignment: AlignmentType.CENTER, spacing: tableParagraphSpacing })], verticalAlign: VerticalAlign.CENTER, columnSpan: 2, margins: defaultCellMargins }),
-            new TableCell({ children: [new Paragraph({ children: [smartTextRun({ text: 'Remarks', bold: true })], alignment: AlignmentType.CENTER, style: 'Normal', spacing: tableParagraphSpacing })], verticalAlign: VerticalAlign.CENTER, rowSpan: 2, margins: defaultCellMargins }),
+        new TableRow({ tableHeader: true, cantSplit: true, children: [
+            new TableCell({ children: [new Paragraph({ children: [smartTextRun({ text: 'S. No.', bold: true })], alignment: AlignmentType.CENTER, style: 'Normal', spacing: tableParagraphSpacing })], verticalAlign: VerticalAlign.CENTER, rowSpan: 2, margins: SC_INDEX_PAGE_CELL_MARGINS, width: { size: 9, type: WidthType.PERCENTAGE } }),
+            new TableCell({ children: [new Paragraph({ children: [smartTextRun({ text: 'Particulars of the Document', bold: true })], alignment: AlignmentType.CENTER, style: 'Normal', spacing: tableParagraphSpacing })], verticalAlign: VerticalAlign.CENTER, rowSpan: 2, margins: defaultCellMargins, width: { size: 49, type: WidthType.PERCENTAGE } }),
+            new TableCell({ children: [new Paragraph({ children: [smartTextRun({ text: 'Page Nos. of Part to which it belongs', bold: true })], alignment: AlignmentType.CENTER, spacing: tableParagraphSpacing })], verticalAlign: VerticalAlign.CENTER, columnSpan: 2, margins: SC_INDEX_PAGE_CELL_MARGINS, width: { size: 32, type: WidthType.PERCENTAGE } }),
+            new TableCell({ children: [new Paragraph({ children: [smartTextRun({ text: 'Remarks', bold: true })], alignment: AlignmentType.CENTER, style: 'Normal', spacing: tableParagraphSpacing })], verticalAlign: VerticalAlign.CENTER, rowSpan: 2, margins: defaultCellMargins, width: { size: 10, type: WidthType.PERCENTAGE } }),
         ]}),
-        new TableRow({ children: [
-            new TableCell({ children: [new Paragraph({ children: [smartTextRun({ text: 'Part 1 (Contents of the Paper Book)', bold: true })], alignment: AlignmentType.CENTER, style: 'Normal', spacing: tableParagraphSpacing })], verticalAlign: VerticalAlign.CENTER, margins: defaultCellMargins }),
-            new TableCell({ children: [new Paragraph({ children: [smartTextRun({ text: 'Part 2 (Contents of the file alone)', bold: true })], alignment: AlignmentType.CENTER, style: 'Normal', spacing: tableParagraphSpacing })], verticalAlign: VerticalAlign.CENTER, margins: defaultCellMargins }),
+        new TableRow({ tableHeader: true, cantSplit: true, children: [
+            new TableCell({ children: [new Paragraph({ children: [smartTextRun({ text: 'Part 1 (Contents of the Paper Book)', bold: true })], alignment: AlignmentType.CENTER, style: 'Normal', spacing: tableParagraphSpacing })], verticalAlign: VerticalAlign.CENTER, margins: SC_INDEX_PAGE_CELL_MARGINS, width: { size: 19, type: WidthType.PERCENTAGE } }),
+            new TableCell({ children: [new Paragraph({ children: [smartTextRun({ text: 'Part 2 (Contents of the file alone)', bold: true })], alignment: AlignmentType.CENTER, style: 'Normal', spacing: tableParagraphSpacing })], verticalAlign: VerticalAlign.CENTER, margins: SC_INDEX_PAGE_CELL_MARGINS, width: { size: 13, type: WidthType.PERCENTAGE } }),
         ]}),
     );
 
     for (let v = 1; v <= totalVolumes; v++) {
         // Merged section-header row for this volume
-        rows.push(new TableRow({ children: [
+        rows.push(new TableRow({ cantSplit: true, children: [
             new TableCell({
                 columnSpan: 5,
                 children: [new Paragraph({
@@ -767,12 +767,12 @@ function buildMasterIndexTableRows(
                 }
             }
 
-            rows.push(new TableRow({ children: [
-                new TableCell({ children: [new Paragraph({ text: `${sNo}.`, style: 'Normal', alignment: AlignmentType.CENTER, spacing: tableParagraphSpacing })], verticalAlign: VerticalAlign.CENTER, margins: defaultCellMargins }),
-                new TableCell({ children: [new Paragraph({ children: Array.isArray(item) ? item.map(i => (typeof i === 'string' ? smartTextRun(i) : i)) : [smartTextRun(item as string)], style: 'Normal', spacing: tableParagraphSpacing })], verticalAlign: VerticalAlign.CENTER, margins: defaultCellMargins }),
-                new TableCell({ children: [new Paragraph({ text: part1PageNum, style: 'Normal', alignment: AlignmentType.CENTER, spacing: tableParagraphSpacing })], verticalAlign: VerticalAlign.CENTER, margins: defaultCellMargins }),
-                new TableCell({ children: [new Paragraph({ text: part2PageNum, style: 'Normal', alignment: AlignmentType.CENTER, spacing: tableParagraphSpacing })], verticalAlign: VerticalAlign.CENTER, margins: defaultCellMargins }),
-                new TableCell({ children: [new Paragraph({ text: '', style: 'Normal', spacing: tableParagraphSpacing })], verticalAlign: VerticalAlign.CENTER, margins: defaultCellMargins }),
+            rows.push(new TableRow({ cantSplit: true, children: [
+                new TableCell({ children: [new Paragraph({ text: `${sNo}.`, style: 'Normal', alignment: AlignmentType.CENTER, spacing: tableParagraphSpacing })], verticalAlign: VerticalAlign.CENTER, margins: SC_INDEX_PAGE_CELL_MARGINS, width: { size: 9, type: WidthType.PERCENTAGE } }),
+                new TableCell({ children: [new Paragraph({ children: Array.isArray(item) ? item.map(i => (typeof i === 'string' ? smartTextRun(i) : i)) : [smartTextRun(item as string)], alignment: AlignmentType.LEFT, style: 'Normal', spacing: tableParagraphSpacing })], verticalAlign: VerticalAlign.CENTER, margins: defaultCellMargins, width: { size: 49, type: WidthType.PERCENTAGE } }),
+                new TableCell({ children: [new Paragraph({ text: part1PageNum, style: 'Normal', alignment: AlignmentType.CENTER, spacing: tableParagraphSpacing })], verticalAlign: VerticalAlign.CENTER, margins: SC_INDEX_PAGE_CELL_MARGINS, width: { size: 19, type: WidthType.PERCENTAGE } }),
+                new TableCell({ children: [new Paragraph({ text: part2PageNum, style: 'Normal', alignment: AlignmentType.CENTER, spacing: tableParagraphSpacing })], verticalAlign: VerticalAlign.CENTER, margins: SC_INDEX_PAGE_CELL_MARGINS, width: { size: 13, type: WidthType.PERCENTAGE } }),
+                new TableCell({ children: [new Paragraph({ text: '', style: 'Normal', spacing: tableParagraphSpacing })], verticalAlign: VerticalAlign.CENTER, margins: defaultCellMargins, width: { size: 10, type: WidthType.PERCENTAGE } }),
             ]}));
         });
     }
@@ -819,7 +819,7 @@ export async function generateCiDocx(projectData: DraftoProject, pageRanges?: Ma
       const earliestOrder = validOrders.reduce((earliest, current) =>
         earliest.parsed! <= current.parsed! ? earliest : current
       );
-      const daysDifference = differenceInDays(parsedFilingDate, earliestOrder.parsed!);
+      const daysDifference = calendarDaysBetween(parsedFilingDate, earliestOrder.parsed!);
       const lim = getAppealLimitation(
         projectData.courtType,
         projectData.caseType,
@@ -1013,17 +1013,21 @@ export async function generateCiDocx(projectData: DraftoProject, pageRanges?: Ma
 
   const indexTableRows = [
       new TableRow({
+          tableHeader: true,
+          cantSplit: true,
           children: [
-              new TableCell({ children: [new Paragraph({ children: [smartTextRun({ text: "S. No.", bold: true})], alignment: AlignmentType.CENTER, style: "Normal", spacing: tableParagraphSpacing })], verticalAlign: VerticalAlign.CENTER, rowSpan: 2, margins: defaultCellMargins }),
-              new TableCell({ children: [new Paragraph({ children: [smartTextRun({ text: "Particulars of the Document", bold: true})], alignment: AlignmentType.CENTER, style: "Normal", spacing: tableParagraphSpacing })], verticalAlign: VerticalAlign.CENTER, rowSpan: 2, margins: defaultCellMargins }),
-              new TableCell({ children: [new Paragraph({ children: [smartTextRun({ text: "Page Nos. of Part to which it belongs", bold: true})], alignment: AlignmentType.CENTER, spacing: tableParagraphSpacing })], verticalAlign: VerticalAlign.CENTER, columnSpan: 2, margins: defaultCellMargins }),
-              new TableCell({ children: [new Paragraph({ children: [smartTextRun({ text: "Remarks", bold: true})], alignment: AlignmentType.CENTER, style: "Normal", spacing: tableParagraphSpacing })], verticalAlign: VerticalAlign.CENTER, rowSpan: 2, margins: defaultCellMargins }),
+              new TableCell({ children: [new Paragraph({ children: [smartTextRun({ text: "S. No.", bold: true})], alignment: AlignmentType.CENTER, style: "Normal", spacing: tableParagraphSpacing })], verticalAlign: VerticalAlign.CENTER, rowSpan: 2, margins: SC_INDEX_PAGE_CELL_MARGINS, width: { size: 9, type: WidthType.PERCENTAGE } }),
+              new TableCell({ children: [new Paragraph({ children: [smartTextRun({ text: "Particulars of the Document", bold: true})], alignment: AlignmentType.CENTER, style: "Normal", spacing: tableParagraphSpacing })], verticalAlign: VerticalAlign.CENTER, rowSpan: 2, margins: defaultCellMargins, width: { size: 49, type: WidthType.PERCENTAGE } }),
+              new TableCell({ children: [new Paragraph({ children: [smartTextRun({ text: "Page Nos. of Part to which it belongs", bold: true})], alignment: AlignmentType.CENTER, spacing: tableParagraphSpacing })], verticalAlign: VerticalAlign.CENTER, columnSpan: 2, margins: SC_INDEX_PAGE_CELL_MARGINS, width: { size: 32, type: WidthType.PERCENTAGE } }),
+              new TableCell({ children: [new Paragraph({ children: [smartTextRun({ text: "Remarks", bold: true})], alignment: AlignmentType.CENTER, style: "Normal", spacing: tableParagraphSpacing })], verticalAlign: VerticalAlign.CENTER, rowSpan: 2, margins: defaultCellMargins, width: { size: 10, type: WidthType.PERCENTAGE } }),
           ],
       }),
       new TableRow({
+          tableHeader: true,
+          cantSplit: true,
           children: [
-              new TableCell({ children: [new Paragraph({ children: [smartTextRun({ text: "Part 1 (Contents of the Paper Book)", bold: true})], alignment: AlignmentType.CENTER, style: "Normal", spacing: tableParagraphSpacing })], verticalAlign: VerticalAlign.CENTER, margins: defaultCellMargins }),
-              new TableCell({ children: [new Paragraph({ children: [smartTextRun({ text: "Part 2 (Contents of the file alone)", bold: true})], alignment: AlignmentType.CENTER, style: "Normal", spacing: tableParagraphSpacing })], verticalAlign: VerticalAlign.CENTER, margins: defaultCellMargins }),
+              new TableCell({ children: [new Paragraph({ children: [smartTextRun({ text: "Part 1 (Contents of the Paper Book)", bold: true})], alignment: AlignmentType.CENTER, style: "Normal", spacing: tableParagraphSpacing })], verticalAlign: VerticalAlign.CENTER, margins: SC_INDEX_PAGE_CELL_MARGINS, width: { size: 19, type: WidthType.PERCENTAGE } }),
+              new TableCell({ children: [new Paragraph({ children: [smartTextRun({ text: "Part 2 (Contents of the file alone)", bold: true})], alignment: AlignmentType.CENTER, style: "Normal", spacing: tableParagraphSpacing })], verticalAlign: VerticalAlign.CENTER, margins: SC_INDEX_PAGE_CELL_MARGINS, width: { size: 13, type: WidthType.PERCENTAGE } }),
           ],
       }),
       ...particularsList.map((item, index) => {
@@ -1071,12 +1075,13 @@ export async function generateCiDocx(projectData: DraftoProject, pageRanges?: Ma
           }
           
           return new TableRow({
+              cantSplit: true,
               children: [
-                  new TableCell({ children: [new Paragraph({ text: `${sNo}.`, style: "Normal", alignment: AlignmentType.CENTER, spacing: tableParagraphSpacing })], verticalAlign: VerticalAlign.CENTER, margins: defaultCellMargins }),
-                  new TableCell({ children: [new Paragraph({ children: Array.isArray(item) ? item.map(i => (typeof i === 'string' ? smartTextRun(i) : i)) : [smartTextRun(item)], style: "Normal", spacing: tableParagraphSpacing })], verticalAlign: VerticalAlign.CENTER, margins: defaultCellMargins }),
-                  new TableCell({ children: [new Paragraph({ text: part1PageNum, style: "Normal", alignment: AlignmentType.CENTER, spacing: tableParagraphSpacing })], verticalAlign: VerticalAlign.CENTER, margins: defaultCellMargins }),
-                  new TableCell({ children: [new Paragraph({ text: part2PageNum, style: "Normal", alignment: AlignmentType.CENTER, spacing: tableParagraphSpacing })], verticalAlign: VerticalAlign.CENTER, margins: defaultCellMargins }),
-                  new TableCell({ children: [new Paragraph({ text: "", style: "Normal", spacing: tableParagraphSpacing })], verticalAlign: VerticalAlign.CENTER, margins: defaultCellMargins }),
+                  new TableCell({ children: [new Paragraph({ text: `${sNo}.`, style: "Normal", alignment: AlignmentType.CENTER, spacing: tableParagraphSpacing })], verticalAlign: VerticalAlign.CENTER, margins: SC_INDEX_PAGE_CELL_MARGINS, width: { size: 9, type: WidthType.PERCENTAGE } }),
+                  new TableCell({ children: [new Paragraph({ children: Array.isArray(item) ? item.map(i => (typeof i === 'string' ? smartTextRun(i) : i)) : [smartTextRun(item)], alignment: AlignmentType.LEFT, style: "Normal", spacing: tableParagraphSpacing })], verticalAlign: VerticalAlign.CENTER, margins: defaultCellMargins, width: { size: 49, type: WidthType.PERCENTAGE } }),
+                  new TableCell({ children: [new Paragraph({ text: part1PageNum, style: "Normal", alignment: AlignmentType.CENTER, spacing: tableParagraphSpacing })], verticalAlign: VerticalAlign.CENTER, margins: SC_INDEX_PAGE_CELL_MARGINS, width: { size: 19, type: WidthType.PERCENTAGE } }),
+                  new TableCell({ children: [new Paragraph({ text: part2PageNum, style: "Normal", alignment: AlignmentType.CENTER, spacing: tableParagraphSpacing })], verticalAlign: VerticalAlign.CENTER, margins: SC_INDEX_PAGE_CELL_MARGINS, width: { size: 13, type: WidthType.PERCENTAGE } }),
+                  new TableCell({ children: [new Paragraph({ text: "", style: "Normal", spacing: tableParagraphSpacing })], verticalAlign: VerticalAlign.CENTER, margins: defaultCellMargins, width: { size: 10, type: WidthType.PERCENTAGE } }),
               ]
           });
       })
@@ -1090,7 +1095,7 @@ export async function generateCiDocx(projectData: DraftoProject, pageRanges?: Ma
     // Standard single-volume index
     indexChildren = [
       new Paragraph({ alignment: AlignmentType.CENTER, children: [smartTextRun({ text: "INDEX", bold: true })] }),
-      new Table({ width: { size: 100, type: WidthType.PERCENTAGE }, columnWidths: [1000, 5000, 1500, 1500, 1000], rows: indexTableRows }),
+      new Table({ width: { size: 100, type: WidthType.PERCENTAGE }, columnWidths: SC_INDEX_COL_WIDTHS, rows: indexTableRows }),
     ];
   } else {
     // Volume-splitting mode
@@ -1103,7 +1108,7 @@ export async function generateCiDocx(projectData: DraftoProject, pageRanges?: Ma
         new Paragraph({ alignment: AlignmentType.CENTER, children: [smartTextRun({ text: 'MASTER INDEX', bold: true })] }),
         new Table({
           width: { size: 100, type: WidthType.PERCENTAGE },
-          columnWidths: [1000, 5000, 1500, 1500, 1000],
+          columnWidths: SC_INDEX_COL_WIDTHS,
           rows: buildMasterIndexTableRows(pl, vo.sNoToVolume, vo.splitSNos, vo.pageRanges, vo.totalVolumes),
         }),
         new Paragraph({ pageBreakBefore: true, alignment: AlignmentType.CENTER, children: [smartTextRun({ text: `INDEX – VOLUME ${toRomanNumeral(1)}`, bold: true })] }),
@@ -1116,21 +1121,21 @@ export async function generateCiDocx(projectData: DraftoProject, pageRanges?: Ma
 
     // Per-volume standard 5-column index table
     const stdHeaderRows = [
-      new TableRow({ children: [
-        new TableCell({ children: [new Paragraph({ children: [smartTextRun({ text: 'S. No.', bold: true })], alignment: AlignmentType.CENTER, style: 'Normal', spacing: tableParagraphSpacing })], verticalAlign: VerticalAlign.CENTER, rowSpan: 2, margins: defaultCellMargins }),
-        new TableCell({ children: [new Paragraph({ children: [smartTextRun({ text: 'Particulars of the Document', bold: true })], alignment: AlignmentType.CENTER, style: 'Normal', spacing: tableParagraphSpacing })], verticalAlign: VerticalAlign.CENTER, rowSpan: 2, margins: defaultCellMargins }),
-        new TableCell({ children: [new Paragraph({ children: [smartTextRun({ text: 'Page Nos. of Part to which it belongs', bold: true })], alignment: AlignmentType.CENTER, spacing: tableParagraphSpacing })], verticalAlign: VerticalAlign.CENTER, columnSpan: 2, margins: defaultCellMargins }),
-        new TableCell({ children: [new Paragraph({ children: [smartTextRun({ text: 'Remarks', bold: true })], alignment: AlignmentType.CENTER, style: 'Normal', spacing: tableParagraphSpacing })], verticalAlign: VerticalAlign.CENTER, rowSpan: 2, margins: defaultCellMargins }),
+      new TableRow({ tableHeader: true, cantSplit: true, children: [
+        new TableCell({ children: [new Paragraph({ children: [smartTextRun({ text: 'S. No.', bold: true })], alignment: AlignmentType.CENTER, style: 'Normal', spacing: tableParagraphSpacing })], verticalAlign: VerticalAlign.CENTER, rowSpan: 2, margins: SC_INDEX_PAGE_CELL_MARGINS, width: { size: 9, type: WidthType.PERCENTAGE } }),
+        new TableCell({ children: [new Paragraph({ children: [smartTextRun({ text: 'Particulars of the Document', bold: true })], alignment: AlignmentType.CENTER, style: 'Normal', spacing: tableParagraphSpacing })], verticalAlign: VerticalAlign.CENTER, rowSpan: 2, margins: defaultCellMargins, width: { size: 49, type: WidthType.PERCENTAGE } }),
+        new TableCell({ children: [new Paragraph({ children: [smartTextRun({ text: 'Page Nos. of Part to which it belongs', bold: true })], alignment: AlignmentType.CENTER, spacing: tableParagraphSpacing })], verticalAlign: VerticalAlign.CENTER, columnSpan: 2, margins: SC_INDEX_PAGE_CELL_MARGINS, width: { size: 32, type: WidthType.PERCENTAGE } }),
+        new TableCell({ children: [new Paragraph({ children: [smartTextRun({ text: 'Remarks', bold: true })], alignment: AlignmentType.CENTER, style: 'Normal', spacing: tableParagraphSpacing })], verticalAlign: VerticalAlign.CENTER, rowSpan: 2, margins: defaultCellMargins, width: { size: 10, type: WidthType.PERCENTAGE } }),
       ]}),
-      new TableRow({ children: [
-        new TableCell({ children: [new Paragraph({ children: [smartTextRun({ text: 'Part 1 (Contents of the Paper Book)', bold: true })], alignment: AlignmentType.CENTER, style: 'Normal', spacing: tableParagraphSpacing })], verticalAlign: VerticalAlign.CENTER, margins: defaultCellMargins }),
-        new TableCell({ children: [new Paragraph({ children: [smartTextRun({ text: 'Part 2 (Contents of the file alone)', bold: true })], alignment: AlignmentType.CENTER, style: 'Normal', spacing: tableParagraphSpacing })], verticalAlign: VerticalAlign.CENTER, margins: defaultCellMargins }),
+      new TableRow({ tableHeader: true, cantSplit: true, children: [
+        new TableCell({ children: [new Paragraph({ children: [smartTextRun({ text: 'Part 1 (Contents of the Paper Book)', bold: true })], alignment: AlignmentType.CENTER, style: 'Normal', spacing: tableParagraphSpacing })], verticalAlign: VerticalAlign.CENTER, margins: SC_INDEX_PAGE_CELL_MARGINS, width: { size: 19, type: WidthType.PERCENTAGE } }),
+        new TableCell({ children: [new Paragraph({ children: [smartTextRun({ text: 'Part 2 (Contents of the file alone)', bold: true })], alignment: AlignmentType.CENTER, style: 'Normal', spacing: tableParagraphSpacing })], verticalAlign: VerticalAlign.CENTER, margins: SC_INDEX_PAGE_CELL_MARGINS, width: { size: 13, type: WidthType.PERCENTAGE } }),
       ]}),
     ];
     indexChildren.push(
       new Table({
         width: { size: 100, type: WidthType.PERCENTAGE },
-        columnWidths: [1000, 5000, 1500, 1500, 1000],
+        columnWidths: SC_INDEX_COL_WIDTHS,
         rows: [...stdHeaderRows, ...buildVolumeIndexTableRows(pl, vo.volumeNum, vo.sNoToVolume, vo.splitSNos, vo.pageRanges, vo.volumePageRanges)],
       }),
     );
@@ -1866,7 +1871,7 @@ export async function generateSlpDocx(
                     new TableCell({
                         children: [new Paragraph({ text: `${getAlphabeticalLabel(entry.ordinal)}.`, style: "Normal" })],
                         borders: noBorders,
-                        width: { size: 8, type: WidthType.PERCENTAGE },
+                        width: { size: 9, type: WidthType.PERCENTAGE },
                     }),
                     new TableCell({
                         children: paragraphs,
@@ -1891,7 +1896,7 @@ export async function generateSlpDocx(
                     new TableCell({
                         children: [new Paragraph({ text: `${getAlphabeticalLabel(index)}.`, style: "Normal" })],
                         borders: noBorders,
-                        width: { size: 8, type: WidthType.PERCENTAGE },
+                        width: { size: 9, type: WidthType.PERCENTAGE },
                     }),
                     new TableCell({
                         children: paragraphs,
@@ -1925,7 +1930,7 @@ export async function generateSlpDocx(
                     new TableCell({
                         children: [new Paragraph({ text: `${getAlphabeticalLabel(index).toLowerCase()}.`, style: "Normal" })],
                         borders: noBorders,
-                        width: { size: 8, type: WidthType.PERCENTAGE },
+                        width: { size: 9, type: WidthType.PERCENTAGE },
                     }),
                     new TableCell({
                         children: paragraphs,
@@ -1960,7 +1965,7 @@ export async function generateSlpDocx(
                         new TableCell({
                             children: [new Paragraph({ text: `${getAlphabeticalLabel(index).toLowerCase()}.`, style: "Normal" })],
                             borders: noBorders,
-                            width: { size: 8, type: WidthType.PERCENTAGE },
+                            width: { size: 9, type: WidthType.PERCENTAGE },
                         }),
                         new TableCell({
                             children: paragraphs,
@@ -1981,7 +1986,7 @@ export async function generateSlpDocx(
                     new TableCell({
                         children: [new Paragraph({ text: 'a.', style: "Normal" })],
                         borders: noBorders,
-                        width: { size: 8, type: WidthType.PERCENTAGE },
+                        width: { size: 9, type: WidthType.PERCENTAGE },
                     }),
                     new TableCell({
                         children: [new Paragraph({ text: isAppealDoc ? `Allow the present Appeal and set aside${ioText}; and` : `Grant special leave to appeal against${ioText}; and`, style: "Normal" })],
@@ -2722,19 +2727,15 @@ export async function generateIaDocx(
                 allAnnexuresForTranslation.filter(annex => !annex.isAdditionalDocument).forEach(annex => annexureNumberingMapForTranslation.set(annex.id, pCounterForTranslation++));
                 allAnnexuresForTranslation.filter(annex => annex.isAdditionalDocument).forEach(annex => annexureNumberingMapForTranslation.set(annex.id, pCounterForTranslation++));
 
-                const translatedAnnexures = allAnnexuresForTranslation
+                const translatedNums = allAnnexuresForTranslation
                     .filter(annex => annex.copyType === 'translated copy' || annex.copyType === 'true and translated copy')
                     .map(annex => annexureNumberingMapForTranslation.get(annex.id))
-                    .filter(Boolean)
-                    .map(pNumber => `${annexurePrefix(projectData.courtType)}-${pNumber}`);
+                    .filter((n): n is number => typeof n === 'number');
                 
-                let annexureList = projectData.standardIas.exemptionOfficialTranslation.reason || 'the annexures';
-                 if (translatedAnnexures.length > 0) {
-                    const last = translatedAnnexures.pop();
-                    annexureList = translatedAnnexures.length > 0
-                        ? `Annexures ${translatedAnnexures.join(', ')} and ${last}`
-                        : `Annexure ${last}`;
-                }
+                const annexureList =
+                    formatAnnexureNumbersWithRanges(translatedNums, annexurePrefix(projectData.courtType)) ||
+                    projectData.standardIas.exemptionOfficialTranslation.reason ||
+                    'the annexures';
 
                 iaTitle = `Application for exemption from filing Official Translation(s) of ${annexureList}`;
                 customPrayer = `Grant exemption to the ${partyNounPlural} from filing Official Translation(s) of ${annexureList}; and`;
@@ -2913,7 +2914,7 @@ export async function generateIaDocx(
                         children: [
                             new TableCell({
                                 children: [new Paragraph({ text: `${getAlphabeticalLabel(index)}.`, style: "Normal" })],
-                                borders: noBorders, width: { size: 8, type: WidthType.PERCENTAGE },
+                                borders: noBorders, width: { size: 9, type: WidthType.PERCENTAGE },
                             }),
                             new TableCell({ children: paragraphs, borders: noBorders, width: { size: 92, type: WidthType.PERCENTAGE } }),
                         ],
@@ -2982,7 +2983,7 @@ export async function generateIaDocx(
                 new TableCell({
                     children: [new Paragraph({ text: `${getAlphabeticalLabel(index).toLowerCase()}.`, style: "Normal" })],
                     borders: noBorders,
-                    width: { size: 8, type: WidthType.PERCENTAGE },
+                    width: { size: 9, type: WidthType.PERCENTAGE },
                 }),
                 new TableCell({
                     children: [p],
@@ -3805,20 +3806,42 @@ export async function generatePdf(formData: FormData, signal?: AbortSignal, onPr
             const match = meta.label.match(/Annexure ([PA]-\d+): (.+)/);
             if (match) {
                 const annexureNum = match[1];
-                const rest = match[2];
-                // The merge label carries only the title and date, so the user's
-                // own words for the annexure are added here — the Index has
-                // always shown them, the bookmark never did. Not on a typed or
-                // translated copy, whose label already ends with "(Typed Copy)".
-                if (meta.id.endsWith('_typed')) {
-                    return `Annexure ${annexureNum}: ${rest}`;
-                }
-                const annexId = meta.id.substring('annexure_'.length);
+                const rawRest = match[2].trim();
+                const isTypedCopy = meta.id.endsWith('_typed');
+                const annexId = isTypedCopy
+                    ? meta.id.slice('annexure_'.length, -'_typed'.length)
+                    : meta.id.substring('annexure_'.length);
                 const annex = annexureRowsOf(projectData)
                     .flatMap(lod => lod.annexures || [])
                     .find(a => a.id === annexId);
                 const extra = (annex?.customText || '').trim();
-                return `Annexure ${annexureNum}: ${rest}${extra ? ` ${extra}` : ''}`;
+                const partner = partnerIdOf(meta.id);
+                const isPaired = Boolean(partner && fileMetas.some(m => m.id === partner));
+
+                // Clean trailing "(Typed Copy)" / "(Translated Copy)" suffix from merge label
+                const withoutSuffix = rawRest.replace(/\s*\((Typed|Translated) Copy\)\s*$/i, '').trim();
+
+                if (isTypedCopy) {
+                    const copyKind =
+                        annex?.copyType === 'true and translated copy' ||
+                        annex?.copyType === 'translated copy' ||
+                        /\(Translated Copy\)/i.test(rawRest)
+                            ? 'Translated Copy'
+                            : 'Typed Copy';
+                    // Strip leading "True and translated/typed copy of " / "True copy of " / etc.
+                    const desc = withoutSuffix
+                        .replace(/^(?:A\s+)?(?:True\s+and\s+(?:typed|translated)|True|Typed|Translated)\s+cop(?:y|ies)\s+of\s+/i, '')
+                        .trim();
+                    const fullDesc = extra && !desc.endsWith(extra) ? `${desc} ${extra}` : desc;
+                    return `${copyKind} of Annexure ${annexureNum}: ${fullDesc}`;
+                }
+
+                // True copy (or single unpaired True / Typed / Translated copy — Option A)
+                const cleanedRest = isPaired
+                    ? withoutSuffix.replace(/^(?:A\s+)?True\s+and\s+(?:typed|translated)\s+copy\s+of\s+/i, 'True copy of ')
+                    : withoutSuffix;
+                const fullRest = extra && !cleanedRest.endsWith(extra) ? `${cleanedRest} ${extra}` : cleanedRest;
+                return `Annexure ${annexureNum}: ${fullRest}`;
             }
         }
 
@@ -4219,6 +4242,7 @@ export async function generatePdf(formData: FormData, signal?: AbortSignal, onPr
         endPageNum?: number;   // Printed page number (for paginated bookmarks)
         isAlphabetical?: boolean; // True if page numbers are alphabetical (A, B, C...)
         isAPrefixed?: boolean;    // True if page numbers are A1, A2, A3… (the Listing Proforma)
+        sNo?: number;             // 1-based Serial No. in the Index table for exact GoTo links
     }
     const bookmarks: BookmarkEntry[] = [];
     const shortBookmarks: BookmarkEntry[] = [];
@@ -4302,13 +4326,12 @@ export async function generatePdf(formData: FormData, signal?: AbortSignal, onPr
     }
     const docPageCounts: Map<string, DocPageInfo> = new Map();
     const pass1PdfCache: Map<string, PDFDocument> = new Map();
+    const pass1DocxJobs: { key: string; label: string; docxBase64: string; meta: FileMetadata }[] = [];
     
     for (const meta of fileMetas) {
         if (signal?.aborted) throw new DOMException('Cancelled', 'AbortError');
         onProgress?.(`Preparing ${meta.label || 'documents'}…`);
         try {
-            let docxBuffer: Uint8Array | null = null;
-            
             if (!meta.useSystem) {
                 // User uploaded file - load it
                 const userFile: File | null = formData.get(meta.id) as File | null;
@@ -4402,43 +4425,70 @@ export async function generatePdf(formData: FormData, signal?: AbortSignal, onPr
                 }
                 
                 if (result && result.success && result.docx) {
-                    docxBuffer = base64ToBuffer(result.docx);
+                    pass1DocxJobs.push({
+                        key: meta.id,
+                        label: meta.label || meta.id,
+                        docxBase64: result.docx,
+                        meta,
+                    });
                 }
-            }
-            
-            if (docxBuffer) {
-                // Convert DOCX to PDF and count pages
-                const { pdf, pageCount } = await convertDocxToPdf(docxBuffer);
-                const isStaticDoc =
-                    meta.id === 'or' ||
-                    meta.id === 'refiling' ||
-                    meta.id === 'lp' ||
-                    meta.id === 'filingMemo' ||
-                    meta.id === 'advocateChecklist' ||
-                    isAppendixComponentId(meta.id) ||
-                    (meta.id === 'slp' && !isScWp && !isAppeal(projectData.courtType));
-                if (isStaticDoc) {
-                    pass1PdfCache.set(meta.id, pdf);
-                }
-                
-                // Determine if this document should be combined with the next one
-                let shouldCombine = false;
-                if (meta.id === 'slp' || meta.id.startsWith('ia_') && !meta.id.startsWith('ia_affidavit_')) {
-                    shouldCombine = true; // SLP and IA will combine with their affidavits
-                } else if (meta.id.startsWith('annexure_')) {
-                    // The next item may be this annexure's other copy.
-                    shouldCombine = pairedWithNext(meta.id, fileMetas);
-                }
-                
-                docPageCounts.set(meta.id, {
-                    id: meta.id,
-                    pageCount,
-                    shouldCombineWithNext: shouldCombine
-                });
             }
         } catch (error) {
-            console.warn(`[PDF GEN] Pass 1 - Failed to count pages for ${meta.id}:`, error);
+            console.warn(`[PDF GEN] Pass 1 - Failed to prepare ${meta.id}:`, error);
             // Continue with other documents
+        }
+    }
+
+    // Batch-convert ALL Pass 1 system-generated DOCXs in ONE single Word/LibreOffice session!
+    if (pass1DocxJobs.length > 0) {
+        if (signal?.aborted) throw new DOMException('Cancelled', 'AbortError');
+        onProgress?.(`Converting ${pass1DocxJobs.length} drafts to PDF…`);
+        const batchRes = await ipcConvertDocxBatchToPdf(
+            pass1DocxJobs.map((j) => ({ key: j.key, label: j.label, docxBase64: j.docxBase64 })),
+            (ev) => {
+                onProgress?.(
+                    ev.label
+                        ? `Converting ${ev.label} (${ev.completed}/${ev.total})…`
+                        : `Converting drafts (${ev.completed}/${ev.total})…`
+                );
+            },
+        );
+        for (const job of pass1DocxJobs) {
+            const r = batchRes.results?.[job.key];
+            if (!r?.success || !r.pdfBase64) {
+                console.warn(`[PDF GEN] Pass 1 - Failed to convert ${job.meta.id}:`, r?.error);
+                continue;
+            }
+            try {
+                const pdf = await PDFDocument.load(base64ToBuffer(r.pdfBase64));
+                const pageCount = pdf.getPageCount();
+                const isStaticDoc =
+                    job.meta.id === 'or' ||
+                    job.meta.id === 'refiling' ||
+                    job.meta.id === 'lp' ||
+                    job.meta.id === 'filingMemo' ||
+                    job.meta.id === 'advocateChecklist' ||
+                    isAppendixComponentId(job.meta.id) ||
+                    (job.meta.id === 'slp' && !isScWp && !isAppeal(projectData.courtType));
+                if (isStaticDoc) {
+                    pass1PdfCache.set(job.meta.id, pdf);
+                }
+
+                let shouldCombine = false;
+                if (job.meta.id === 'slp' || (job.meta.id.startsWith('ia_') && !job.meta.id.startsWith('ia_affidavit_'))) {
+                    shouldCombine = true; // SLP and IA will combine with their affidavits
+                } else if (job.meta.id.startsWith('annexure_')) {
+                    shouldCombine = pairedWithNext(job.meta.id, fileMetas);
+                }
+
+                docPageCounts.set(job.meta.id, {
+                    id: job.meta.id,
+                    pageCount,
+                    shouldCombineWithNext: shouldCombine,
+                });
+            } catch (loadErr) {
+                console.warn(`[PDF GEN] Pass 1 - Failed to load PDF for ${job.meta.id}:`, loadErr);
+            }
         }
     }
     
@@ -4829,6 +4879,98 @@ export async function generatePdf(formData: FormData, signal?: AbortSignal, onPr
     console.log('[PDF GEN] Pass 2: Processing documents with calculated page ranges...');
     onProgress?.(isVolumeSplitting ? "Assembling the paper book (splitting into volumes)…" : "Assembling the paper book…");
 
+    // Pre-generate all uncached Pass 2 dynamic DOCXs and batch-convert them in ONE Word session!
+    const pass2DocxJobs: { key: string; label: string; docxBase64: string }[] = [];
+    const pass2Errors = new Map<string, string>();
+    for (const meta of fileMetas) {
+        if (signal?.aborted) throw new DOMException('Cancelled', 'AbortError');
+        if (isVolumeSplitting && meta.id === 'ci') continue;
+        if (!meta.useSystem || pass1PdfCache.has(meta.id)) continue;
+
+        try {
+            let result;
+            const iaIdentifier = meta.id.startsWith('ia_') ? meta.id.substring(3) : '';
+            switch (meta.id) {
+                case 'ci':
+                    result = isScWp
+                        ? await generateScWpCiDocx(projectData, indexPageRanges, undefined, optionalDocIds)
+                        : await generateCiDocx(projectData, indexPageRanges, undefined, optionalDocIds);
+                    break;
+                case 'or':
+                    result = await generateOrDocx(projectData, true);
+                    break;
+                case 'cior':
+                    result = isScWp
+                        ? await generateScWpCiDocx(projectData, indexPageRanges, undefined, optionalDocIds)
+                        : await generateCiDocx(projectData, indexPageRanges, undefined, optionalDocIds);
+                    break;
+                case 'refiling': result = await generateRefilingDocx(projectData, true); break;
+                case 'lp': result = await generateLpDocx(projectData, true); break;
+                case 'slod':
+                    result = isScWp
+                        ? await generateScWpSlodDocx(projectData, annexurePageRanges)
+                        : await generateSlodDocx(projectData, annexurePageRanges);
+                    break;
+                case 'slp':
+                    result = isScWp
+                        ? await generateScWpPetitionDocx(projectData, true, annexurePageRanges)
+                        : await generateSlpDocx(projectData, true, annexurePageRanges);
+                    break;
+                case 'filingMemo':
+                    result = isScWp
+                        ? await generateScWpFilingMemoDocx(projectData, true)
+                        : await generateFilingMemoDocx(projectData, true);
+                    break;
+                case 'advocateChecklist': result = await generateAdvocateChecklistDocx(projectData, true); break;
+                default:
+                    if (isAppendixComponentId(meta.id)) {
+                        result = await generateAppendixDocx(projectData, appendixItemIdFromComponentId(meta.id));
+                    } else if (iaIdentifier && !meta.id.startsWith('ia_affidavit_')) {
+                        result = isScWp
+                            ? await generateScWpIaDocx(projectData, iaIdentifier, undefined, annexurePageRanges, true)
+                            : await generateIaDocx(projectData, iaIdentifier, undefined, annexurePageRanges, true);
+                    }
+                    break;
+            }
+            if (result && result.success && result.docx) {
+                pass2DocxJobs.push({ key: meta.id, label: meta.label || meta.id, docxBase64: result.docx });
+            } else {
+                pass2Errors.set(meta.id, 'DOCX generation failed.');
+            }
+        } catch (genErr) {
+            pass2Errors.set(meta.id, genErr instanceof Error ? genErr.message : String(genErr));
+        }
+    }
+
+    const pass2PdfMap = new Map<string, PDFDocument>();
+    if (pass2DocxJobs.length > 0) {
+        if (signal?.aborted) throw new DOMException('Cancelled', 'AbortError');
+        onProgress?.(`Finalizing ${pass2DocxJobs.length} updated drafts…`);
+        const batchRes = await ipcConvertDocxBatchToPdf(
+            pass2DocxJobs,
+            (ev) => {
+                onProgress?.(
+                    ev.label
+                        ? `Finalizing ${ev.label} (${ev.completed}/${ev.total})…`
+                        : `Finalizing drafts (${ev.completed}/${ev.total})…`
+                );
+            },
+        );
+        for (const job of pass2DocxJobs) {
+            const r = batchRes.results?.[job.key];
+            if (r?.success && r.pdfBase64) {
+                try {
+                    pass2PdfMap.set(job.key, await PDFDocument.load(base64ToBuffer(r.pdfBase64)));
+                    console.log(`[PDF GEN] ${job.key} converted successfully`);
+                } catch (e) {
+                    pass2Errors.set(job.key, `PDF load failed: ${e instanceof Error ? e.message : String(e)}`);
+                }
+            } else {
+                pass2Errors.set(job.key, `PDF conversion failed: ${r?.error || 'Unknown error'}.`);
+            }
+        }
+    }
+
     // Track content page indices for volume splitting
     // contentPagesSoFar counts pages added to mergedPdf in this pass (excl. CI in volume mode)
     let contentPagesSoFar = 0;
@@ -4878,70 +5020,11 @@ export async function generatePdf(formData: FormData, signal?: AbortSignal, onPr
             } else if (pass1PdfCache.has(meta.id)) {
                 pdfToMerge = pass1PdfCache.get(meta.id)!;
                 pass1PdfCache.delete(meta.id);
-            } else { // meta.useSystem is true (dynamic doc needing Pass 2 ranges)
-                let result;
-                const iaIdentifier = meta.id.startsWith('ia_') ? meta.id.substring(3) : '';
-
-                switch (meta.id) {
-                    case 'ci':
-                        // Regenerate CI with calculated page ranges
-                        result = isScWp
-                            ? await generateScWpCiDocx(projectData, indexPageRanges, undefined, optionalDocIds)
-                            : await generateCiDocx(projectData, indexPageRanges, undefined, optionalDocIds);
-                        break;
-                    case 'or':
-                        result = await generateOrDocx(projectData, true);
-                        break;
-                    case 'cior':
-                        // Legacy support - generate CI with page ranges
-                        result = isScWp
-                            ? await generateScWpCiDocx(projectData, indexPageRanges, undefined, optionalDocIds)
-                            : await generateCiDocx(projectData, indexPageRanges, undefined, optionalDocIds);
-                        break;
-                    case 'refiling': result = await generateRefilingDocx(projectData, true); break;
-                    case 'lp': result = await generateLpDocx(projectData, true); break;
-                    case 'slod':
-                        // Regenerate SLOD with calculated annexure page ranges
-                        result = isScWp
-                            ? await generateScWpSlodDocx(projectData, annexurePageRanges)
-                            : await generateSlodDocx(projectData, annexurePageRanges);
-                        break;
-                    case 'slp':
-                        result = isScWp
-                            ? await generateScWpPetitionDocx(projectData, true, annexurePageRanges)
-                            : await generateSlpDocx(projectData, true, annexurePageRanges);
-                        break;
-                    case 'filingMemo':
-                        result = isScWp
-                            ? await generateScWpFilingMemoDocx(projectData, true)
-                            : await generateFilingMemoDocx(projectData, true);
-                        break;
-                    case 'advocateChecklist': result = await generateAdvocateChecklistDocx(projectData, true); break;
-                    default:
-                        if (isAppendixComponentId(meta.id)) {
-                            result = await generateAppendixDocx(projectData, appendixItemIdFromComponentId(meta.id));
-                        } else if (iaIdentifier && !meta.id.startsWith('ia_affidavit_')) {
-                            result = isScWp
-                                ? await generateScWpIaDocx(projectData, iaIdentifier, undefined, annexurePageRanges, true)
-                                : await generateIaDocx(projectData, iaIdentifier, undefined, annexurePageRanges, true);
-                        }
-                        break;
-                }
-
-                if (result && result.success && result.docx) {
-                    // Convert DOCX to PDF via Electron IPC
-                    try {
-                        const docxBuffer = Uint8Array.from(atob(result.docx), c => c.charCodeAt(0));
-                        const { pdf } = await convertDocxToPdf(docxBuffer);
-                        pdfToMerge = pdf;
-                        console.log(`[PDF GEN] ${meta.id} converted successfully`);
-                    } catch (conversionError) {
-                        console.error(`[PDF GEN] Error for ${meta.id}:`, conversionError);
-                        throw new Error(`PDF conversion failed: ${conversionError instanceof Error ? conversionError.message : String(conversionError)}.`);
-                    }
-                } else {
-                    throw new Error('DOCX generation failed.');
-                }
+            } else if (pass2PdfMap.has(meta.id)) {
+                pdfToMerge = pass2PdfMap.get(meta.id)!;
+                pass2PdfMap.delete(meta.id);
+            } else {
+                throw new Error(pass2Errors.get(meta.id) || 'PDF conversion failed.');
             }
 
             if (pdfToMerge) {
@@ -4959,12 +5042,16 @@ export async function generatePdf(formData: FormData, signal?: AbortSignal, onPr
                 }
                 
                 // Add appropriate page numbers based on current state
+                let docNumericStart: number | undefined;
+                let docNumericEnd: number | undefined;
                 if (meta.id === 'lp') {
                     // Special handling for Listing Proforma: Add A1, A2, A3... page numbers
                     await addAPrefixedPageNumbers(pdfToMerge);
                 } else if (numericNumberingStarted) {
                     // Numeric numbering (1, 2, 3...)
+                    docNumericStart = currentNumericPage;
                     const pagesAdded = await addPageNumbers(pdfToMerge, currentNumericPage);
+                    docNumericEnd = currentNumericPage + Math.max(0, pagesAdded - 1);
                     currentNumericPage += pagesAdded;
                 } else if (alphabeticalNumberingStarted) {
                     // Alphabetical numbering (B, C, D...)
@@ -5058,12 +5145,14 @@ export async function generatePdf(formData: FormData, signal?: AbortSignal, onPr
                         bookmarks.push({
                             title: 'Cover Page',
                             pageIndex: totalPagesBefore,
-                            isPaginated: false
+                            isPaginated: false,
+                            sNo: isScWp ? 3 : 4
                         });
                         bookmarks.push({
                             title: 'Record of Proceedings',
                             pageIndex: totalPagesBefore + 1,
-                            isPaginated: false
+                            isPaginated: false,
+                            sNo: isScWp ? 4 : 5
                         });
                         bookmarks.push({
                             title: 'Index',
@@ -5078,19 +5167,22 @@ export async function generatePdf(formData: FormData, signal?: AbortSignal, onPr
                             isPaginated: true,
                             startPageNum: 1, // A = 1
                             endPageNum: 1,   // A = 1 (single page)
-                            isAlphabetical: true
+                            isAlphabetical: true,
+                            sNo: 2
                         });
                     } else if (meta.id === 'cior' && copiedPages.length >= 2) {
                         // Legacy CIOR support (combined file)
                         bookmarks.push({
                             title: 'Cover Page',
                             pageIndex: totalPagesBefore,
-                            isPaginated: false
+                            isPaginated: false,
+                            sNo: isScWp ? 3 : 4
                         });
                         bookmarks.push({
                             title: 'Record of Proceedings',
                             pageIndex: totalPagesBefore + 1,
-                            isPaginated: false
+                            isPaginated: false,
+                            sNo: isScWp ? 4 : 5
                         });
                         bookmarks.push({
                             title: 'Index',
@@ -5141,6 +5233,13 @@ export async function generatePdf(formData: FormData, signal?: AbortSignal, onPr
                                     isAlphabetical = parsed.isAlphabetical;
                                 }
                             }
+                        } else if (isPaginated && meta.id.startsWith('annexure_') && docNumericStart !== undefined && docNumericEnd !== undefined) {
+                            // Give every annexure (including BOTH halves of a paired True +
+                            // Typed/Translated annexure) its OWN exact page range in bookmarks
+                            // instead of sharing the combined Index range or omitting pages.
+                            startPageNum = docNumericStart;
+                            endPageNum = docNumericEnd;
+                            isAlphabetical = false;
                         } else if (isPaginated && sNo !== undefined) {
                             // Use the page range from Index calculation
                             const rangeStr = indexPageRanges.get(sNo);
@@ -5154,6 +5253,11 @@ export async function generatePdf(formData: FormData, signal?: AbortSignal, onPr
                             }
                         }
                         
+                        const resolvedSNo =
+                            meta.id === 'lp' ? (isScWp ? 2 : 3)
+                            : meta.id === 'slod' ? (isScWp ? 8 : 9)
+                            : sNo;
+
                         bookmarks.push({
                             title: bookmarkText,
                             pageIndex: totalPagesBefore,
@@ -5161,7 +5265,8 @@ export async function generatePdf(formData: FormData, signal?: AbortSignal, onPr
                             startPageNum,
                             endPageNum,
                             isAlphabetical,
-                            isAPrefixed
+                            isAPrefixed,
+                            sNo: resolvedSNo
                         });
 
                         if (meta.id === 'slod') {
@@ -5224,108 +5329,9 @@ export async function generatePdf(formData: FormData, signal?: AbortSignal, onPr
         return { success: false, message: "No PDF files were provided or generated to merge." };
     }
 
-    // Create PDF Outline (Bookmarks)
+    // Create PDF Outline (Bookmarks) using Unicode-safe PDFHexString helper
     if (bookmarks.length > 0) {
-        try {
-            const context = mergedPdf.context;
-            const pages = mergedPdf.getPages();
-            
-            // Create outline items (bookmarks)
-            const outlineItems: PDFRef[] = [];
-            
-            for (let i = 0; i < bookmarks.length; i++) {
-                const bookmark = bookmarks[i];
-                const pageRef = pages[bookmark.pageIndex].ref;
-                const pageHeight = pages[bookmark.pageIndex].getHeight();
-                
-                // Generate bookmark title with page numbers for paginated items
-                let bookmarkTitle = bookmark.title;
-                if (bookmark.isPaginated && bookmark.startPageNum !== undefined && bookmark.endPageNum !== undefined) {
-                    // Format page range
-                    let pageRangeSuffix: string;
-
-                    if (bookmark.isAPrefixed) {
-                        // A1, A2, A3… (the Listing Proforma)
-                        pageRangeSuffix = bookmark.startPageNum === bookmark.endPageNum
-                            ? ` [p.A${bookmark.startPageNum}]`
-                            : ` [pp.A${bookmark.startPageNum}-A${bookmark.endPageNum}]`;
-                    } else if (bookmark.isAlphabetical) {
-                        // Convert numbers to letters (1=A, 2=B, 3=C, etc.)
-                        const startLetter = numberToAlphabet(bookmark.startPageNum);
-                        const endLetter = numberToAlphabet(bookmark.endPageNum);
-                        
-                        if (bookmark.startPageNum === bookmark.endPageNum) {
-                            // Single page
-                            pageRangeSuffix = ` [p.${startLetter}]`;
-                        } else {
-                            // Page range
-                            pageRangeSuffix = ` [pp.${startLetter}-${endLetter}]`;
-                        }
-                    } else {
-                        // Numeric page numbers
-                        if (bookmark.startPageNum === bookmark.endPageNum) {
-                            // Single page
-                            pageRangeSuffix = ` [p.${bookmark.startPageNum}]`;
-                        } else {
-                            // Page range
-                            pageRangeSuffix = ` [pp.${bookmark.startPageNum}-${bookmark.endPageNum}]`;
-                        }
-                    }
-                    
-                    bookmarkTitle = `${bookmark.title}${pageRangeSuffix}`;
-                }
-                
-                const outlineDict = PDFDict.withContext(context);
-                outlineDict.set(PDFName.of('Title'), PDFString.of(bookmarkTitle));
-                
-                // Create destination array
-                const destArray = PDFArray.withContext(context);
-                destArray.push(pageRef);
-                destArray.push(PDFName.of('XYZ'));
-                destArray.push(PDFNumber.of(0));
-                destArray.push(PDFNumber.of(pageHeight));
-                destArray.push(PDFNumber.of(0));
-                
-                outlineDict.set(PDFName.of('Dest'), destArray);
-                
-                const ref = context.register(outlineDict);
-                outlineItems.push(ref);
-            }
-            
-            // Set Prev and Next references
-            for (let i = 0; i < outlineItems.length; i++) {
-                const itemDict = context.lookup(outlineItems[i]) as PDFDict;
-                
-                if (i > 0) {
-                    itemDict.set(PDFName.of('Prev'), outlineItems[i - 1]);
-                }
-                if (i < outlineItems.length - 1) {
-                    itemDict.set(PDFName.of('Next'), outlineItems[i + 1]);
-                }
-            }
-            
-            // Create the Outlines dictionary (root of the outline tree)
-            const outlinesDict = PDFDict.withContext(context);
-            outlinesDict.set(PDFName.of('Type'), PDFName.of('Outlines'));
-            outlinesDict.set(PDFName.of('First'), outlineItems[0]);
-            outlinesDict.set(PDFName.of('Last'), outlineItems[outlineItems.length - 1]);
-            outlinesDict.set(PDFName.of('Count'), PDFNumber.of(bookmarks.length));
-            
-            const outlinesRef = context.register(outlinesDict);
-            
-            // Set Parent reference for all outline items
-            for (const itemRef of outlineItems) {
-                const itemDict = context.lookup(itemRef) as PDFDict;
-                itemDict.set(PDFName.of('Parent'), outlinesRef);
-            }
-            
-            // Add Outlines to the catalog
-            const catalog = context.lookup(context.trailerInfo.Root) as PDFDict;
-            catalog.set(PDFName.of('Outlines'), outlinesRef);
-        } catch (bookmarkError) {
-            console.warn('[PDF GEN] Failed to create bookmarks:', bookmarkError);
-            // Continue without bookmarks rather than failing
-        }
+        await applyBookmarksToPdf(mergedPdf, bookmarks);
 
         // Add clickable GoTo link annotations onto the Index pages so judges
         // can tap any Index row in the paperbook to jump straight to that item.
@@ -5349,6 +5355,7 @@ export async function generatePdf(formData: FormData, signal?: AbortSignal, onPr
                             : b.isAPrefixed && b.startPageNum !== undefined
                                 ? `A${b.startPageNum}`
                                 : b.startPageNum,
+                        sNo: b.sNo,
                     }))
                 );
             }
@@ -5432,18 +5439,30 @@ export async function generatePdf(formData: FormData, signal?: AbortSignal, onPr
         // Checklist page count — the checklist is always first in fileMetas and in mergedPdf (volume mode)
         const checklistPageCount = docPageCounts.get('advocateChecklist')?.pageCount ?? 0;
 
+        // Pre-generate and batch-convert all volume CIs in ONE Word session!
+        const volCiJobs: { key: string; label: string; docxBase64: string; v: number }[] = [];
         for (let v = 1; v <= numVolumes; v++) {
-            const { start, end } = volumeBoundaries[v - 1];
-
-            // Generate CI for this volume
             const ciResult = isScWp
                 ? await generateScWpCiDocx(projectData, indexPageRanges, { ...voBase, volumeNum: v }, optionalDocIds)
                 : await generateCiDocx(projectData, indexPageRanges, { ...voBase, volumeNum: v }, optionalDocIds);
             if (!ciResult.success || !ciResult.docx) {
                 return { success: false, message: `Failed to generate CI for Volume ${v}` };
             }
-            const ciDocxBuffer = base64ToBuffer(ciResult.docx);
-            const { pdf: ciPdf } = await convertDocxToPdf(ciDocxBuffer);
+            volCiJobs.push({ key: `vol_ci_${v}`, label: `Volume ${toRomanNumeral(v)} Index`, docxBase64: ciResult.docx, v });
+        }
+        const volCiBatch = await ipcConvertDocxBatchToPdf(volCiJobs);
+        const volCiPdfMap = new Map<number, PDFDocument>();
+        for (const job of volCiJobs) {
+            const r = volCiBatch.results?.[job.key];
+            if (!r?.success || !r.pdfBase64) {
+                return { success: false, message: `Failed to convert CI for Volume ${job.v}: ${r?.error || 'Unknown error'}` };
+            }
+            volCiPdfMap.set(job.v, await PDFDocument.load(base64ToBuffer(r.pdfBase64)));
+        }
+
+        for (let v = 1; v <= numVolumes; v++) {
+            const { start, end } = volumeBoundaries[v - 1];
+            const ciPdf = volCiPdfMap.get(v)!;
             const ciPageCount = ciPdf.getPageCount();
 
             // ── Assemble volPdf in the correct order ─────────────────────────
@@ -5500,10 +5519,10 @@ export async function generatePdf(formData: FormData, signal?: AbortSignal, onPr
             // Volume I: cover page, the blank Index of Record of Proceedings,
             // the Master Index, then Volume I's own index. Volume II onwards
             // have no record of proceedings, so their index follows the cover.
-            volBookmarkEntries.push({ title: 'Cover Page', pageIndex: ciStartInVol, isPaginated: false });
+            volBookmarkEntries.push({ title: 'Cover Page', pageIndex: ciStartInVol, isPaginated: false, sNo: isScWp ? 3 : 4 });
             const ropPages = v === 1 ? 1 : 0;
             if (ropPages) {
-                volBookmarkEntries.push({ title: 'Record of Proceedings', pageIndex: ciStartInVol + 1, isPaginated: false });
+                volBookmarkEntries.push({ title: 'Record of Proceedings', pageIndex: ciStartInVol + 1, isPaginated: false, sNo: isScWp ? 4 : 5 });
             }
             if (ciPageCount >= 2 + ropPages) {
                 const idxTitle = v === 1 ? 'Master Index' : `Index – Volume ${toRomanNumeral(v)}`;
@@ -5525,6 +5544,31 @@ export async function generatePdf(formData: FormData, signal?: AbortSignal, onPr
             }
 
             await applyBookmarksToPdf(volPdf, volBookmarkEntries);
+            // Add clickable GoTo links onto this volume's Index pages
+            try {
+                const idxStart = ciStartInVol + 1 + ropPages;
+                const idxEnd = ciStartInVol + ciPageCount;
+                const volIdxPages: number[] = [];
+                for (let p = idxStart; p < idxEnd && p < volPdf.getPageCount(); p++) volIdxPages.push(p);
+                if (volIdxPages.length > 0) {
+                    await addIndexPageLinks(
+                        volPdf,
+                        volIdxPages,
+                        volBookmarkEntries.map((b) => ({
+                            label: b.title,
+                            pageIndex: b.pageIndex,
+                            pageLabel: b.isAlphabetical && b.startPageNum !== undefined
+                                ? numberToAlphabet(b.startPageNum)
+                                : b.isAPrefixed && b.startPageNum !== undefined
+                                    ? `A${b.startPageNum}`
+                                    : b.startPageNum,
+                            sNo: b.sNo,
+                        }))
+                    );
+                }
+            } catch (volLinkErr) {
+                console.warn(`[PDF GEN] Volume ${v} clickable Index links skipped:`, volLinkErr);
+            }
             // ─────────────────────────────────────────────────────────────────
 
             const volShortBookmarkEntries: BookmarkEntry[] = [];

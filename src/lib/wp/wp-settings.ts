@@ -4,6 +4,7 @@
 // the settings-dialog React module.
 
 import type { EnumStyle } from "./wp-numbering";
+import { readStoredSignature } from "@/lib/signature-storage";
 
 export interface WpNumbering {
   facts: EnumStyle;
@@ -265,7 +266,8 @@ export function getWpStampSettings(): WpStampSettings {
       const n = typeof v === "number" ? v : parseFloat(String(v));
       return isFinite(n) ? Math.min(max, Math.max(min, n)) : dv;
     };
-    const hasSig = !!(s.wpSignaturePng && s.wpSignatureW && s.wpSignatureH);
+    const wpSigPng = readStoredSignature("wpSignaturePng", s.wpSignaturePng);
+    const hasSig = !!(wpSigPng && s.wpSignatureW && s.wpSignatureH);
     return {
       font: ["times", "helvetica", "courier", "tinos", "palatino"].includes(s.wpStampFont) ? s.wpStampFont : d.font,
       pageNumberSizePt: num(s.wpPageNumberSizePt, d.pageNumberSizePt, 8, 48),
@@ -280,7 +282,7 @@ export function getWpStampSettings(): WpStampSettings {
       trueCopyBackground: !!s.wpTrueCopyBackground,
       trueCopyMarginXPt: num(s.wpTrueCopyMarginXPt, d.trueCopyMarginXPt, 0, 216),
       trueCopyMarginBottomPt: num(s.wpTrueCopyMarginBottomPt, d.trueCopyMarginBottomPt, 0, 216),
-      signaturePngBase64: hasSig ? String(s.wpSignaturePng).split(",").pop() || null : null,
+      signaturePngBase64: hasSig ? String(wpSigPng).split(",").pop() || null : null,
       signatureAspect: hasSig ? s.wpSignatureH / s.wpSignatureW : 0,
       signatureHalfWidthPt: num(s.wpSignatureSizePx, 120, 24, 480) * 0.5 * 0.75, // px → pt
     };
@@ -300,8 +302,9 @@ export function getWpFiledBySignature(): { data: Uint8Array; widthPx: number; he
     const raw = window.localStorage.getItem("drafto-settings");
     if (!raw) return null;
     const s = JSON.parse(raw);
-    if (!s.wpPlaceSignatureInPaperbook || !s.wpSignaturePng || !s.wpSignatureW || !s.wpSignatureH) return null;
-    const base64 = String(s.wpSignaturePng).split(",").pop() || "";
+    const wpSigPng = readStoredSignature("wpSignaturePng", s.wpSignaturePng);
+    if (!s.wpPlaceSignatureInPaperbook || !wpSigPng || !s.wpSignatureW || !s.wpSignatureH) return null;
+    const base64 = String(wpSigPng).split(",").pop() || "";
     const bin = atob(base64);
     const data = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i++) data[i] = bin.charCodeAt(i);

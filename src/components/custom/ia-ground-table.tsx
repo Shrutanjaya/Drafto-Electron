@@ -17,16 +17,18 @@ import {
   FormItem,
 } from "@/components/ui/form"
 import { Button } from "@/components/ui/button"
-import { PlusCircle, Trash2, FileText, GripVertical } from "lucide-react"
+import { PlusCircle, Trash2, FileText } from "lucide-react"
 import { BadhiyaBox } from "./badhiya-box"
 import {
   DndContext,
+  DragOverlay,
   closestCenter,
   KeyboardSensor,
   PointerSensor,
   useSensor,
   useSensors,
-  DragEndEvent,
+  type DragEndEvent,
+  type DragStartEvent,
 } from '@dnd-kit/core';
 import {
   arrayMove,
@@ -39,6 +41,12 @@ import { CSS } from '@dnd-kit/utilities';
 import React, { useEffect, useMemo, useState } from "react"
 import { cn } from "@/lib/utils"
 import { IaAnnexureDialog } from "./ia-annexure-dialog"
+import {
+  RowGripMenu,
+  ReorderModeToggle,
+  DragPreviewChip,
+  stripHtmlSnippet,
+} from "./row-reorder-controls"
 
 type IaGroundTableName = "standardIas.condonationOfDelay.grounds" | "standardIas.condonationOfDelayInRefiling.grounds" | `customIas.${number}.grounds` | "standardIas.exemptionFromSurrendering.grounds" | "standardIas.suspensionOfSentence.grounds" | `wp.customCms.${number}.grounds`;
 
@@ -47,14 +55,31 @@ interface IaGroundTableProps {
     disabled?: boolean;
 }
 
-const SortableRow = ({ id, children }: { id: string, children: React.ReactNode }) => {
+const SortableRow = ({
+  id,
+  index,
+  total,
+  onMoveTo,
+  compact = false,
+  disabled = false,
+  children,
+}: {
+  id: string;
+  index: number;
+  total: number;
+  onMoveTo: (targetIndex: number) => void;
+  compact?: boolean;
+  disabled?: boolean;
+  children: React.ReactNode;
+}) => {
   const {
     attributes,
     listeners,
     setNodeRef,
     transform,
     transition,
-  } = useSortable({id});
+    isDragging,
+  } = useSortable({ id });
 
   const style = {
     transform: CSS.Transform.toString(transform),
@@ -62,17 +87,25 @@ const SortableRow = ({ id, children }: { id: string, children: React.ReactNode }
   };
 
   return (
-    <TableRow ref={setNodeRef} style={style} {...attributes} className="border-none">
-      <TableCell className="p-0 align-top pt-1">
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          className="h-7 w-7 cursor-grab"
-          {...listeners}
-        >
-          <GripVertical className="h-4 w-4" />
-        </Button>
+    <TableRow
+      ref={setNodeRef}
+      style={style}
+      className={cn(
+        "border-none",
+        compact && "border-b border-border/40 hover:bg-muted/40",
+        isDragging && "opacity-35"
+      )}
+    >
+      <TableCell className={cn("p-0", compact ? "align-middle py-0.5" : "align-top pt-1")}>
+        <RowGripMenu
+          index={index}
+          total={total}
+          onMoveTo={onMoveTo}
+          dragAttributes={attributes}
+          dragListeners={listeners}
+          isDragging={isDragging}
+          disabled={disabled}
+        />
       </TableCell>
       {children}
     </TableRow>
@@ -150,45 +183,89 @@ function IaGroundTableInner({ name, disabled = false }: IaGroundTableProps) {
     return `A-${numbers.join(', ')}`;
   }
   
+  const [reorderMode, setReorderMode] = useState(false);
+  const [activeDragId, setActiveDragId] = useState<string | null>(null);
+
+  // Automatically exit compact reorder mode if rows are deleted down to <= 1
+  useEffect(() => {
+    if (reorderMode && fields.length <= 1) {
+      setReorderMode(false);
+    }
+  }, [reorderMode, fields.length]);
+
   const sensors = useSensors(
-    useSensor(PointerSensor),
+    useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
     useSensor(KeyboardSensor, {
       coordinateGetter: sortableKeyboardCoordinates,
     })
   );
 
+  const moveRowToIndex = (oldIndex: number, newIndex: number) => {
+    if (oldIndex === newIndex || oldIndex < 0 || newIndex < 0 || newIndex >= fields.length) return;
+    const before = snapshotGrounds();
+    move(oldIndex, newIndex);
+    if (before.length > 0) {
+      form.setValue(name as any, arrayMove(before, oldIndex, newIndex) as any, { shouldDirty: true });
+    }
+  };
+
+  const handleDragStart = (event: DragStartEvent) => {
+    setActiveDragId(String(event.active.id));
+  };
+
   const handleDragEnd = (event: DragEndEvent) => {
-    const {active, over} = event;
-    
-    if (active.id !== over?.id) {
+    const { active, over } = event;
+    setActiveDragId(null);
+
+    if (over && active.id !== over.id) {
       const oldIndex = fields.findIndex(field => field.id === active.id);
-      const newIndex = fields.findIndex(field => field.id === over!.id);
-      if (oldIndex < 0 || newIndex < 0) return;
-      const before = snapshotGrounds();
-      move(oldIndex, newIndex);
-      if (before.length > 0) {
-        form.setValue(name as any, arrayMove(before, oldIndex, newIndex) as any, { shouldDirty: true });
+      const newIndex = fields.findIndex(field => field.id === over.id);
+      if (oldIndex >= 0 && newIndex >= 0) {
+        moveRowToIndex(oldIndex, newIndex);
       }
     }
-  }
+  };
+
+  const activeDragPreview = useMemo(() => {
+    if (!activeDragId) return null;
+    const idx = fields.findIndex((f) => f.id === activeDragId);
+    if (idx < 0) return null;
+    const liveRow = ((form.getValues(name) as any[] | undefined)?.[idx] || allGrounds?.[idx]) as any;
+    return {
+      badge: String.fromCharCode(65 + idx),
+      snippet: stripHtmlSnippet(liveRow?.particulars),
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeDragId, fields, allGrounds, name]);
 
   return (
     <fieldset disabled={disabled} className="space-y-1 group">
+      {!disabled && (fields.length > 1 || reorderMode) && (
+        <div className="flex items-center justify-end px-1">
+          <ReorderModeToggle
+            active={reorderMode}
+            onToggle={() => setReorderMode((v) => !v)}
+            total={fields.length}
+          />
+        </div>
+      )}
       <div className="rounded-md group-disabled:opacity-50 group-disabled:blur-sm">
         <ClientSideDnd>
           <DndContext
             sensors={sensors}
             collisionDetection={closestCenter}
+            onDragStart={handleDragStart}
             onDragEnd={handleDragEnd}
+            onDragCancel={() => setActiveDragId(null)}
           >
-            <Table>
+            <Table wrapperClassName="overflow-visible" className="table-fixed w-full">
               <TableHeader>
                 <TableRow className="border-none">
-                  <TableHead className="w-[30px] p-0 text-xs"></TableHead>
-                  <TableHead className="w-[30px] text-center p-0 text-xs"></TableHead>
+                  <TableHead className="w-[28px] p-0 text-xs"></TableHead>
+                  <TableHead className="w-[28px] text-center p-0 text-xs"></TableHead>
                   <TableHead className="text-center p-0 text-xs">Particulars</TableHead>
-                  <TableHead className="w-[20px] text-center p-0 text-xs">Annex</TableHead>
-                  <TableHead className="w-[30px] text-center p-0 text-xs"></TableHead>
+                  <TableHead className="w-[56px] text-center p-0 text-xs">Annex</TableHead>
+                  <TableHead className="w-[28px] text-center p-0 text-xs"></TableHead>
                 </TableRow>
               </TableHeader>
               <SortableContext
@@ -199,10 +276,52 @@ function IaGroundTableInner({ name, disabled = false }: IaGroundTableProps) {
                     {fields.map((item, index) => {
                       const currentGround = allGrounds[index];
                       const hasAnnexures = currentGround?.annexures && currentGround.annexures.length > 0;
+                      if (reorderMode) {
+                        const liveRow = ((form.getValues(name) as any[] | undefined)?.[index] || currentGround) as any;
+                        return (
+                          <SortableRow
+                            key={item.id}
+                            id={item.id}
+                            index={index}
+                            total={fields.length}
+                            onMoveTo={(to) => moveRowToIndex(index, to)}
+                            compact
+                            disabled={disabled}
+                          >
+                            <TableCell className="py-1 font-medium text-xs p-0 text-center text-muted-foreground">
+                              {String.fromCharCode(65 + index)}
+                            </TableCell>
+                            <TableCell className="py-1 px-1.5 min-w-0 overflow-hidden">
+                              <span className="block text-xs truncate text-foreground/90">
+                                {stripHtmlSnippet(liveRow?.particulars, 120) || "(Empty ground)"}
+                              </span>
+                            </TableCell>
+                            <TableCell className="py-1 p-0" />
+                            <TableCell className="py-1 p-0 text-center">
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon"
+                                className="text-destructive hover:text-destructive h-6 w-6"
+                                onClick={() => removeAt(index)}
+                              >
+                                <Trash2 className="h-3 w-3" />
+                              </Button>
+                            </TableCell>
+                          </SortableRow>
+                        );
+                      }
                       return (
-                        <SortableRow key={item.id} id={item.id}>
+                        <SortableRow
+                          key={item.id}
+                          id={item.id}
+                          index={index}
+                          total={fields.length}
+                          onMoveTo={(to) => moveRowToIndex(index, to)}
+                          disabled={disabled}
+                        >
                           <TableCell className="font-medium text-xs align-top pt-2 p-0 text-center">{String.fromCharCode(65 + index)}</TableCell>
-                          <TableCell className="p-0">
+                          <TableCell className="p-0 min-w-0 overflow-hidden">
                             <FormField
                               control={form.control}
                               name={`${name}.${index}.particulars`}
@@ -210,6 +329,7 @@ function IaGroundTableInner({ name, disabled = false }: IaGroundTableProps) {
                                 <FormItem>
                                   <FormControl>
                                     <BadhiyaBox
+                                      lazy
                                       value={field.value}
                                       onChange={field.onChange}
                                       disabled={disabled}
@@ -264,6 +384,11 @@ function IaGroundTableInner({ name, disabled = false }: IaGroundTableProps) {
                 </TableBody>
               )}
             </Table>
+            <DragOverlay dropAnimation={null}>
+              {activeDragPreview ? (
+                <DragPreviewChip badge={activeDragPreview.badge} snippet={activeDragPreview.snippet} />
+              ) : null}
+            </DragOverlay>
           </DndContext>
         </ClientSideDnd>
       </div>

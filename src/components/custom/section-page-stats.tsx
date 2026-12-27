@@ -7,31 +7,104 @@ import { useDerivedFormState } from "@/hooks/use-derived-form-state";
 import { useToast } from "@/hooks/use-toast";
 import { cn } from "@/lib/utils";
 
-function countWords(htmlOrText: string | undefined): number {
+export type StatsSectionKind = "synopsis" | "listOfDates" | "facts" | "grounds";
+
+function countWords(htmlOrText: unknown): number {
   if (!htmlOrText) return 0;
   const plain = String(htmlOrText).replace(/<[^>]+>/g, " ").trim();
   if (!plain) return 0;
   return plain.split(/\s+/).filter(Boolean).length;
 }
 
+function wordsForSection(vals: DraftoProject, section: StatsSectionKind): number {
+  switch (section) {
+    case "synopsis":
+      return countWords(vals.synopsis);
+    case "listOfDates": {
+      let total = 0;
+      for (const row of vals.listOfDates || []) {
+        total += countWords((row as any)?.date) + countWords((row as any)?.event);
+      }
+      return total;
+    }
+    case "facts": {
+      const isOa = vals.courtType === "OriginalApplicationCAT";
+      const rows = isOa ? (vals.oa as any)?.factsRows : (vals.wp as any)?.factsRows;
+      if (Array.isArray(rows) && rows.length > 0) {
+        let total = 0;
+        for (const row of rows) {
+          total += countWords(row?.heading) + countWords(row?.event);
+        }
+        return total;
+      }
+      return countWords(isOa ? vals.oa?.facts : vals.wp?.facts);
+    }
+    case "grounds": {
+      let total = 0;
+      for (const row of vals.grounds || []) {
+        total += countWords((row as any)?.heading) + countWords((row as any)?.particulars);
+      }
+      return total;
+    }
+  }
+}
+
+const SECTION_TITLES: Record<StatsSectionKind, string> = {
+  synopsis: "Synopsis",
+  listOfDates: "List of Dates",
+  facts: "Facts",
+  grounds: "Grounds",
+};
+
 /**
- * Whisper-quiet live word & estimated page count pill for Synopsis + List of Dates
- * (derived via useDerivedFormState so prose typing causes zero extra re-renders).
- * On Delhi HC Writ Petitions, gently nudges when Synopsis + LoD exceeds ~5 pages
- * and the Lengthy Synopsis CM isn't enabled yet.
+ * Compact per-section word & estimated page count shown directly beside
+ * List of Dates, Facts, Grounds, and Synopsis pane headings across all courts.
+ */
+export function PaneSectionStats({
+  section,
+  compact = false,
+}: {
+  section: StatsSectionKind;
+  compact?: boolean;
+}) {
+  const form = useFormContext<DraftoProject>();
+
+  const { words } = useDerivedFormState(form, (vals) => ({
+    words: wordsForSection(vals, section),
+  }));
+
+  if (words === 0) return null;
+
+  // Standard court 1.5/double-spaced A4 pleading fits ~260 words per page
+  const estPages = Math.max(0.1, Math.round((words / 260) * 10) / 10);
+  const label = SECTION_TITLES[section];
+
+  return (
+    <span
+      data-section-stats={section}
+      title={`${label}: ${words.toLocaleString()} words (~${estPages} pages at ~260 words/page)`}
+      className={cn(
+        "inline-flex items-center text-[10px] font-normal text-muted-foreground/85 tabular-nums min-w-0 truncate select-none",
+        !compact && "rounded bg-muted/60 px-1.5 py-0.5"
+      )}
+    >
+      ~{estPages}{compact ? "p" : " pp"} · {words.toLocaleString()}w
+    </span>
+  );
+}
+
+/**
+ * Delhi HC Writ Petition >5-page nudge for Synopsis + List of Dates combined.
+ * Individual per-section counts now render directly next to each pane heading
+ * via PaneSectionStats.
  */
 export function SectionPageStats({ court }: { court: "wp" | "slp" }) {
   const form = useFormContext<DraftoProject>();
   const { toast } = useToast();
 
   const stats = useDerivedFormState(form, (vals) => {
-    const synWords = countWords(vals.synopsis);
-    let lodWords = 0;
-    for (const row of vals.listOfDates || []) {
-      lodWords += countWords(row?.date) + countWords(row?.event);
-    }
-    const totalWords = synWords + lodWords;
-    // Standard court double/1.5-spaced A4 pleading fits ~260 words/page
+    const totalWords =
+      wordsForSection(vals, "synopsis") + wordsForSection(vals, "listOfDates");
     const estPages = Math.round((totalWords / 260) * 10) / 10;
     const lengthyActive = !!vals.wp?.cms?.lengthySynopsis?.active;
     return {
@@ -41,39 +114,24 @@ export function SectionPageStats({ court }: { court: "wp" | "slp" }) {
     };
   });
 
-  if (stats.totalWords < 20) return null;
-
-  const showDhcNudge = court === "wp" && stats.estPages > 5 && !stats.lengthyActive;
-
-  if (showDhcNudge) {
-    return (
-      <button
-        type="button"
-        onClick={() => {
-          form.setValue("wp.cms.lengthySynopsis.active" as any, true, { shouldDirty: true });
-          toast({
-            title: "Lengthy Synopsis CM enabled",
-            description: "Added under Applications so your Synopsis & List of Dates complies with Delhi HC rules.",
-          });
-        }}
-        title={`Synopsis + List of Dates is ~${stats.estPages} pages (${stats.totalWords.toLocaleString()} words). Click to enable the Lengthy Synopsis CM.`}
-        className="inline-flex items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-400 hover:bg-amber-500/20 transition-colors cursor-pointer shrink-0 whitespace-nowrap"
-      >
-        <span>~{stats.estPages} pp</span>
-        <span>·</span>
-        <span className="underline underline-offset-2">Enable Lengthy Synopsis CM</span>
-      </button>
-    );
-  }
+  if (court !== "wp" || stats.estPages <= 5 || stats.lengthyActive) return null;
 
   return (
-    <span
-      title={`Synopsis + List of Dates: ${stats.totalWords.toLocaleString()} words (~${stats.estPages} pages)`}
-      className={cn(
-        "hidden xl:inline-flex items-center text-[10px] text-muted-foreground/80 tabular-nums shrink-0 whitespace-nowrap px-1"
-      )}
+    <button
+      type="button"
+      onClick={() => {
+        form.setValue("wp.cms.lengthySynopsis.active" as any, true, { shouldDirty: true });
+        toast({
+          title: "Lengthy Synopsis CM enabled",
+          description: "Added under Applications so your Synopsis & List of Dates complies with Delhi HC rules.",
+        });
+      }}
+      title={`Combined Synopsis + List of Dates is ~${stats.estPages} pages (${stats.totalWords.toLocaleString()} words). Click to enable the Lengthy Synopsis CM.`}
+      className="inline-flex items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-400 hover:bg-amber-500/20 transition-colors cursor-pointer shrink-0 whitespace-nowrap"
     >
-      ~{stats.estPages} pp · {stats.totalWords.toLocaleString()}w
-    </span>
+      <span>Synopsis + LoD ~{stats.estPages} pp</span>
+      <span>·</span>
+      <span className="underline underline-offset-2">Enable Lengthy Synopsis CM</span>
+    </button>
   );
 }

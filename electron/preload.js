@@ -25,6 +25,7 @@ contextBridge.exposeInMainWorld("electron", {
   revealFilePath:     (fp)        => ipcRenderer.invoke("reveal-file-path", fp),
   pickSaveFolder:     ()          => ipcRenderer.invoke("pick-save-folder"),
   pathExists:         (fp)        => ipcRenderer.invoke("path-exists", fp),
+  pathsExistBatch:    (fps)       => ipcRenderer.invoke("paths-exist-batch", fps),
   listDraftoFilesFromPath: (fp)   => ipcRenderer.invoke("list-drafto-files-from-path", fp),
 
   // Dialogs
@@ -39,6 +40,17 @@ contextBridge.exposeInMainWorld("electron", {
 
   // Utilities
   openExternal: (url) => ipcRenderer.invoke("open-external", url),
+
+  // Native spellcheck & context-menu bridge
+  onNativeContextMenu: (cb) => {
+    const h = (_e, payload) => cb(payload);
+    ipcRenderer.on("native-context-menu", h);
+    return () => ipcRenderer.removeListener("native-context-menu", h);
+  },
+  showNativeContextMenu: (payload) => ipcRenderer.invoke("show-native-context-menu", payload),
+  replaceMisspelling: (suggestion) => ipcRenderer.invoke("spellcheck-replace", suggestion),
+  addWordToDictionary: (word) => ipcRenderer.invoke("spellcheck-add-word", word),
+  contextMenuEditAction: (action) => ipcRenderer.invoke("context-menu-edit-action", action),
 
   // Mayur (Multi-LLM AI Assistant)
   aiGetKeysStatus:     ()           => ipcRenderer.invoke("ai-get-keys-status"),
@@ -108,6 +120,11 @@ contextBridge.exposeInMainWorld("electron", {
     const h = (_e, payload) => cb(payload);
     ipcRenderer.on("ocr-progress", h);
     return () => ipcRenderer.removeListener("ocr-progress", h);
+  },
+  onPdfConvertProgress: (cb) => {
+    const h = (_e, payload) => cb(payload);
+    ipcRenderer.on("pdf-convert-progress", h);
+    return () => ipcRenderer.removeListener("pdf-convert-progress", h);
   },
   getPythonDepsStatus: ()          => ipcRenderer.invoke("get-python-deps-status"),
 

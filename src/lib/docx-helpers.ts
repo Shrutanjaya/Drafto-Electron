@@ -23,6 +23,7 @@ import { appealOrderRule, appealTitle } from "./appeal/appeal-provisions";
 import { isAppeal } from "./court-family";
 import { isHeaderPlural } from "./party-grammar";
 import { cleanAnnexureTitle } from "./annexure-details";
+import { readStoredSignature } from "./signature-storage";
 
 export interface CoverPageSpacing {
   sizeHalfPt: number;
@@ -571,7 +572,9 @@ const getFiledBySignature = (isScWp = false): { data: Uint8Array; widthPx: numbe
         if (!raw) return null;
         const s = JSON.parse(raw);
         const placeSig = isScWp ? (s.scWpPlaceSignatureInPaperbook ?? s.placeSignatureInPaperbook) : s.placeSignatureInPaperbook;
-        const sigPng = isScWp ? (s.scWpAorSignaturePng || s.aorSignaturePng) : s.aorSignaturePng;
+        const aorSig = readStoredSignature("aorSignaturePng", s.aorSignaturePng);
+        const scWpSig = readStoredSignature("scWpAorSignaturePng", s.scWpAorSignaturePng) || aorSig;
+        const sigPng = isScWp ? scWpSig : aorSig;
         const sigW = isScWp ? (s.scWpAorSignatureW || s.aorSignatureW) : s.aorSignatureW;
         const sigH = isScWp ? (s.scWpAorSignatureH || s.aorSignatureH) : s.aorSignatureH;
         if (!placeSig || !sigPng || !sigW || !sigH) return null;

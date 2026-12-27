@@ -19,6 +19,7 @@ import {
   Scale,
   Landmark,
   Building2,
+  GitFork,
 } from "lucide-react";
 import {
   type ProjectCourtType,
@@ -35,6 +36,7 @@ interface ConvertProjectDialogProps {
   onOpenChange: (open: boolean) => void;
   currentCourtType?: ProjectCourtType;
   onConvert: (targetType: ProjectCourtType) => void;
+  onOpenFork?: () => void;
 }
 
 export function ConvertProjectDialog({
@@ -42,6 +44,7 @@ export function ConvertProjectDialog({
   onOpenChange,
   currentCourtType = "SLP",
   onConvert,
+  onOpenFork,
 }: ConvertProjectDialogProps) {
   const currentOption = getDocumentTypeOption(currentCourtType);
   const eligibleTargets = getSameCourtDocumentTypes(currentCourtType);
@@ -112,8 +115,8 @@ export function ConvertProjectDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-2xl">
-        <DialogHeader>
+      <DialogContent className="max-w-2xl max-h-[86vh] flex flex-col p-6 overflow-hidden">
+        <DialogHeader className="shrink-0">
           <div className="flex items-center gap-2">
             <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-primary/10 text-primary">
               <ArrowRightLeft className="h-5 w-5" />
@@ -127,7 +130,7 @@ export function ConvertProjectDialog({
           </div>
         </DialogHeader>
 
-        <div className="space-y-4 py-2">
+        <div className="space-y-4 py-2 overflow-y-auto flex-1 min-h-0 pr-1">
           {/* Current Document Summary */}
           <div className="rounded-lg border bg-muted/40 p-3">
             <div className="flex items-center justify-between">
@@ -252,10 +255,23 @@ export function ConvertProjectDialog({
           )}
         </div>
 
-        <DialogFooter className="gap-2 sm:gap-0">
+        <DialogFooter className="gap-2 sm:gap-0 shrink-0 pt-3 border-t">
           <Button variant="outline" size="sm" onClick={() => onOpenChange(false)}>
             Cancel
           </Button>
+          {eligibleTargets.length === 0 && onOpenFork && (
+            <Button
+              size="sm"
+              onClick={() => {
+                onOpenChange(false);
+                onOpenFork();
+              }}
+              className="gap-1.5 font-semibold"
+            >
+              <GitFork className="h-3.5 w-3.5" />
+              Fork to Another Court…
+            </Button>
+          )}
           {eligibleTargets.length > 0 && (
             <Button
               size="sm"

@@ -99,7 +99,7 @@ export function getMayurSectionMeta(
     case "master":
       return {
         id: "master",
-        title: "All Sections (Master Mayur)",
+        title: "All Sections",
         targetPaths: [],
       };
     case "lod":
@@ -1502,7 +1502,7 @@ export async function executeMayurTask(opts: RunMayurOptions): Promise<RunMayurR
       ok: true,
       appliedPaths: uniqueFields,
       opCount: totalOps,
-      message: `Master Mayur constructed ${uniqueSections.length} section${uniqueSections.length === 1 ? "" : "s"} (${uniqueFields.length} field${uniqueFields.length === 1 ? "" : "s"}) from your case material.`,
+      message: `Mayur drafted ${uniqueSections.length} section${uniqueSections.length === 1 ? "" : "s"} (${uniqueFields.length} field${uniqueFields.length === 1 ? "" : "s"}) from your case material.`,
       usage: masterUsage,
       sectionResults,
     };

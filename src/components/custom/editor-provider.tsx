@@ -1,6 +1,7 @@
 
 import { Editor } from "@tiptap/react";
-import { createContext, useState } from "react";
+import { createContext, useEffect, useState } from "react";
+import { ensureGlobalContextMenuRouter } from "./badhiya-context-menu";
 
 type EditorContextType = {
     activeEditor: Editor | null;
@@ -14,6 +15,10 @@ export const EditorContext = createContext<EditorContextType>({
 
 export const EditorProvider = ({ children }: { children: React.ReactNode }) => {
     const [activeEditor, setActiveEditor] = useState<Editor | null>(null);
+
+    useEffect(() => {
+        ensureGlobalContextMenuRouter();
+    }, []);
 
     return (
         <EditorContext.Provider value={{ activeEditor, setActiveEditor }}>

@@ -57,7 +57,7 @@ export function SegmentedControl<T extends string>({
               "rounded-[4px] font-medium transition-all whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
               size === "xs" ? "h-5 px-2 text-[11px] leading-none" : "h-6 px-2.5 text-xs leading-none",
               active
-                ? "bg-background text-primary shadow-xs font-semibold ring-1 ring-border/60"
+                ? "bg-background text-primary shadow-xs font-semibold ring-1 ring-primary/25 dark:bg-primary/25 dark:text-indigo-200 dark:ring-primary/50"
                 : "text-muted-foreground hover:text-foreground",
             )}
           >

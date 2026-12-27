@@ -5,11 +5,8 @@ import { useFormContext, useWatch } from "react-hook-form";
 import {
   Paperclip,
   Trash2,
-  Copy,
   Plus,
-  Upload,
   Check,
-  Pencil,
   ChevronDown,
   Eye,
   X,
@@ -22,13 +19,6 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Checkbox } from "@/components/ui/checkbox";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import {
   Tooltip,
   TooltipContent,
@@ -46,30 +36,50 @@ import { isScWpFamily } from "@/lib/court-family";
 import { factsAnnexureSentenceParts } from "@/lib/wp/wp-facts";
 import { FIND_REVEAL_EVENT, getPendingReveal } from "@/lib/find-reveal";
 
-// Auto-growing textarea for Title & Custom text
+// Auto-growing textarea for Title & Custom text (re-measures on pane resize too)
 const AutoGrowField = React.forwardRef<
   HTMLTextAreaElement,
   React.TextareaHTMLAttributes<HTMLTextAreaElement>
->(({ className, ...props }, ref) => (
-  <Textarea
-    {...props}
-    ref={(el) => {
-      if (typeof ref === "function") ref(el);
-      else if (ref) (ref as any).current = el;
-      if (el) {
-        el.style.height = "auto";
-        el.style.height = `${el.scrollHeight}px`;
+>(({ className, onInput, ...props }, ref) => {
+  const innerRef = useRef<HTMLTextAreaElement | null>(null);
+  const syncHeight = (el: HTMLTextAreaElement | null) => {
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${el.scrollHeight}px`;
+  };
+  useEffect(() => {
+    const el = innerRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    let lastWidth = el.clientWidth;
+    const ro = new ResizeObserver(() => {
+      if (!innerRef.current) return;
+      const w = innerRef.current.clientWidth;
+      if (w !== lastWidth) {
+        lastWidth = w;
+        syncHeight(innerRef.current);
       }
-    }}
-    rows={1}
-    onInput={(e) => {
-      const t = e.currentTarget;
-      t.style.height = "auto";
-      t.style.height = `${t.scrollHeight}px`;
-    }}
-    className={cn("min-h-0 resize-none overflow-hidden py-1 leading-snug", className)}
-  />
-));
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  return (
+    <Textarea
+      {...props}
+      ref={(el) => {
+        innerRef.current = el;
+        if (typeof ref === "function") ref(el);
+        else if (ref) (ref as any).current = el;
+        syncHeight(el);
+      }}
+      rows={1}
+      onInput={(e) => {
+        syncHeight(e.currentTarget);
+        onInput?.(e);
+      }}
+      className={cn("min-h-0 resize-none overflow-hidden py-1 leading-snug", className)}
+    />
+  );
+});
 AutoGrowField.displayName = "AutoGrowField";
 
 function CollyConstituentsInline({
@@ -130,11 +140,13 @@ function CollyConstituentsInline({
                     type="button"
                     onClick={() => pick(i)}
                     className={cn(
-                      "rounded p-0.5 text-muted-foreground hover:bg-muted transition-colors",
-                      has && "text-primary font-bold"
+                      "rounded p-0.5 transition-colors cursor-pointer",
+                      has
+                        ? "text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 hover:bg-emerald-500/20"
+                        : "text-muted-foreground hover:bg-muted"
                     )}
                   >
-                    <Upload className="h-2.5 w-2.5" />
+                    <Paperclip className="h-2.5 w-2.5" />
                   </button>
                 </TooltipTrigger>
                 <TooltipContent side="top">
@@ -205,20 +217,26 @@ function InlineAnnexureCard({
   const showAdCheckbox = !isWp && !isOa && !isScWp;
   const showCollyCheckbox = isWp;
 
-  // Blank annexures start in editable state; filled ones collapse to compact view
-  const [isEditing, setIsEditing] = useState<boolean>(() => !annex.title || !annex.title.trim());
-
-  const [showCustomText, setShowCustomText] = useState(
-    () => Boolean(annex.customText && annex.customText.trim())
-  );
+  // Blank annexures start in editable state; filled ones collapse to compact 1-line summary
+  const startedBlankRef = useRef<boolean>(!annex.title || !annex.title.trim());
+  const [isEditing, setIsEditing] = useState<boolean>(() => startedBlankRef.current);
   const [showCollySection, setShowCollySection] = useState(
     () => Boolean(annex.isColly)
   );
 
+  const titleInputRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const typedFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const basePath = `${rowsName}.${lodIndex}.annexures.${annexIndex}`;
+
+  // Auto-focus description when a brand-new blank annexure card opens
+  useEffect(() => {
+    if (startedBlankRef.current && isEditing) {
+      startedBlankRef.current = false;
+      setTimeout(() => titleInputRef.current?.focus(), 0);
+    }
+  }, [isEditing]);
 
   // If Find & Replace targets a field inside this annexure, auto-open into edit mode
   useEffect(() => {
@@ -237,9 +255,80 @@ function InlineAnnexureCard({
   const filePathVal = form.watch(`${basePath}.filePath` as any);
   const typedFileVal = form.watch(`${basePath}.typedOrTranslatedFile` as any);
   const typedFilePathVal = form.watch(`${basePath}.typedOrTranslatedFilePath` as any);
-  const copyTypeVal = form.watch(`${basePath}.copyType` as any);
-  const showTypedUpload =
-    copyTypeVal === "true and typed copy" || copyTypeVal === "true and translated copy";
+  const copyTypeVal = (form.watch(`${basePath}.copyType` as any) as string) || "true copy";
+
+  const hasTrue =
+    copyTypeVal === "true copy" ||
+    copyTypeVal === "true and typed copy" ||
+    copyTypeVal === "true and translated copy";
+  const hasTyped = copyTypeVal === "typed copy" || copyTypeVal === "true and typed copy";
+  const hasTranslated =
+    copyTypeVal === "translated copy" || copyTypeVal === "true and translated copy";
+  const showTypedUpload = hasTrue && (hasTyped || hasTranslated);
+
+  const setCopyType = (next: string) => {
+    form.setValue(`${basePath}.copyType` as any, next, { shouldDirty: true, shouldTouch: true });
+  };
+
+  const togglePill = (pill: "true" | "typed" | "translated") => {
+    const curMainFile = form.getValues(`${basePath}.file` as any);
+    const curMainPath = form.getValues(`${basePath}.filePath` as any);
+    const curTypedFile = form.getValues(`${basePath}.typedOrTranslatedFile` as any);
+    const curTypedPath = form.getValues(`${basePath}.typedOrTranslatedFilePath` as any);
+
+    if (pill === "true") {
+      if (hasTrue) {
+        if (hasTyped || hasTranslated) {
+          // Switching from paired (True + Typed/Translated) -> single Typed/Translated:
+          // promote the secondary Typed/Translated PDF into the primary slot and clear the secondary slot
+          // so the surviving pill displays its own PDF and no orphaned second PDF lingers.
+          setCopyType(hasTyped ? "typed copy" : "translated copy");
+          form.setValue(`${basePath}.file` as any, curTypedFile ?? null, { shouldDirty: true });
+          form.setValue(`${basePath}.filePath` as any, curTypedPath || "", { shouldDirty: true });
+          form.setValue(`${basePath}.typedOrTranslatedFile` as any, null, { shouldDirty: true });
+          form.setValue(`${basePath}.typedOrTranslatedFilePath` as any, "", { shouldDirty: true });
+        }
+        // Cannot turn off the sole active pill
+      } else {
+        if (hasTyped || hasTranslated) {
+          // Switching from single Typed/Translated -> paired (True + Typed/Translated):
+          // move the existing Typed/Translated PDF from main into the secondary slot so it stays
+          // attached to Typed/Translated while the newly added True pill starts empty.
+          setCopyType(hasTyped ? "true and typed copy" : "true and translated copy");
+          if (curMainFile instanceof File || curMainPath) {
+            form.setValue(`${basePath}.typedOrTranslatedFile` as any, curMainFile ?? null, { shouldDirty: true });
+            form.setValue(`${basePath}.typedOrTranslatedFilePath` as any, curMainPath || "", { shouldDirty: true });
+            form.setValue(`${basePath}.file` as any, null, { shouldDirty: true });
+            form.setValue(`${basePath}.filePath` as any, "", { shouldDirty: true });
+          }
+        } else {
+          setCopyType("true copy");
+        }
+      }
+    } else if (pill === "typed") {
+      if (hasTyped) {
+        if (hasTrue) {
+          // Paired (True + Typed) -> True only: clear secondary Typed slot cleanly
+          setCopyType("true copy");
+          form.setValue(`${basePath}.typedOrTranslatedFile` as any, null, { shouldDirty: true });
+          form.setValue(`${basePath}.typedOrTranslatedFilePath` as any, "", { shouldDirty: true });
+        }
+      } else {
+        setCopyType(hasTrue ? "true and typed copy" : "typed copy");
+      }
+    } else {
+      if (hasTranslated) {
+        if (hasTrue) {
+          // Paired (True + Translated) -> True only: clear secondary Translated slot cleanly
+          setCopyType("true copy");
+          form.setValue(`${basePath}.typedOrTranslatedFile` as any, null, { shouldDirty: true });
+          form.setValue(`${basePath}.typedOrTranslatedFilePath` as any, "", { shouldDirty: true });
+        }
+      } else {
+        setCopyType(hasTrue ? "true and translated copy" : "translated copy");
+      }
+    }
+  };
 
   const hasMainFile = fileVal instanceof File || !!filePathVal;
   const mainFileName = fileVal instanceof File ? fileVal.name : (filePathVal ? String(filePathVal).split(/[\\/]/).pop() : "");
@@ -289,8 +378,37 @@ function InlineAnnexureCard({
 
   const handleDetachMain = (e: React.MouseEvent) => {
     e.stopPropagation();
-    form.setValue(`${basePath}.file` as any, undefined, { shouldDirty: true });
-    form.setValue(`${basePath}.filePath` as any, undefined, { shouldDirty: true });
+    form.setValue(`${basePath}.file` as any, null, { shouldDirty: true });
+    form.setValue(`${basePath}.filePath` as any, "", { shouldDirty: true });
+  };
+
+  const handleDetachTyped = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    form.setValue(`${basePath}.typedOrTranslatedFile` as any, null, { shouldDirty: true });
+    form.setValue(`${basePath}.typedOrTranslatedFilePath` as any, "", { shouldDirty: true });
+  };
+
+  const isAdChecked = !!form.watch(`${basePath}.isAdditionalDocument` as any);
+  const isIoChecked = !!form.watch(`${basePath}.isImpugnedOrder` as any);
+  const isCollyChecked = !!form.watch(`${basePath}.isColly` as any);
+  const typedSlotLabel = hasTranslated ? "Translated" : "Typed";
+
+  const handleCardKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.key !== "Escape") return;
+    if (e.defaultPrevented) return;
+    e.stopPropagation();
+    const cur = form.getValues(basePath as any) || {};
+    const hasContent =
+      Boolean((cur.title || "").trim()) ||
+      Boolean(cur.file instanceof File || cur.filePath) ||
+      Boolean(cur.typedOrTranslatedFile instanceof File || cur.typedOrTranslatedFilePath) ||
+      Boolean((cur.customText || "").trim()) ||
+      Boolean(Array.isArray(cur.collyDocuments) && cur.collyDocuments.length > 0);
+    if (!hasContent) {
+      onRemove();
+    } else {
+      setIsEditing(false);
+    }
   };
 
   // Render the formatted sentence parts for the collapsed preview card
@@ -298,17 +416,19 @@ function InlineAnnexureCard({
     ? factsAnnexureSentenceParts(pNumber, annex, annexPrefix)
     : { label: `Annexure ${annexPrefix}-?`, rest: ` is a ${annex.copyType || "true copy"} of ${annex.title || "[description]"}` };
 
-  // ── 1. ULTRA-COMPACT COLLAPSED CARD ─────────────────────────────────────────
+  // ── 1. ULTRA-COMPACT COLLAPSED 1-LINE SUMMARY (click to edit) ───────────────
   if (!isEditing) {
     return (
       <>
+      <TooltipProvider delayDuration={200}>
       <div
         onClick={() => setIsEditing(true)}
         onDragOver={(e) => { e.preventDefault(); setIsDraggingPdf(true); }}
         onDragLeave={() => setIsDraggingPdf(false)}
         onDrop={handleDropPdf}
+        data-testid={`annex-summary-${annexIndex}`}
         className={cn(
-          "group/annex-preview relative flex items-start justify-between px-1 py-0.5 rounded border transition-colors text-[11px] leading-snug select-text cursor-pointer",
+          "group/annex-preview relative flex items-start justify-between gap-1 px-1.5 py-0.5 rounded border transition-colors text-[11px] leading-snug select-text cursor-pointer",
           isDraggingPdf
             ? "border-primary bg-primary/10 ring-1 ring-primary"
             : "bg-muted/30 hover:bg-muted/60 border-border/40 hover:border-border/70"
@@ -323,74 +443,225 @@ function InlineAnnexureCard({
             {sentenceParts.rest}
           </span>
 
-          {/* Micro PDF Attachment Indicator */}
-          {hasMainFile ? (
-            <span className="inline-flex items-center gap-0.5 ml-1.5 align-middle">
-              <TooltipProvider delayDuration={200}>
+          {/* Compact green paperclip + preview (no fixed filename pill!) */}
+          <span className="inline-flex items-center gap-0.5 ml-1.5 align-middle">
+            {hasMainFile ? (
+              <>
                 <Tooltip>
                   <TooltipTrigger asChild>
-                    <span className="inline-flex items-center gap-0.5 text-[9px] text-green-700 dark:text-green-300 font-medium bg-green-500/10 px-1 py-0 rounded border border-green-500/20 max-w-[100px] truncate">
-                      <Paperclip className="h-2.5 w-2.5 shrink-0" />
-                      <span className="truncate">{mainFileName}</span>
+                    <span className="inline-flex items-center justify-center h-4 w-4 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border border-emerald-500/30">
+                      <Paperclip className="h-2.5 w-2.5" />
                     </span>
                   </TooltipTrigger>
                   <TooltipContent side="top">
-                    <p>Attached PDF: {mainFileName}</p>
+                    <p>{mainFileName}</p>
                   </TooltipContent>
                 </Tooltip>
-              </TooltipProvider>
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setPreviewTarget({
-                    title: `${sentenceParts.label} — ${annex.title || mainFileName}`,
-                    file: fileVal instanceof File ? fileVal : null,
-                    filePath: filePathVal || null,
-                  });
-                }}
-                title="Quick-preview PDF"
-                className="inline-flex items-center justify-center rounded p-0.5 text-muted-foreground hover:text-primary hover:bg-muted cursor-pointer"
-              >
-                <Eye className="h-2.5 w-2.5" />
-              </button>
-            </span>
-          ) : !annex.isColly ? (
-            <span
-              className="inline-flex items-center text-[9px] font-medium text-amber-700 dark:text-amber-400 bg-amber-500/10 px-1 py-0 rounded border border-amber-500/25 ml-1.5 align-middle"
-              title="No PDF attached — click to edit or drop a PDF here"
-            >
-              No PDF
-            </span>
-          ) : null}
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setPreviewTarget({
+                      title: `${sentenceParts.label} — ${annex.title || mainFileName}`,
+                      file: fileVal instanceof File ? fileVal : null,
+                      filePath: filePathVal || null,
+                    });
+                  }}
+                  title={`Preview ${mainFileName}`}
+                  className="inline-flex items-center justify-center h-4 w-4 rounded text-muted-foreground hover:text-primary hover:bg-muted cursor-pointer"
+                >
+                  <Eye className="h-2.5 w-2.5" />
+                </button>
+              </>
+            ) : !annex.isColly ? (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <span className="inline-flex items-center justify-center h-4 w-4 rounded bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/25">
+                    <Paperclip className="h-2.5 w-2.5 opacity-60" />
+                  </span>
+                </TooltipTrigger>
+                <TooltipContent side="top">
+                  <p>No PDF attached — click to edit or drop a PDF here</p>
+                </TooltipContent>
+              </Tooltip>
+            ) : null}
 
-          {/* Micro AD / IO Badges */}
+            {/* Secondary Typed/Translated compact icon when paired */}
+            {showTypedUpload && (
+              hasTypedFile ? (
+                <>
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <span className="inline-flex items-center justify-center h-4 px-1 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border border-emerald-500/30 text-[9px] font-semibold gap-0.5">
+                        <Paperclip className="h-2.5 w-2.5" />
+                        <span>{hasTranslated ? "Tr" : "Ty"}</span>
+                      </span>
+                    </TooltipTrigger>
+                    <TooltipContent side="top">
+                      <p>{typedSlotLabel} copy: {typedFileName}</p>
+                    </TooltipContent>
+                  </Tooltip>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setPreviewTarget({
+                        title: `${sentenceParts.label} (${typedSlotLabel} Copy) — ${annex.title || typedFileName}`,
+                        file: typedFileVal instanceof File ? typedFileVal : null,
+                        filePath: typedFilePathVal || null,
+                      });
+                    }}
+                    title={`Preview ${typedSlotLabel.toLowerCase()} copy: ${typedFileName}`}
+                    className="inline-flex items-center justify-center h-4 w-4 rounded text-muted-foreground hover:text-primary hover:bg-muted cursor-pointer"
+                  >
+                    <Eye className="h-2.5 w-2.5" />
+                  </button>
+                </>
+              ) : (
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <span className="inline-flex items-center justify-center h-4 px-1 rounded bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/25 text-[9px] font-medium">
+                      {hasTranslated ? "Tr?" : "Ty?"}
+                    </span>
+                  </TooltipTrigger>
+                  <TooltipContent side="top">
+                    <p>No {typedSlotLabel.toLowerCase()} copy PDF attached</p>
+                  </TooltipContent>
+                </Tooltip>
+              )
+            )}
+          </span>
+
+          {/* Micro AD / IO / Colly Badges */}
           {annex.isAdditionalDocument && (
-            <span className="inline-flex items-center text-[9px] font-semibold text-amber-700 dark:text-amber-300 bg-amber-500/10 px-1 py-0 rounded border border-amber-500/20 ml-1.5 align-middle">
+            <span className="inline-flex items-center text-[9px] font-semibold text-amber-700 dark:text-amber-300 bg-amber-500/10 px-1 py-0 rounded border border-amber-500/20 ml-1 align-middle">
               AD
             </span>
           )}
           {annex.isImpugnedOrder && (
-            <span className="inline-flex items-center text-[9px] font-semibold text-blue-700 dark:text-blue-300 bg-blue-500/10 px-1 py-0 rounded border border-blue-500/20 ml-1.5 align-middle">
+            <span className="inline-flex items-center text-[9px] font-semibold text-blue-700 dark:text-blue-300 bg-blue-500/10 px-1 py-0 rounded border border-blue-500/20 ml-1 align-middle">
               IO
+            </span>
+          )}
+          {annex.isColly && (
+            <span className="inline-flex items-center text-[9px] font-semibold text-indigo-700 dark:text-indigo-300 bg-indigo-500/10 px-1 py-0 rounded border border-indigo-500/20 ml-1 align-middle">
+              Colly
             </span>
           )}
         </div>
       </div>
+      </TooltipProvider>
       <PdfPreviewModal target={previewTarget} onClose={() => setPreviewTarget(null)} />
       </>
     );
   }
 
-  // ── 2. ULTRA-COMPACT EDITABLE CARD ──────────────────────────────────────────
+  // ── 2. NATURAL-SENTENCE EXPANDED EDIT CARD ──────────────────────────────────
+  // Order: [AD/IO] [A-1] is a [True 📎👁×] [Typed] [Translated] copy of [Description] dated [Date] [Optional text]
+  const { ref: titleRegisterRef, ...titleRegisterRest } = form.register(`${basePath}.title` as any);
+
+  const renderCopyPill = (
+    pill: "true" | "typed" | "translated",
+    label: string,
+    active: boolean,
+    slot: "main" | "typed"
+  ) => {
+    const isMainSlot = slot === "main";
+    const attached = isMainSlot ? hasMainFile : hasTypedFile;
+    const fname = isMainSlot ? mainFileName : typedFileName;
+    const onPick = isMainSlot ? handlePickMain : handlePickTyped;
+    const onDetach = isMainSlot ? handleDetachMain : handleDetachTyped;
+    const onPreview = () =>
+      setPreviewTarget({
+        title: isMainSlot
+          ? `${sentenceParts.label} — ${annex.title || fname}`
+          : `${sentenceParts.label} (${label} Copy) — ${annex.title || fname}`,
+        file: (isMainSlot ? fileVal : typedFileVal) instanceof File ? (isMainSlot ? fileVal : typedFileVal) : null,
+        filePath: (isMainSlot ? filePathVal : typedFilePathVal) || null,
+      });
+
+    return (
+      <div
+        key={pill}
+        data-testid={`copy-pill-${pill}`}
+        className={cn(
+          "inline-flex items-center h-6 rounded border text-[11px] transition-colors overflow-hidden shrink-0",
+          active
+            ? "border-primary/45 bg-primary/10 text-primary font-medium"
+            : "border-border/70 bg-background text-muted-foreground hover:text-foreground hover:bg-muted/60"
+        )}
+      >
+        <button
+          type="button"
+          aria-pressed={active}
+          onClick={() => togglePill(pill)}
+          className="px-1.5 h-full inline-flex items-center cursor-pointer"
+          title={active ? `Remove "${label}"` : `Include "${label}"`}
+        >
+          {label}
+        </button>
+
+        {active && (
+          <>
+            <span className="w-px h-3 bg-primary/25" />
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <button
+                  type="button"
+                  onClick={onPick}
+                  data-testid={`copy-pill-${pill}-clip`}
+                  className={cn(
+                    "px-1 h-full inline-flex items-center justify-center transition-colors cursor-pointer",
+                    attached
+                      ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/25"
+                      : "text-muted-foreground hover:text-primary hover:bg-primary/10"
+                  )}
+                >
+                  <Paperclip className="h-3 w-3" />
+                </button>
+              </TooltipTrigger>
+              <TooltipContent side="top">
+                <p>{attached ? `${fname} (click to replace)` : `Attach ${label} Copy PDF`}</p>
+              </TooltipContent>
+            </Tooltip>
+
+            {attached && (
+              <>
+                <button
+                  type="button"
+                  onClick={onPreview}
+                  title={`Preview ${fname}`}
+                  className="px-1 h-full inline-flex items-center justify-center text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/20 cursor-pointer"
+                >
+                  <Eye className="h-3 w-3" />
+                </button>
+                <button
+                  type="button"
+                  onClick={onDetach}
+                  title={`Detach ${fname}`}
+                  className="px-1 h-full inline-flex items-center justify-center text-muted-foreground hover:text-destructive hover:bg-destructive/10 cursor-pointer"
+                >
+                  <X className="h-2.5 w-2.5" />
+                </button>
+              </>
+            )}
+          </>
+        )}
+      </div>
+    );
+  };
+
   return (
     <>
+    <TooltipProvider delayDuration={200}>
     <div
+      onKeyDown={handleCardKeyDown}
       onDragOver={(e) => { e.preventDefault(); setIsDraggingPdf(true); }}
       onDragLeave={() => setIsDraggingPdf(false)}
       onDrop={handleDropPdf}
+      data-testid={`annex-card-edit-${annexIndex}`}
       className={cn(
-        "group/annex relative rounded border bg-card px-1.5 py-1 shadow-xs transition-all focus-within:border-primary/60",
+        "group/annex relative rounded-md border bg-card px-2 py-1.5 shadow-xs transition-all focus-within:border-primary/60",
         isDraggingPdf ? "border-primary bg-primary/5 ring-1 ring-primary" : "border-primary/40"
       )}
     >
@@ -425,261 +696,166 @@ function InlineAnnexureCard({
         }}
       />
 
-      <div className="flex flex-wrap items-center gap-1 text-[11px]">
-        {/* Reorder Buttons */}
-        {(!isFirst || !isLast) && (
-          <div className="flex flex-col -space-y-1 mr-0.5">
-            <button
-              type="button"
-              disabled={isFirst}
-              onClick={onMoveUp}
-              title="Move up"
-              className={cn(
-                "p-0.5 text-[8px] text-muted-foreground hover:text-foreground disabled:opacity-20",
-                isFirst && "pointer-events-none"
-              )}
-            >
-              ▲
-            </button>
-            <button
-              type="button"
-              disabled={isLast}
-              onClick={onMoveDown}
-              title="Move down"
-              className={cn(
-                "p-0.5 text-[8px] text-muted-foreground hover:text-foreground disabled:opacity-20",
-                isLast && "pointer-events-none"
-              )}
-            >
-              ▼
-            </button>
-          </div>
+      {/* Natural Sentence Flow */}
+      <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+        {showAdCheckbox && (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <label className="inline-flex items-center gap-1 cursor-pointer text-[10px] font-medium text-muted-foreground hover:text-foreground shrink-0">
+                <Checkbox
+                  checked={isAdChecked}
+                  onCheckedChange={(checked) =>
+                    form.setValue(`${basePath}.isAdditionalDocument` as any, !!checked, { shouldDirty: true })
+                  }
+                  className="h-3.5 w-3.5"
+                />
+                <span>AD</span>
+              </label>
+            </TooltipTrigger>
+            <TooltipContent side="top">
+              <p>Additional Document — not before the court below (sorts to end)</p>
+            </TooltipContent>
+          </Tooltip>
         )}
 
-        {/* Annexure Number Badge */}
-        <span className="inline-flex items-center font-semibold text-primary px-1 py-0 rounded bg-primary/10 text-[10px] whitespace-nowrap">
+        {showIoCheckbox && (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <label className="inline-flex items-center gap-1 cursor-pointer text-[10px] font-medium text-muted-foreground hover:text-foreground shrink-0">
+                <Checkbox
+                  checked={isIoChecked}
+                  onCheckedChange={(checked) =>
+                    form.setValue(`${basePath}.isImpugnedOrder` as any, !!checked, { shouldDirty: true })
+                  }
+                  className="h-3.5 w-3.5"
+                />
+                <span>IO</span>
+              </label>
+            </TooltipTrigger>
+            <TooltipContent side="top">
+              <p>Impugned Order — sorts to front as {annexPrefix}-1</p>
+            </TooltipContent>
+          </Tooltip>
+        )}
+
+        <span className="inline-flex items-center font-semibold text-primary px-1.5 py-0.5 rounded bg-primary/10 text-[10px] leading-none whitespace-nowrap shrink-0">
           {annexPrefix}-{pNumber !== undefined ? pNumber : "—"}
         </span>
 
-        <span className="text-muted-foreground text-[11px]">is a</span>
+        <span className="text-muted-foreground text-[11px] shrink-0">is a</span>
 
-        {/* Copy Type Select */}
-        <Select
-          value={copyTypeVal || "true copy"}
-          onValueChange={(val) => form.setValue(`${basePath}.copyType` as any, val, { shouldDirty: true })}
-        >
-          <SelectTrigger className="h-5 w-auto min-w-[110px] text-[11px] px-1.5 bg-background border-input/80">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="true copy" className="text-xs">true copy</SelectItem>
-            <SelectItem value="typed copy" className="text-xs">typed copy</SelectItem>
-            <SelectItem value="true and typed copy" className="text-xs">true and typed copy</SelectItem>
-            <SelectItem value="translated copy" className="text-xs">translated copy</SelectItem>
-            <SelectItem value="true and translated copy" className="text-xs">true and translated copy</SelectItem>
-          </SelectContent>
-        </Select>
+        {/* Multi-select Copy-Type Pills with embedded Clip + Preview + Detach */}
+        <div className="inline-flex flex-wrap items-center gap-1 shrink-0">
+          {renderCopyPill("true", "True", hasTrue, "main")}
+          {renderCopyPill("typed", "Typed", hasTyped, hasTrue ? "typed" : "main")}
+          {renderCopyPill("translated", "Translated", hasTranslated, hasTrue ? "typed" : "main")}
+        </div>
 
-        <span className="text-muted-foreground text-[11px]">of</span>
+        <span className="text-muted-foreground text-[11px] shrink-0">copy of</span>
 
-        {/* Title / Description Field */}
-        <div className="flex-1 min-w-[150px]">
+        <div className="flex-1 min-w-[160px]">
           <AutoGrowField
-            {...form.register(`${basePath}.title` as any)}
-            placeholder="Description of document"
-            className="text-[11px] h-5 py-0 px-1.5 bg-background border-input/80 font-normal"
+            {...titleRegisterRest}
+            ref={(el) => {
+              titleRegisterRef(el);
+              titleInputRef.current = el;
+            }}
+            placeholder="e.g. FIR No. 1/2026"
+            className="text-[11px] min-h-[24px] py-0.5 px-1.5 bg-background border-input/80 font-normal"
           />
         </div>
 
-        <span className="text-muted-foreground text-[11px]">dated</span>
+        <span className="text-muted-foreground text-[11px] shrink-0">dated</span>
 
-        {/* Document Date */}
         <Input
           {...form.register(`${basePath}.date` as any)}
-          placeholder="Date"
-          className="h-5 w-20 text-[11px] px-1.5 bg-background border-input/80"
+          placeholder="dd.mm.yyyy"
+          className="h-6 w-[86px] shrink-0 text-[11px] px-1.5 bg-background border-input/80"
         />
 
-        {/* PDF Attachment Icon & Tooltip */}
-        <TooltipProvider delayDuration={200}>
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <button
-                type="button"
-                onClick={handlePickMain}
-                className={cn(
-                  "p-0.5 rounded border transition-colors flex items-center gap-0.5 text-[10px]",
-                  hasMainFile
-                    ? "bg-green-500/10 border-green-500/40 text-green-700 dark:text-green-300 hover:bg-green-500/20"
-                    : "border-border/60 text-muted-foreground hover:bg-muted hover:text-foreground"
-                )}
-              >
-                <Paperclip className="h-3 w-3" />
-                {hasMainFile && (
-                  <span className="text-[9px] max-w-[70px] truncate hidden sm:inline">
-                    {mainFileName}
-                  </span>
-                )}
-              </button>
-            </TooltipTrigger>
-            <TooltipContent side="top">
-              <p>{hasMainFile ? `Attached: ${mainFileName}` : "Attach PDF file (or drag & drop)"}</p>
-            </TooltipContent>
-          </Tooltip>
-        </TooltipProvider>
-
-        {hasMainFile && (
-          <>
-            <button
-              type="button"
-              onClick={() =>
-                setPreviewTarget({
-                  title: `${sentenceParts.label} — ${annex.title || mainFileName}`,
-                  file: fileVal instanceof File ? fileVal : null,
-                  filePath: filePathVal || null,
-                })
-              }
-              title="Preview PDF inside Drafto"
-              className="p-0.5 rounded border border-border/60 text-muted-foreground hover:text-primary hover:bg-muted cursor-pointer"
-            >
-              <Eye className="h-3 w-3" />
-            </button>
-            <button
-              type="button"
-              onClick={handleDetachMain}
-              title="Detach PDF"
-              className="p-0.5 rounded border border-border/60 text-muted-foreground hover:text-destructive hover:bg-destructive/10 cursor-pointer"
-            >
-              <X className="h-3 w-3" />
-            </button>
-          </>
-        )}
-
-        {/* Typed / Translated PDF Attachment */}
-        {showTypedUpload && (
-          <TooltipProvider delayDuration={200}>
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <button
-                  type="button"
-                  onClick={handlePickTyped}
-                  className={cn(
-                    "p-0.5 rounded border transition-colors flex items-center gap-0.5 text-[9px]",
-                    hasTypedFile
-                      ? "bg-blue-500/10 border-blue-500/40 text-blue-700 dark:text-blue-300 hover:bg-blue-500/20"
-                      : "border-border/60 text-muted-foreground hover:bg-muted hover:text-foreground"
-                  )}
-                >
-                  <Upload className="h-3 w-3" />
-                  <span>Typed</span>
-                </button>
-              </TooltipTrigger>
-              <TooltipContent side="top">
-                <p>{hasTypedFile ? `Attached typed/translated: ${typedFileName}` : "Attach typed/translated PDF"}</p>
-              </TooltipContent>
-            </Tooltip>
-          </TooltipProvider>
-        )}
-
-        {/* AD Checkbox */}
-        {showAdCheckbox && (
-          <label className="flex items-center gap-0.5 text-[10px] text-muted-foreground cursor-pointer select-none px-0.5 py-0 rounded hover:bg-muted/40">
-            <Checkbox
-              checked={form.watch(`${basePath}.isAdditionalDocument` as any)}
-              onCheckedChange={(checked) =>
-                form.setValue(`${basePath}.isAdditionalDocument` as any, !!checked, { shouldDirty: true })
-              }
-              className="h-3 w-3"
-            />
-            <span title="To be checked if this annexure was not before the court below">AD</span>
-          </label>
-        )}
-
-        {/* IO Checkbox */}
-        {showIoCheckbox && (
-          <label className="flex items-center gap-0.5 text-[10px] text-muted-foreground cursor-pointer select-none px-0.5 py-0 rounded hover:bg-muted/40">
-            <Checkbox
-              checked={form.watch(`${basePath}.isImpugnedOrder` as any)}
-              onCheckedChange={(checked) =>
-                form.setValue(`${basePath}.isImpugnedOrder` as any, !!checked, { shouldDirty: true })
-              }
-              className="h-3 w-3"
-            />
-            <span title="Mark as an Impugned Order (sorts to front)">IO</span>
-          </label>
-        )}
-
-        {/* Colly Checkbox */}
-        {showCollyCheckbox && (
-          <label className="flex items-center gap-0.5 text-[10px] text-muted-foreground cursor-pointer select-none px-0.5 py-0 rounded hover:bg-muted/40">
-            <Checkbox
-              checked={form.watch(`${basePath}.isColly` as any)}
-              onCheckedChange={(checked) => {
-                form.setValue(`${basePath}.isColly` as any, !!checked, { shouldDirty: true });
-                setShowCollySection(!!checked);
-              }}
-              className="h-3 w-3"
-            />
-            <span title="Clubs multiple documents collectively under one annexure number">Colly</span>
-          </label>
-        )}
-
-        {/* Toggle Custom Rider Button */}
-        <button
-          type="button"
-          onClick={() => setShowCustomText((prev) => !prev)}
-          className={cn(
-            "text-[9px] px-1 py-0 rounded border border-dashed transition-colors",
-            showCustomText || (annex.customText && annex.customText.trim())
-              ? "bg-accent/30 text-accent-foreground border-accent font-medium"
-              : "border-border/60 text-muted-foreground hover:text-foreground"
-          )}
-          title="Add custom trailing text or rider to the annexure sentence"
-        >
-          {showCustomText ? "rider ▲" : "+ rider"}
-        </button>
-
-        {/* Green Tick Button to Collapse */}
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          onClick={() => setIsEditing(false)}
-          className="h-5 w-5 p-0 rounded-full bg-green-500/10 hover:bg-green-500/20 text-green-600 dark:text-green-400 border-green-500/40 hover:border-green-500 transition-colors ml-auto"
-          title="Done editing — collapse to sentence view"
-        >
-          <Check className="h-3 w-3 stroke-[2.5]" />
-        </Button>
-
-        {/* Delete Annexure Action */}
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          onClick={onRemove}
-          className="h-5 w-5 text-muted-foreground hover:text-destructive transition-colors"
-          title="Delete annexure"
-        >
-          <Trash2 className="h-3 w-3" />
-        </Button>
-      </div>
-
-      {/* Expandable Custom Rider Textarea */}
-      {showCustomText && (
-        <div className="mt-1 pt-0.5 border-t border-dashed border-border/50">
+        <div className="flex-1 min-w-[110px]">
           <AutoGrowField
             {...form.register(`${basePath}.customText` as any)}
-            placeholder="Custom text (e.g., '(marked as Exhibit P-3 before the Trial Court)')"
-            className="text-[11px] h-5 py-0 px-1.5 bg-background border-input/60 text-muted-foreground italic"
+            placeholder="Optional text"
+            className="text-[11px] min-h-[24px] py-0.5 px-1.5 bg-background border-input/60 text-muted-foreground"
           />
         </div>
-      )}
+      </div>
+
+      {/* Quiet Footer Micro-Bar: Colly (WP), Reorder, Done, Delete */}
+      <div className="mt-1.5 pt-1 border-t border-border/40 flex items-center justify-between gap-1.5 text-[10px]">
+        <div className="flex items-center gap-2">
+          {(!isFirst || !isLast) && (
+            <div className="inline-flex items-center gap-0.5">
+              <button
+                type="button"
+                disabled={isFirst}
+                onClick={onMoveUp}
+                title="Move annexure up"
+                className={cn(
+                  "h-5 px-1 rounded border border-border/60 text-[9px] text-muted-foreground hover:text-foreground hover:bg-muted disabled:opacity-25 cursor-pointer",
+                  isFirst && "pointer-events-none"
+                )}
+              >
+                ▲
+              </button>
+              <button
+                type="button"
+                disabled={isLast}
+                onClick={onMoveDown}
+                title="Move annexure down"
+                className={cn(
+                  "h-5 px-1 rounded border border-border/60 text-[9px] text-muted-foreground hover:text-foreground hover:bg-muted disabled:opacity-25 cursor-pointer",
+                  isLast && "pointer-events-none"
+                )}
+              >
+                ▼
+              </button>
+            </div>
+          )}
+          {showCollyCheckbox && (
+            <label className="inline-flex items-center gap-1 cursor-pointer text-[10px] text-muted-foreground hover:text-foreground">
+              <Checkbox
+                checked={isCollyChecked}
+                onCheckedChange={(checked) => {
+                  form.setValue(`${basePath}.isColly` as any, !!checked, { shouldDirty: true });
+                  setShowCollySection(!!checked);
+                }}
+                className="h-3 w-3"
+              />
+              <span>Colly</span>
+            </label>
+          )}
+        </div>
+
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            onClick={() => setIsEditing(false)}
+            className="inline-flex items-center gap-0.5 h-5 px-2 rounded border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 font-medium transition-colors cursor-pointer"
+            title="Done editing (Esc)"
+          >
+            <Check className="h-2.5 w-2.5 stroke-[2.5]" />
+            <span>Done</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onRemove}
+            className="inline-flex items-center justify-center h-5 w-5 rounded text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors cursor-pointer"
+            title="Delete annexure"
+          >
+            <Trash2 className="h-3 w-3" />
+          </button>
+        </div>
+      </div>
 
       {/* Colly Sub-Documents */}
       {showCollyCheckbox && showCollySection && (
         <CollyConstituentsInline lodIndex={lodIndex} annexIndex={annexIndex} rowsName={rowsName} />
       )}
     </div>
+    </TooltipProvider>
     <PdfPreviewModal target={previewTarget} onClose={() => setPreviewTarget(null)} />
     </>
   );
@@ -741,7 +917,9 @@ export function AddAnnexureButton({
 
   const handleAddBlank = () => {
     const cur = form.getValues(`${rowsName}.${lodIndex}.annexures` as any) || [];
-    const blank = annexureSchema.parse({});
+    const parentDateRaw = form.getValues(`${rowsName}.${lodIndex}.date` as any);
+    const parentDate = typeof parentDateRaw === "string" ? parentDateRaw.trim() : "";
+    const blank = annexureSchema.parse(parentDate ? { date: parentDate } : {});
     form.setValue(`${rowsName}.${lodIndex}.annexures` as any, [...cur, blank], {
       shouldDirty: true,
       shouldTouch: true,
@@ -751,40 +929,41 @@ export function AddAnnexureButton({
   return (
     <div className={cn(
       "flex items-center justify-center pt-0.5",
-      !hasAnnexures ? "opacity-40 hover:opacity-100 transition-opacity" : "opacity-80 hover:opacity-100"
+      !hasAnnexures ? "opacity-75 hover:opacity-100 transition-opacity" : "opacity-90 hover:opacity-100"
     )}>
       {cloneOptions.length === 0 ? (
         <button
           type="button"
           onClick={handleAddBlank}
-          className="inline-flex items-center gap-0.5 text-[9px] text-muted-foreground hover:text-primary transition-colors py-0.5 px-1 rounded hover:bg-muted/40 font-medium whitespace-nowrap"
+          className="inline-flex items-center gap-0.5 text-[10px] text-foreground/75 dark:text-slate-300 border border-border/70 bg-background/80 hover:text-primary hover:border-primary/40 hover:bg-accent/50 transition-colors py-0.5 px-1.5 rounded font-medium whitespace-nowrap"
           title="Add Annexure"
         >
           <Plus className="h-2.5 w-2.5" />
           <span>Annex</span>
         </button>
       ) : (
-        <div className="inline-flex items-center rounded border border-border/40 bg-background/60 hover:bg-background text-[9px] text-muted-foreground transition-colors overflow-hidden h-4.5">
+        <div className="inline-flex items-center rounded border border-border/80 bg-background/90 hover:bg-background text-[10px] text-foreground/75 dark:text-slate-300 transition-colors overflow-hidden h-5">
           <button
             type="button"
             onClick={handleAddBlank}
-            className="inline-flex items-center gap-0.5 px-1 h-full hover:text-primary hover:bg-muted/40 transition-colors whitespace-nowrap"
+            className="inline-flex items-center gap-0.5 px-1.5 h-full hover:text-primary hover:bg-accent/50 transition-colors whitespace-nowrap font-medium"
             title="Add a new blank annexure"
           >
-            <Plus className="h-2 w-2" />
+            <Plus className="h-2.5 w-2.5" />
             <span>Annex</span>
           </button>
 
-          <span className="w-px h-2.5 bg-border/50" />
+          <span className="w-px h-2.5 bg-border/70" />
 
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <button
                 type="button"
-                className="px-0.5 h-full hover:text-primary hover:bg-muted/40 transition-colors flex items-center"
+                className="px-1 h-full hover:text-primary hover:bg-accent/50 transition-colors flex items-center"
                 title="Clone an annexure from this project"
+                aria-label="Clone an annexure from this project"
               >
-                <ChevronDown className="h-2 w-2" />
+                <ChevronDown className="h-2.5 w-2.5" />
               </button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="start" className="max-h-56 overflow-y-auto max-w-xs">

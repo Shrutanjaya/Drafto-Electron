@@ -1,7 +1,8 @@
 "use client";
 
 import React, { useState } from "react";
-import { SlidersHorizontal, ArrowUpRight } from "lucide-react";
+import { useFormContext } from "react-hook-form";
+import { SlidersHorizontal, ArrowUpRight, ChevronDown, RotateCcw } from "lucide-react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { SegmentedControl } from "@/components/ui/segmented-control";
@@ -9,7 +10,32 @@ import { Switch } from "@/components/ui/switch";
 import { Input } from "@/components/ui/input";
 import { getSettings } from "@/components/dialogs/settings-dialog";
 import { OA_BENCHES, DEFAULT_OA_BENCH } from "@/lib/oa/oa-benches";
+import type { DraftoProject } from "@/lib/schema";
+import {
+  HEADING_STYLE_OPTIONS,
+  getFactsHeadingStyle,
+  getGroundsHeadingStyle,
+  type GroundsHeadingStyle,
+} from "@/lib/grounds-headings";
+import { factsRowsOf } from "@/lib/wp/facts-mode";
+import { useCanEdit } from "@/providers/entitlement-provider";
 import { cn } from "@/lib/utils";
+
+const WP_FACTS_STYLES = [
+  { value: "lower-alpha", label: "a., b., c." },
+  { value: "lower-roman", label: "i., ii., iii." },
+  { value: "upper-alpha", label: "A., B., C." },
+  { value: "upper-roman", label: "I., II., III." },
+  { value: "decimal", label: "1., 2., 3." },
+];
+
+const oaSubparaStyles = (parentNum: number) => [
+  { value: "decimal-sub", label: `${parentNum}.1, ${parentNum}.2` },
+  { value: "lower-alpha", label: "a, b, c" },
+  { value: "upper-alpha", label: "A, B, C" },
+  { value: "lower-roman", label: "i, ii, iii" },
+  { value: "upper-roman", label: "I, II, III" },
+];
 
 const SETTINGS_KEY = "drafto-settings";
 
@@ -17,7 +43,12 @@ function patchSettings(patch: Record<string, unknown>) {
   if (typeof window === "undefined") return;
   try {
     const current = getSettings() as unknown as Record<string, unknown>;
-    const merged = { ...current, ...patch };
+    const merged: Record<string, unknown> = { ...current, ...patch };
+    // Never write heavy signature PNG blobs back into drafto-settings
+    delete merged.aorSignaturePng;
+    delete merged.scWpAorSignaturePng;
+    delete merged.wpSignaturePng;
+    delete merged.oaSignaturePng;
     window.localStorage.setItem(SETTINGS_KEY, JSON.stringify(merged));
     window.dispatchEvent(new CustomEvent("drafto-settings-changed", { detail: merged }));
   } catch {
@@ -29,6 +60,8 @@ export type TunePreset =
   | "paperbook"
   | "reliefs-wp"
   | "quotes"
+  | "facts"
+  | "grounds"
   | "lod"
   | "checklist"
   | "proforma"
@@ -41,10 +74,14 @@ interface SectionTunePopoverProps {
   court?: TuneCourt;
   /** Render a compact labeled button (e.g. inside PDF dialog footer) instead of a whisper-quiet icon */
   buttonLabel?: string;
+  /** Render the button as an inline dropdown chip with a trailing chevron (e.g. clickable CAT Bench selector) */
+  dropdownTrigger?: boolean;
   title?: string;
   align?: "start" | "center" | "end";
   className?: string;
   onChanged?: () => void;
+  /** Optional reset action rendered inside Checklist Settings popover ("Reset to Defaults") */
+  onResetDefaults?: () => void;
 }
 
 /**
@@ -56,17 +93,30 @@ export function SectionTunePopover({
   preset,
   court = "slp",
   buttonLabel,
+  dropdownTrigger = false,
   title = "Section formatting settings",
   align = "end",
   className,
   onChanged,
+  onResetDefaults,
 }: SectionTunePopoverProps) {
   const [open, setOpen] = useState(false);
   const [snap, setSnap] = useState<Record<string, any>>(() => getSettings() as any);
+  const [, setFormTick] = useState(0);
+  const form = useFormContext<DraftoProject>();
+  const canEdit = useCanEdit();
 
   const handleOpenChange = (next: boolean) => {
-    if (next) setSnap(getSettings() as any);
+    if (next) {
+      setSnap(getSettings() as any);
+      setFormTick((t) => t + 1);
+    }
     setOpen(next);
+  };
+
+  const bumpForm = () => {
+    setFormTick((t) => t + 1);
+    onChanged?.();
   };
 
   const update = (patch: Record<string, unknown>) => {
@@ -100,10 +150,99 @@ export function SectionTunePopover({
     paperbook: "Stamps & Volumes",
     "reliefs-wp": "Writ Title & Reliefs Style",
     quotes: "Quotes & Section Spacing",
+    facts: "Facts Settings",
+    grounds: "Grounds Settings",
     lod: "List of Dates & Copies",
     checklist: "Checklist Layout",
     proforma: "Listing Proforma Layout",
     "oa-bench": "CAT Bench",
+  };
+
+  // Helpers for form-bound controls inside Facts / Grounds / LoD popovers
+  const splitFieldPath = isOa ? "oa.splitSynopsisAndLod" : isWp ? "wp.splitSynopsisAndLod" : "splitSynopsisAndLod";
+  const splitVal = form ? Boolean(form.getValues(splitFieldPath as any)) : true;
+  const annexModePath = isOa ? "oa.annexureMode" : "wp.annexureMode";
+  const factsPath = isOa ? "oa.factsRows" : "wp.factsRows";
+  const annexModeVal = (form ? (form.getValues(annexModePath as any) as "lod" | "facts" | undefined) : undefined) || "lod";
+
+  const handleAnnexureModeSwitch = (newMode: "lod" | "facts") => {
+    if (!canEdit || !form || newMode === annexModeVal) return;
+    const proj = form.getValues();
+    form.setValue(annexModePath as any, newMode, { shouldDirty: true });
+    if (newMode === "facts") {
+      const currentFacts = factsRowsOf(proj);
+      const factsHasAnnexures = currentFacts.some((r: any) => (r.annexures || []).length > 0);
+      const currentLod = proj.listOfDates || [];
+      const lodHasAnnexures = currentLod.some((r: any) => (r.annexures || []).length > 0);
+      if (!factsHasAnnexures && lodHasAnnexures) {
+        const lodMap = new Map(currentLod.map((l: any) => [l.id, l]));
+        const updatedFacts = currentFacts.map((r: any) => {
+          const matchingLod = lodMap.get(r.id);
+          if (matchingLod && (matchingLod.annexures || []).length > 0) {
+            return { ...r, annexures: [...matchingLod.annexures] };
+          }
+          return r;
+        });
+        form.setValue(factsPath as any, updatedFacts as any, { shouldDirty: true });
+      }
+    }
+    bumpForm();
+  };
+
+  const renderHeadingStyleBlock = (fieldKey: "factsHeadingStyle" | "groundsHeadingStyle") => {
+    if (!form) return null;
+    const vals = form.getValues();
+    const style =
+      fieldKey === "factsHeadingStyle"
+        ? getFactsHeadingStyle(vals)
+        : getGroundsHeadingStyle(vals);
+    const setStyle = (patch: Partial<GroundsHeadingStyle>) => {
+      if (!canEdit) return;
+      form.setValue(fieldKey as any, { ...style, ...patch } as any, { shouldDirty: true });
+      bumpForm();
+    };
+    const FmtBtn = ({ on, onClick, label, tip, cls }: { on: boolean; onClick: () => void; label: string; tip: string; cls?: string }) => (
+      <button
+        type="button"
+        disabled={!canEdit}
+        onClick={onClick}
+        title={canEdit ? tip : "Read-only mode"}
+        aria-pressed={on}
+        className={cn(
+          "h-6 min-w-[26px] rounded border px-1.5 text-[11px] leading-none transition-colors cursor-pointer disabled:opacity-45 disabled:pointer-events-none",
+          on ? "border-primary bg-primary text-primary-foreground dark:text-white" : "border-input bg-background hover:bg-accent",
+          cls,
+        )}
+      >
+        {label}
+      </button>
+    );
+    return (
+      <div className="space-y-1.5 pt-2 border-t">
+        <span className="text-[11px] font-medium text-muted-foreground block">Sub-headings style</span>
+        <div className="flex items-center justify-between gap-2">
+          <Select disabled={!canEdit} value={style.numbering} onValueChange={(v) => setStyle({ numbering: v as GroundsHeadingStyle["numbering"] })}>
+            <SelectTrigger className="h-7 flex-1 text-xs px-2">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {HEADING_STYLE_OPTIONS.map((o) => (
+                <SelectItem key={o.value} value={o.value} className="text-xs">
+                  {o.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <div className="flex items-center gap-0.5 shrink-0">
+            <FmtBtn on={style.bold} onClick={() => setStyle({ bold: !style.bold })} label="B" tip="Bold" cls="font-bold" />
+            <FmtBtn on={style.italics} onClick={() => setStyle({ italics: !style.italics })} label="I" tip="Italic" cls="italic" />
+            <FmtBtn on={style.underline} onClick={() => setStyle({ underline: !style.underline })} label="U" tip="Underline" cls="underline" />
+            <FmtBtn on={style.smallCaps} onClick={() => setStyle({ smallCaps: !style.smallCaps, allCaps: false })} label="Sc" tip="Small caps" />
+            <FmtBtn on={style.allCaps} onClick={() => setStyle({ allCaps: !style.allCaps, smallCaps: false })} label="AA" tip="ALL CAPS" />
+          </div>
+        </div>
+      </div>
+    );
   };
 
   const deepLinkSection =
@@ -115,18 +254,33 @@ export function SectionTunePopover({
     <Popover open={open} onOpenChange={handleOpenChange}>
       <PopoverTrigger asChild>
         {buttonLabel ? (
-          <button
-            type="button"
-            data-ro-nav
-            title={title}
-            className={cn(
-              "inline-flex items-center gap-1.5 h-8 px-2.5 rounded-md border border-input bg-background hover:bg-accent text-xs font-medium text-foreground transition-colors cursor-pointer shrink-0",
-              className,
-            )}
-          >
-            <SlidersHorizontal className="h-3.5 w-3.5 text-muted-foreground" />
-            <span>{buttonLabel}</span>
-          </button>
+          dropdownTrigger ? (
+            <button
+              type="button"
+              data-ro-nav
+              title={title}
+              className={cn(
+                "inline-flex items-center gap-1 h-6 px-2 rounded-md border border-primary/25 bg-primary/5 hover:bg-primary/10 text-xs font-semibold text-foreground transition-colors cursor-pointer shrink-0",
+                className,
+              )}
+            >
+              <span>{buttonLabel}</span>
+              <ChevronDown className="h-3 w-3 text-muted-foreground" />
+            </button>
+          ) : (
+            <button
+              type="button"
+              data-ro-nav
+              title={title}
+              className={cn(
+                "inline-flex items-center gap-1.5 h-8 px-2.5 rounded-md border border-input bg-background hover:bg-accent text-xs font-medium text-foreground transition-colors cursor-pointer shrink-0",
+                className,
+              )}
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5 text-muted-foreground" />
+              <span>{buttonLabel}</span>
+            </button>
+          )
         ) : (
           <button
             type="button"
@@ -248,7 +402,7 @@ export function SectionTunePopover({
           </div>
         )}
 
-        {/* ── QUOTES (Synopsis / Grounds / Facts) ── */}
+        {/* ── QUOTES (Synopsis) ── */}
         {preset === "quotes" && (
           <div className="space-y-2.5">
             <div className="flex items-center justify-between gap-2">
@@ -284,9 +438,157 @@ export function SectionTunePopover({
           </div>
         )}
 
+        {/* ── FACTS (Consolidated: Annexures mode, Sub-para numbering, Headings, Quotes) ── */}
+        {preset === "facts" && (
+          <div className="space-y-2.5">
+            {form && (
+              <>
+                <div className={cn("space-y-1", !canEdit && "opacity-55 pointer-events-none")}>
+                  <span className="text-[11px] font-medium text-muted-foreground block">Mark Annexures in</span>
+                  <SegmentedControl
+                    size="xs"
+                    value={annexModeVal}
+                    onChange={(v) => handleAnnexureModeSwitch(v as "lod" | "facts")}
+                    options={[
+                      { value: "lod", label: "List of Dates" },
+                      { value: "facts", label: "Facts" },
+                    ]}
+                  />
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-muted-foreground">Sub-para numbering</span>
+                  <Select
+                    disabled={!canEdit}
+                    value={
+                      (form.getValues((isOa ? "oa.numbering.facts" : "wp.numbering.facts") as any) as string) ||
+                      (isOa ? "decimal-sub" : "lower-alpha")
+                    }
+                    onValueChange={(v) => {
+                      if (!canEdit) return;
+                      form.setValue((isOa ? "oa.numbering.facts" : "wp.numbering.facts") as any, v as any, { shouldDirty: true });
+                      bumpForm();
+                    }}
+                  >
+                    <SelectTrigger className="h-7 w-[112px] text-xs px-2">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {(isOa ? oaSubparaStyles(4) : WP_FACTS_STYLES).map((o) => (
+                        <SelectItem key={o.value} value={o.value} className="text-xs">
+                          {o.label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                {renderHeadingStyleBlock("factsHeadingStyle")}
+              </>
+            )}
+            <div className="space-y-2 pt-2 border-t">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-muted-foreground">Quote line spacing</span>
+                <SegmentedControl
+                  size="xs"
+                  value={snap[quoteSpacingKey] || "default"}
+                  onChange={(v) => update({ [quoteSpacingKey]: v })}
+                  options={[
+                    { value: "default", label: "Default" },
+                    { value: "single", label: "Single" },
+                  ]}
+                />
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-muted-foreground">Italicise blockquotes</span>
+                <Switch
+                  checked={snap[quoteItalicsKey] !== false}
+                  onCheckedChange={(v) => update({ [quoteItalicsKey]: v })}
+                />
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ── GROUNDS (Consolidated: Sub-para for CAT, Headings style, Quotes) ── */}
+        {preset === "grounds" && (
+          <div className="space-y-2.5">
+            {form && isOa && (
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-muted-foreground">Sub-para numbering</span>
+                <Select
+                  disabled={!canEdit}
+                  value={(form.getValues("oa.numbering.grounds" as any) as string) || "decimal-sub"}
+                  onValueChange={(v) => {
+                    if (!canEdit) return;
+                    form.setValue("oa.numbering.grounds" as any, v as any, { shouldDirty: true });
+                    bumpForm();
+                  }}
+                >
+                  <SelectTrigger className="h-7 w-[112px] text-xs px-2">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {oaSubparaStyles(5).map((o) => (
+                      <SelectItem key={o.value} value={o.value} className="text-xs">
+                        {o.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            )}
+            {renderHeadingStyleBlock("groundsHeadingStyle")}
+            <div className="space-y-2 pt-2 border-t">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-muted-foreground">Quote line spacing</span>
+                <SegmentedControl
+                  size="xs"
+                  value={snap[quoteSpacingKey] || "default"}
+                  onChange={(v) => update({ [quoteSpacingKey]: v })}
+                  options={[
+                    { value: "default", label: "Default" },
+                    { value: "single", label: "Single" },
+                  ]}
+                />
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-muted-foreground">Italicise blockquotes</span>
+                <Switch
+                  checked={snap[quoteItalicsKey] !== false}
+                  onCheckedChange={(v) => update({ [quoteItalicsKey]: v })}
+                />
+              </div>
+              {!isWp && !isOa && (
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-muted-foreground">Heading page break</span>
+                  <Switch
+                    checked={!!snap[isScWp ? "scWpHeadingBreak" : "slpHeadingBreak"]}
+                    onCheckedChange={(v) =>
+                      update({ [isScWp ? "scWpHeadingBreak" : "slpHeadingBreak"]: v })
+                    }
+                  />
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
         {/* ── LIST OF DATES ── */}
         {preset === "lod" && (
           <div className="space-y-2.5">
+            {form && (
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-muted-foreground">Start List of Dates on a fresh page</span>
+                <Switch
+                  disabled={!canEdit}
+                  checked={splitVal}
+                  onCheckedChange={(v) => {
+                    if (!canEdit) return;
+                    form.setValue(splitFieldPath as any, v as any, { shouldDirty: true });
+                    bumpForm();
+                  }}
+                />
+              </div>
+            )}
             {!isWp && !isOa ? (
               <div className="space-y-1">
                 <span className="text-[11px] text-muted-foreground block">Translated / Typed Copies Order</span>
@@ -366,6 +668,25 @@ export function SectionTunePopover({
                 />
               </label>
             </div>
+            {onResetDefaults && (
+              <div className="pt-2 border-t">
+                <button
+                  type="button"
+                  disabled={!canEdit}
+                  data-testid="checklist-reset-defaults"
+                  onClick={() => {
+                    if (!canEdit) return;
+                    onResetDefaults();
+                    setOpen(false);
+                  }}
+                  className="w-full inline-flex items-center justify-center gap-1.5 h-7 rounded-md border border-input bg-background hover:bg-accent text-xs font-medium text-foreground transition-colors cursor-pointer disabled:opacity-45 disabled:pointer-events-none"
+                  title={canEdit ? "Restore all checklist entries to their standard defaults for this court & case type" : "Read-only mode"}
+                >
+                  <RotateCcw className="h-3 w-3 text-primary" />
+                  <span>Reset to Defaults</span>
+                </button>
+              </div>
+            )}
           </div>
         )}
 

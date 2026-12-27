@@ -46,31 +46,38 @@ export function ManageDevices({ compact = false }: { compact?: boolean }) {
           </span>
         )}
       </div>
-      <ul className={compact ? "space-y-1" : "space-y-2"}>
+      <ul className={compact ? "space-y-1.5" : "space-y-2"}>
         {sorted.map((d) => {
           const isCurrent = d.deviceId === currentDeviceId;
-          const rawOs = d.deviceInfo?.os || '';
+          const liveElectron = typeof window !== 'undefined' ? (window as any).electron : undefined;
+          const rawOs = d.deviceInfo?.os || (isCurrent ? liveElectron?.osName : '') || '';
           const friendlyOs =
             /^win32$/i.test(rawOs) ? 'Windows'
             : /^macintel$/i.test(rawOs) ? 'macOS'
             : rawOs;
-          const rawHost = (d.deviceInfo?.hostname || '').trim();
+          const rawHost = (d.deviceInfo?.hostname || (isCurrent ? liveElectron?.hostname : '') || '').trim();
           const cleanHost = rawHost && rawHost !== 'localhost' && rawHost !== '127.0.0.1' ? rawHost : '';
-          const primaryLabel = cleanHost || friendlyOs || 'Unknown device';
-          const secondaryOs = cleanHost && friendlyOs ? friendlyOs : (!cleanHost ? '' : friendlyOs);
+          const primaryLabel = cleanHost || friendlyOs || 'Desktop device';
+          const secondaryOs = cleanHost && friendlyOs ? friendlyOs : '';
+          const lastSeen = when(d.lastHeartbeat)
+            ? `last active ${when(d.lastHeartbeat)}`
+            : when(d.loginTime)
+              ? `signed in ${when(d.loginTime)}`
+              : '';
+          const metaLine = [secondaryOs, lastSeen].filter(Boolean).join(' · ');
           return (
             <li
               key={d.deviceId}
               className={compact
-                ? "flex items-center justify-between gap-2 rounded border bg-muted/20 px-2.5 py-1 text-[12px]"
+                ? "flex items-center justify-between gap-2 rounded border bg-muted/20 px-2.5 py-1.5 text-[12px]"
                 : "flex items-center justify-between gap-3 rounded-md border p-2.5"
               }
             >
               <div className="flex min-w-0 flex-1 items-center gap-2.5">
                 <Laptop className={compact ? "h-3.5 w-3.5 shrink-0 text-muted-foreground" : "h-4 w-4 shrink-0 text-muted-foreground"} />
-                {compact ? (
-                  <div className="min-w-0 flex items-center gap-1.5">
-                    <p className="truncate text-[12px] font-medium">
+                <div className="min-w-0 flex flex-col">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <p className={compact ? "truncate text-[12px] font-medium leading-tight" : "truncate text-sm font-medium leading-tight"}>
                       {primaryLabel}
                     </p>
                     {isCurrent && (
@@ -79,23 +86,12 @@ export function ManageDevices({ compact = false }: { compact?: boolean }) {
                       </span>
                     )}
                   </div>
-                ) : (
-                  <div className="min-w-0 flex flex-col">
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      <p className="truncate text-sm font-medium leading-tight">
-                        {primaryLabel}
-                      </p>
-                      {isCurrent && (
-                        <span className="rounded bg-primary/10 px-1.5 py-0.2 text-[10px] font-semibold text-primary shrink-0">
-                          This device
-                        </span>
-                      )}
-                    </div>
-                    <p className="truncate text-[11px] text-muted-foreground leading-tight mt-0.5">
-                      {[secondaryOs, when(d.lastHeartbeat) ? `last active ${when(d.lastHeartbeat)}` : ''].filter(Boolean).join(' · ')}
+                  {metaLine && (
+                    <p className="truncate text-[10.5px] text-muted-foreground leading-tight mt-0.5">
+                      {metaLine}
                     </p>
-                  </div>
-                )}
+                  )}
+                </div>
               </div>
               <Button
                 type="button"

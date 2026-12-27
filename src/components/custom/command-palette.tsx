@@ -16,7 +16,6 @@ import {
   Keyboard,
   FolderOpen,
   Paperclip,
-  Scissors,
 } from "lucide-react";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import type { DraftoProject } from "@/lib/schema";
@@ -98,10 +97,13 @@ export function CommandPalette({
     const next = isDark ? "light" : "dark";
     root.classList.toggle("dark", !isDark);
     try {
+      // Settings reads/writes the canonical `theme` key in localStorage.
+      localStorage.setItem("theme", next);
       const raw = localStorage.getItem("drafto-settings");
       const parsed = raw ? JSON.parse(raw) : {};
       parsed.theme = next;
       localStorage.setItem("drafto-settings", JSON.stringify(parsed));
+      window.dispatchEvent(new CustomEvent("drafto-theme-changed", { detail: { theme: next } }));
     } catch {
       /* ignore */
     }
@@ -198,14 +200,6 @@ export function CommandPalette({
           run: () => window.dispatchEvent(new CustomEvent("drafto-open-annexure-drawer")),
         },
         {
-          id: "act-pdf-splitter",
-          group: "Actions",
-          label: "Split PDF Bundle into Annexures",
-          keywords: "slice bundle whatsapp pdf split annexures",
-          icon: <Scissors className="h-3.5 w-3.5" />,
-          run: () => window.dispatchEvent(new CustomEvent("drafto-open-pdf-splitter")),
-        },
-        {
           id: "act-borrow",
           group: "Actions",
           label: "Borrow List of Dates from Another Project",
@@ -296,10 +290,11 @@ export function CommandPalette({
     if (viewMode === "welcome") {
       const newDrafts: { ct: DraftoProject["courtType"]; label: string; hint: string }[] = [
         { ct: "SLP", label: "New Special Leave Petition", hint: "Supreme Court" },
-        { ct: "WritPetitionDHC", label: "New Writ Petition (Delhi HC)", hint: "High Court" },
-        { ct: "WritPetitionSC", label: "New Writ Petition (Art. 32)", hint: "Supreme Court" },
-        { ct: "OriginalApplicationCAT", label: "New Original Application", hint: "CAT" },
         { ct: "Appeal", label: "New Statutory Appeal", hint: "Supreme Court" },
+        { ct: "WritPetitionSC", label: "New Writ Petition (Art. 32)", hint: "Supreme Court" },
+        { ct: "WritPetitionPIL", label: "New Writ Petition (PIL)", hint: "Supreme Court" },
+        { ct: "WritPetitionDHC", label: "New Writ Petition (Delhi HC)", hint: "High Court" },
+        { ct: "OriginalApplicationCAT", label: "New Original Application", hint: "CAT" },
       ];
       for (const d of newDrafts) {
         items.push({

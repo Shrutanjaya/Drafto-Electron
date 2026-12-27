@@ -81,82 +81,105 @@ export function DateInput({ value, onChange, disabled }: DateInputProps) {
 
   const formatted = dateObj ? format(dateObj, "dd.MM.yyyy") : "";
   const [text, setText] = useState(formatted);
+  const [isInvalid, setIsInvalid] = useState(false);
 
   useEffect(() => {
     setText(formatted);
+    setIsInvalid(false);
   }, [formatted]);
 
   const commitText = () => {
     const trimmed = text.trim();
     if (!trimmed) {
+      setIsInvalid(false);
       if (dateObj) onChange(undefined);
       setText("");
       return;
     }
     const parsed = parseTypedDate(trimmed);
     if (parsed) {
+      setIsInvalid(false);
       onChange(parsed);
       setText(format(parsed, "dd.MM.yyyy"));
     } else {
-      // Revert invalid entry back to last valid date
-      setText(formatted);
+      // Keep the user's typed text visible and flag it as invalid instead of
+      // silently overwriting their entry with today's or a previous date.
+      setIsInvalid(true);
     }
   };
 
   const handleDateSelect = (date?: Date) => {
+    setIsInvalid(false);
     onChange(date);
     setText(date ? format(date, "dd.MM.yyyy") : "");
     setIsOpen(false);
   };
 
   return (
-    <div className="inline-flex items-center w-[150px]">
-      <Input
-        type="text"
-        value={text}
-        onChange={(e) => setText(e.target.value)}
-        onBlur={commitText}
-        onKeyDown={(e) => {
-          if (e.key === "Enter") {
-            e.preventDefault();
-            commitText();
-          } else if (e.key === "Escape") {
-            setText(formatted);
-          }
-        }}
-        placeholder="dd.mm.yyyy"
-        disabled={disabled}
-        className={cn(
-          "h-7 rounded-r-none border-r-0 px-2 text-xs font-normal tabular-nums",
-          !text && "text-muted-foreground"
-        )}
-      />
-      <Popover open={isOpen} onOpenChange={setIsOpen}>
-        <PopoverTrigger asChild>
-          <Button
-            type="button"
-            variant="outline"
-            size="icon"
-            disabled={disabled}
-            title="Pick a date from calendar"
-            className="h-7 w-7 shrink-0 rounded-l-none px-0"
-          >
-            <CalendarIcon className="h-3.5 w-3.5 text-muted-foreground" />
-          </Button>
-        </PopoverTrigger>
-        <PopoverContent className="w-auto p-0" align="start">
-          <Calendar
-            mode="single"
-            selected={dateObj}
-            defaultMonth={dateObj}
-            onSelect={handleDateSelect}
-            captionLayout="dropdown-buttons"
-            fromYear={1947}
-            toYear={new Date().getFullYear() + 5}
-            initialFocus
-          />
-        </PopoverContent>
-      </Popover>
+    <div className="inline-flex flex-col">
+      <div className="inline-flex items-center w-[150px]">
+        <Input
+          type="text"
+          value={text}
+          onChange={(e) => {
+            setText(e.target.value);
+            if (isInvalid) setIsInvalid(false);
+          }}
+          onBlur={commitText}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              commitText();
+            } else if (e.key === "Escape") {
+              setText(formatted);
+              setIsInvalid(false);
+            }
+          }}
+          placeholder="dd.mm.yyyy"
+          disabled={disabled}
+          aria-invalid={isInvalid}
+          title={isInvalid ? "Invalid date — use DD.MM.YYYY (or press Esc to revert)" : undefined}
+          className={cn(
+            "h-7 rounded-r-none border-r-0 px-2 text-xs font-normal tabular-nums",
+            !text && "text-muted-foreground",
+            isInvalid && "border-destructive text-destructive focus-visible:ring-destructive"
+          )}
+        />
+        <Popover open={isOpen} onOpenChange={setIsOpen}>
+          <PopoverTrigger asChild>
+            <Button
+              type="button"
+              variant="outline"
+              size="icon"
+              disabled={disabled}
+              title="Pick a date from calendar"
+              className={cn(
+                "h-7 w-7 shrink-0 rounded-l-none px-0",
+                isInvalid && "border-destructive"
+              )}
+            >
+              <CalendarIcon className="h-3.5 w-3.5 text-muted-foreground" />
+            </Button>
+          </PopoverTrigger>
+          <PopoverContent className="w-auto p-0" align="start">
+            <Calendar
+              mode="single"
+              selected={dateObj}
+              defaultMonth={dateObj}
+              onSelect={handleDateSelect}
+              captionLayout="dropdown-buttons"
+              fromYear={1947}
+              toYear={new Date().getFullYear() + 5}
+              initialFocus
+            />
+          </PopoverContent>
+        </Popover>
+      </div>
+      {isInvalid && (
+        <span className="mt-0.5 text-[10px] leading-tight text-destructive">
+          Invalid date (use DD.MM.YYYY)
+        </span>
+      )}
     </div>
   );
 }

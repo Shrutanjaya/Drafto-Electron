@@ -1,10 +1,9 @@
 /**
- * Validates chronological ordering of annexures in Supreme Court petitions.
+ * Validates chronological ordering of annexures in Supreme Court petitions/appeals.
  *
  * Rule:
- * 1. All main SLP annexures (P-1 to P-n) must be chronological among each other.
- * 2. All annexures to the Application for Additional Documents (P-n+1 to P-m)
- *    must be chronological among each other.
+ * 1. All main annexures (P-1..P-n / A-1..A-n) must be chronological among each other.
+ * 2. All annexures to the Application for Additional Documents must be chronological among each other.
  */
 
 const MONTH_MAP: Record<string, number> = {
@@ -22,14 +21,22 @@ const MONTH_MAP: Record<string, number> = {
   dec: 12, december: 12,
 };
 
+export interface LegalDateRange {
+  start: number;
+  end: number;
+}
+
 /**
- * Parses Indian legal date strings into UTC milliseconds for chronological comparison.
- * Returns null if the string is empty, undated, or unparseable.
+ * Parses Indian legal date strings into a [start, end] UTC millisecond interval.
+ * Day-specific dates return [day, day]; month-only dates ("September 2025") return
+ * [1st of month, last day of month]; year-only dates ("2025") return [Jan 1, Dec 31].
+ * Comparing `next.end < current.start` avoids false positives when a month-only date
+ * sits beside a day-specific date in the same month (e.g. "17.09.2025" -> "September 2025").
  */
-export function parseLegalDate(raw: string): number | null {
+export function parseLegalDateRange(raw: string): LegalDateRange | null {
   if (!raw) return null;
   let s = String(raw).trim();
-  if (!s || /^(?:undated|n\/?a|-+|\.+)$/i.test(s)) return null;
+  if (!s || /^(?:undated|nil|n\/?a|-+|\.+)$/i.test(s)) return null;
 
   // If a range is given ("15.08.2021 to 20.08.2021" or "15.08.2021 - 20.08.2021"),
   // use the opening date of the document/order.
@@ -49,7 +56,8 @@ export function parseLegalDate(raw: string): number | null {
     let year = parseInt(dmyMatch[3], 10);
     if (year < 100) year += year > 50 ? 1900 : 2000;
     if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
-      return Date.UTC(year, month - 1, day);
+      const ms = Date.UTC(year, month - 1, day);
+      return { start: ms, end: ms };
     }
   }
 
@@ -62,7 +70,8 @@ export function parseLegalDate(raw: string): number | null {
     if (year < 100) year += year > 50 ? 1900 : 2000;
     const month = MONTH_MAP[mStr];
     if (month && day >= 1 && day <= 31) {
-      return Date.UTC(year, month - 1, day);
+      const ms = Date.UTC(year, month - 1, day);
+      return { start: ms, end: ms };
     }
   }
 
@@ -75,18 +84,22 @@ export function parseLegalDate(raw: string): number | null {
     if (year < 100) year += year > 50 ? 1900 : 2000;
     const month = MONTH_MAP[mStr];
     if (month && day >= 1 && day <= 31) {
-      return Date.UTC(year, month - 1, day);
+      const ms = Date.UTC(year, month - 1, day);
+      return { start: ms, end: ms };
     }
   }
 
-  // Format 4: Month YYYY (e.g. "August 2021", "Aug, 2021")
+  // Format 4: Month YYYY (e.g. "August 2021", "September 2025", "Aug, 2021")
   const myTextMatch = s.match(/^([A-Za-z]+),?\s+(\d{4})$/);
   if (myTextMatch) {
     const mStr = myTextMatch[1].toLowerCase();
     const year = parseInt(myTextMatch[2], 10);
     const month = MONTH_MAP[mStr];
     if (month) {
-      return Date.UTC(year, month - 1, 1);
+      return {
+        start: Date.UTC(year, month - 1, 1),
+        end: Date.UTC(year, month, 0), // last day of that month
+      };
     }
   }
 
@@ -94,14 +107,26 @@ export function parseLegalDate(raw: string): number | null {
   const yearMatch = s.match(/^(\d{4})$/);
   if (yearMatch) {
     const year = parseInt(yearMatch[1], 10);
-    return Date.UTC(year, 0, 1);
+    return {
+      start: Date.UTC(year, 0, 1),
+      end: Date.UTC(year, 11, 31),
+    };
   }
 
   // Fallback: standard Date.parse
   const parsed = Date.parse(s);
-  if (!Number.isNaN(parsed)) return parsed;
+  if (!Number.isNaN(parsed)) return { start: parsed, end: parsed };
 
   return null;
+}
+
+/**
+ * Parses Indian legal date strings into UTC milliseconds for chronological comparison.
+ * Returns null if the string is empty, undated, or unparseable.
+ */
+export function parseLegalDate(raw: string): number | null {
+  const r = parseLegalDateRange(raw);
+  return r ? r.start : null;
 }
 
 export interface AnnexureWithDate {
@@ -112,42 +137,47 @@ export interface AnnexureWithDate {
 }
 
 /**
- * Checks whether annexures within the main SLP and within the Additional Documents
- * are each arranged in strict chronological order.
+ * Checks whether annexures within the main petition/appeal and within Additional
+ * Documents are each arranged in chronological order.
  * Returns an array of human-readable error messages for any inversions found.
  */
 export function checkAnnexureChronology(
   annexures: AnnexureWithDate[],
-  annexureNumberingMap: Map<string, number>
+  annexureNumberingMap: Map<string, number>,
+  prefix = "P"
 ): string[] {
   const errors: string[] = [];
+  const cleanPrefix = (prefix || "P").replace(/-+$/, "");
 
   const checkSequence = (list: AnnexureWithDate[], labelPrefix: string) => {
-    // Only inspect annexures that have a valid parseable date
-    const datedItems: { pNum: number; rawDate: string; timestamp: number; title: string }[] = [];
+    const datedItems: { pNum: number; rawDate: string; range: LegalDateRange; title: string }[] = [];
 
     for (const item of list) {
       const pNum = annexureNumberingMap.get(item.id);
       if (!pNum) continue;
-      const ts = parseLegalDate(item.date || "");
-      if (ts !== null) {
+      const range = parseLegalDateRange(item.date || "");
+      if (range !== null) {
         datedItems.push({
           pNum,
           rawDate: (item.date || "").trim(),
-          timestamp: ts,
+          range,
           title: (item.title || "").trim(),
         });
       }
     }
+
+    // Sort by assigned annexure number so we validate actual P/A numbering order
+    datedItems.sort((a, b) => a.pNum - b.pNum);
 
     // Check each consecutive pair of dated annexures
     for (let i = 0; i < datedItems.length - 1; i++) {
       const current = datedItems[i];
       const next = datedItems[i + 1];
 
-      if (next.timestamp < current.timestamp) {
-        const nextLabel = `${labelPrefix} P-${next.pNum}`;
-        const curLabel = `${labelPrefix} P-${current.pNum}`;
+      // Only flag a true chronological inversion (next's latest possible date is strictly before current's earliest possible date)
+      if (next.range.end < current.range.start) {
+        const nextLabel = `${labelPrefix} ${cleanPrefix}-${next.pNum}`;
+        const curLabel = `${labelPrefix} ${cleanPrefix}-${current.pNum}`;
         errors.push(
           `${nextLabel} (dated ${next.rawDate}) is placed after ${curLabel} (dated ${current.rawDate}), but is chronologically earlier.`
         );

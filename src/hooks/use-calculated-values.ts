@@ -1,11 +1,62 @@
-
 "use client";
 
 import { useMemo } from 'react';
 import { useFormContext, useWatch } from 'react-hook-form';
-import { differenceInDays } from 'date-fns';
 import type { DraftoProject } from '@/lib/schema';
 import { getAppealLimitation } from '@/lib/appeal/appeal-provisions';
+import { safeParseDate } from '@/lib/docx-helpers';
+
+/**
+ * Exact calendar-day difference (dateA - dateB) using local calendar year/month/day
+ * converted to UTC midnight, so time-of-day / DST never causes off-by-1 drift
+ * between the UI and DOCX generators.
+ */
+export function calendarDaysBetween(later: Date, earlier: Date): number {
+  const utcA = Date.UTC(later.getFullYear(), later.getMonth(), later.getDate());
+  const utcB = Date.UTC(earlier.getFullYear(), earlier.getMonth(), earlier.getDate());
+  return Math.round((utcA - utcB) / 86_400_000);
+}
+
+/**
+ * Shared filing-delay calculator used by both the UI (`useCalculatedValues`)
+ * and DOCX/PDF generators so they never disagree.
+ */
+export function computeFilingDelay(params: {
+  impugnedOrders?: Array<{ date?: unknown }>;
+  filingDate?: unknown;
+  courtType?: string;
+  caseType?: string;
+  appealProvision?: string;
+  appealProvisionCustom?: string;
+}) {
+  const limitation = getAppealLimitation(
+    params.courtType,
+    params.caseType,
+    params.appealProvision,
+    params.appealProvisionCustom
+  );
+
+  const parsedFiling = safeParseDate(params.filingDate);
+  const validOrderDates = (params.impugnedOrders || [])
+    .map((o) => safeParseDate(o?.date))
+    .filter((d): d is Date => d !== null);
+
+  if (!parsedFiling || validOrderDates.length === 0) {
+    return { delay: 0, daysDifference: 0, isBeyondMaxDelay: false, limitation };
+  }
+
+  // Earliest impugned order governs limitation when multiple orders are challenged
+  const earliestOrderDate = validOrderDates.reduce((earliest, cur) =>
+    cur.getTime() < earliest.getTime() ? cur : earliest
+  );
+
+  const diff = calendarDaysBetween(parsedFiling, earliestOrderDate);
+  const actualDelay = Math.max(0, diff - limitation.limitationDays);
+  const isBeyondMaxDelay =
+    limitation.maxCondonableDays != null && actualDelay > limitation.maxCondonableDays;
+
+  return { delay: actualDelay, daysDifference: diff, isBeyondMaxDelay, limitation };
+}
 
 export function useCalculatedValues() {
   const form = useFormContext<DraftoProject>();
@@ -15,10 +66,6 @@ export function useCalculatedValues() {
   const caseType = useWatch({ control: form.control, name: 'caseType' });
   const appealProvision = useWatch({ control: form.control, name: 'appeal.provision' });
   const appealProvisionCustom = useWatch({ control: form.control, name: 'appeal.provisionCustom' });
-
-  const limitation = useMemo(() => {
-    return getAppealLimitation(courtType, caseType, appealProvision, appealProvisionCustom);
-  }, [courtType, caseType, appealProvision, appealProvisionCustom]);
 
   const ioText = useMemo(() => {
     if (!impugnedOrders || impugnedOrders.length === 0) {
@@ -36,22 +83,18 @@ export function useCalculatedValues() {
       .join(' and ');
   }, [impugnedOrders]);
 
-  const { delay, daysDifference, isBeyondMaxDelay } = useMemo(() => {
-    if (!filingDate || !impugnedOrders || impugnedOrders.length === 0) {
-      return { delay: 0, daysDifference: 0, isBeyondMaxDelay: false };
-    }
-
-    const latestOrder = impugnedOrders.reduce((latest, current) => {
-      return new Date(latest.date) > new Date(current.date) ? latest : current;
-    });
-
-    const diff = differenceInDays(new Date(filingDate), new Date(latestOrder.date));
-    const calculatedDelay = diff - limitation.limitationDays;
-    const actualDelay = Math.max(0, calculatedDelay);
-    const isBeyond = limitation.maxCondonableDays != null && actualDelay > limitation.maxCondonableDays;
-
-    return { delay: actualDelay, daysDifference: diff, isBeyondMaxDelay: isBeyond };
-  }, [impugnedOrders, filingDate, limitation]);
+  const { delay, daysDifference, isBeyondMaxDelay, limitation } = useMemo(
+    () =>
+      computeFilingDelay({
+        impugnedOrders,
+        filingDate,
+        courtType,
+        caseType,
+        appealProvision,
+        appealProvisionCustom,
+      }),
+    [impugnedOrders, filingDate, courtType, caseType, appealProvision, appealProvisionCustom]
+  );
 
   return {
     ioText,

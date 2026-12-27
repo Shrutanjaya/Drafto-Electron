@@ -18,27 +18,24 @@ import {
 } from "@/components/ui/form"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
-import { PlusCircle, Trash2, GripVertical, Heading, Plus } from "lucide-react"
+import { PlusCircle, Trash2, Heading, Plus } from "lucide-react"
 import { BadhiyaBox } from "./badhiya-box"
 import { IaAnnexureDialog } from "./ia-annexure-dialog"
 import {
-  DEFAULT_GROUNDS_HEADING_STYLE,
-  HEADING_STYLE_OPTIONS,
   headingLabelFor,
   getGroundsHeadingStyle,
-  type GroundsHeadingStyle,
   type GroundsRow,
 } from "@/lib/grounds-headings"
 import {
   DndContext,
+  DragOverlay,
   closestCenter,
   KeyboardSensor,
   PointerSensor,
   useSensor,
   useSensors,
-  DragEndEvent,
+  type DragEndEvent,
+  type DragStartEvent,
 } from '@dnd-kit/core';
 import {
   arrayMove,
@@ -49,7 +46,13 @@ import {
 } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 import { cn } from "@/lib/utils";
-import React, { useEffect, useState } from "react"
+import React, { useEffect, useMemo, useState } from "react"
+import {
+  RowGripMenu,
+  ReorderModeToggle,
+  DragPreviewChip,
+  stripHtmlSnippet,
+} from "./row-reorder-controls"
 
 type AamTableName = "grounds" | "questionsOfLaw" | "interimReliefGrounds" | "interimReliefPrayers" | "standardIas.additionalDocumentsGrounds" | "customIas.0.grounds" | "customIas.0.prayers" | "customIas.1.grounds" | "customIas.1.prayers" | "customIas.2.grounds" | "customIas.2.prayers" | "customIas.3.grounds" | "customIas.3.prayers" | "customIas.4.grounds" | "customIas.4.prayers"
   // Writ Petition (Delhi HC) paths
@@ -65,11 +68,17 @@ interface AamTableProps {
     name: AamTableName;
     defaultRows?: number;
     disabled?: boolean;
-    // Row label style. "alpha" (default) shows A, B, C… "numeric" shows running
-    // paragraph numbers starting at `numericStart` — used by the Additional
-    // Documents IA, whose grounds become numbered paras (3, 4, 5…) in the docx.
-    labelMode?: "alpha" | "numeric";
+    // Row label style:
+    // - "alpha" (default): A, B, C…
+    // - "numeric": running paragraph numbers starting at `numericStart` (1., 2., 3.…)
+    // - "lower-alpha": a., b., c.…
+    // - "lower-alpha-parens": (a), (b), (c)…
+    // - "lower-roman": i., ii., iii.…
+    // - "upper-roman": I., II., III.…
+    // - "decimal-sub": 5.1, 5.2, 5.3… (uses `decimalParent`, default 5)
+    labelMode?: "alpha" | "numeric" | "lower-alpha" | "lower-alpha-parens" | "lower-roman" | "upper-roman" | "decimal-sub";
     numericStart?: number;
+    decimalParent?: number;
     // Grounds tables let the user place headings between the rows. A heading is
     // a row of this same list (see lib/grounds-headings.ts); it takes no letter,
     // so the lettering runs on across it.
@@ -78,14 +87,31 @@ interface AamTableProps {
     annexureLabelFormatter?: (ordinal: number) => string;
 }
 
-const SortableRow = ({ id, children }: { id: string, children: React.ReactNode }) => {
+const SortableRow = ({
+  id,
+  index,
+  total,
+  onMoveTo,
+  compact = false,
+  disabled = false,
+  children,
+}: {
+  id: string;
+  index: number;
+  total: number;
+  onMoveTo: (targetIndex: number) => void;
+  compact?: boolean;
+  disabled?: boolean;
+  children: React.ReactNode;
+}) => {
   const {
     attributes,
     listeners,
     setNodeRef,
     transform,
     transition,
-  } = useSortable({id});
+    isDragging,
+  } = useSortable({ id });
 
   const style = {
     transform: CSS.Transform.toString(transform),
@@ -93,17 +119,25 @@ const SortableRow = ({ id, children }: { id: string, children: React.ReactNode }
   };
 
   return (
-    <TableRow ref={setNodeRef} style={style} {...attributes} className="border-none">
-      <TableCell className="p-0 align-top pt-1">
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          className="h-7 w-7 cursor-grab"
-          {...listeners}
-        >
-          <GripVertical className="h-4 w-4" />
-        </Button>
+    <TableRow
+      ref={setNodeRef}
+      style={style}
+      className={cn(
+        "border-none",
+        compact && "border-b border-border/40 hover:bg-muted/40",
+        isDragging && "opacity-35"
+      )}
+    >
+      <TableCell className={cn("p-0", compact ? "align-middle py-0.5" : "align-top pt-1")}>
+        <RowGripMenu
+          index={index}
+          total={total}
+          onMoveTo={onMoveTo}
+          dragAttributes={attributes}
+          dragListeners={listeners}
+          isDragging={isDragging}
+          disabled={disabled}
+        />
       </TableCell>
       {children}
     </TableRow>
@@ -120,72 +154,6 @@ const ClientSideDnd = ({ children }: { children: React.ReactNode }) => {
 };
 
 
-// Style and formatting for the headings in this section — one choice for all of
-// them (a sequence in mixed styles would be wrong, and it keeps the editor
-// uncluttered). Tucked into a popover so it costs one small button on screen.
-function HeadingStyleControl() {
-  const form = useFormContext<DraftoProject>();
-  const watched = useWatch({ control: form.control, name: "groundsHeadingStyle" as any });
-  const style = getGroundsHeadingStyle(watched ? { groundsHeadingStyle: watched } : form.getValues());
-
-  const set = (patch: Partial<GroundsHeadingStyle>) =>
-    form.setValue("groundsHeadingStyle" as any, { ...style, ...patch } as any, { shouldDirty: true });
-
-  const FormatToggle = ({
-    on, onClick, label, title, className,
-  }: { on: boolean; onClick: () => void; label: string; title: string; className?: string }) => (
-    <button
-      type="button"
-      onClick={onClick}
-      title={title}
-      aria-pressed={on}
-      className={cn(
-        "h-6 min-w-[26px] rounded border px-1.5 text-[11px] leading-none transition-colors",
-        on ? "border-primary bg-primary text-primary-foreground dark:text-white" : "border-input bg-background hover:bg-accent",
-        className,
-      )}
-    >
-      {label}
-    </button>
-  );
-
-  return (
-    <Popover>
-      <PopoverTrigger asChild>
-        <Button type="button" variant="ghost" size="sm" className="h-7 px-2 text-[11px] text-muted-foreground">
-          Heading style
-        </Button>
-      </PopoverTrigger>
-      <PopoverContent align="start" className="w-[230px] space-y-2 p-3">
-        <div className="space-y-1">
-          <p className="text-[10px] uppercase tracking-wide text-muted-foreground">Numbering</p>
-          <Select value={style.numbering} onValueChange={(v) => set({ numbering: v as GroundsHeadingStyle["numbering"] })}>
-            <SelectTrigger className="h-7 text-xs"><SelectValue /></SelectTrigger>
-            <SelectContent>
-              {HEADING_STYLE_OPTIONS.map((o) => (
-                <SelectItem key={o.value} value={o.value} className="text-xs">{o.label}</SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
-        <div className="space-y-1">
-          <p className="text-[10px] uppercase tracking-wide text-muted-foreground">Formatting</p>
-          <div className="flex flex-wrap gap-1">
-            <FormatToggle on={style.bold} onClick={() => set({ bold: !style.bold })} label="B" title="Bold" className="font-bold" />
-            <FormatToggle on={style.italics} onClick={() => set({ italics: !style.italics })} label="I" title="Italics" className="italic font-serif" />
-            <FormatToggle on={style.underline} onClick={() => set({ underline: !style.underline })} label="U" title="Underline" className="underline" />
-            <FormatToggle on={style.smallCaps} onClick={() => set({ smallCaps: !style.smallCaps })} label="Aa" title="Small capitals" />
-            <FormatToggle on={style.allCaps} onClick={() => set({ allCaps: !style.allCaps })} label="AA" title="All capitals" />
-          </div>
-        </div>
-        <p className="text-[10px] leading-snug text-muted-foreground">
-          Applies to every heading in this section. The grounds keep their own lettering, running on across headings.
-        </p>
-      </PopoverContent>
-    </Popover>
-  );
-}
-
 /**
  * A table of rows bound to `name`.
  *
@@ -201,7 +169,7 @@ export function AamTable(props: AamTableProps) {
   return <AamTableInner key={props.name} {...props} />;
 }
 
-function AamTableInner({ name, defaultRows = 10, disabled = false, labelMode = "alpha", numericStart = 1, allowHeadings = false, annexureLabelFormatter }: AamTableProps) {
+function AamTableInner({ name, defaultRows = 10, disabled = false, labelMode = "alpha", numericStart = 1, decimalParent = 5, allowHeadings = false, annexureLabelFormatter }: AamTableProps) {
   const form = useFormContext<DraftoProject>()
   const { fields, append, remove, move, insert, replace } = useFieldArray({
     control: form.control,
@@ -372,10 +340,39 @@ function AamTableInner({ name, defaultRows = 10, disabled = false, labelMode = "
     return out;
   };
 
+  const toRoman = (num: number): string => {
+    const map: [number, string][] = [
+      [1000, "M"], [900, "CM"], [500, "D"], [400, "CD"],
+      [100, "C"], [90, "XC"], [50, "L"], [40, "XL"],
+      [10, "X"], [9, "IX"], [5, "V"], [4, "IV"], [1, "I"],
+    ];
+    let n = Math.max(1, num);
+    let out = "";
+    for (const [val, sym] of map) {
+      while (n >= val) { out += sym; n -= val; }
+    }
+    return out;
+  };
+
   const rowLabel = (index: number): string => {
     let ordinal = 0;
     for (let i = 0; i < index; i++) if (!labelRows[i]?.isHeading) ordinal++;
-    return labelMode === "numeric" ? `${numericStart + ordinal}.` : alphaLabel(ordinal);
+    switch (labelMode) {
+      case "numeric":
+        return `${numericStart + ordinal}.`;
+      case "lower-alpha":
+        return `${alphaLabel(ordinal).toLowerCase()}.`;
+      case "lower-alpha-parens":
+        return `(${alphaLabel(ordinal).toLowerCase()})`;
+      case "lower-roman":
+        return `${toRoman(ordinal + 1).toLowerCase()}.`;
+      case "upper-roman":
+        return `${toRoman(ordinal + 1)}.`;
+      case "decimal-sub":
+        return `${decimalParent}.${ordinal + 1}`;
+      default:
+        return alphaLabel(ordinal);
+    }
   };
 
   const moveRowByDelta = (index: number, direction: -1 | 1) => {
@@ -430,58 +427,90 @@ function AamTableInner({ name, defaultRows = 10, disabled = false, labelMode = "
     </TableRow>
   );
 
+  const [reorderMode, setReorderMode] = useState(false);
+  const [activeDragId, setActiveDragId] = useState<string | null>(null);
+
+  // Automatically exit compact reorder mode if rows are deleted down to <= 1
+  useEffect(() => {
+    if (reorderMode && fields.length <= 1) {
+      setReorderMode(false);
+    }
+  }, [reorderMode, fields.length]);
+
   const sensors = useSensors(
-    useSensor(PointerSensor),
+    useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
     useSensor(KeyboardSensor, {
       coordinateGetter: sortableKeyboardCoordinates,
     })
   );
 
+  const moveRowToIndex = (oldIndex: number, newIndex: number) => {
+    if (oldIndex === newIndex || oldIndex < 0 || newIndex < 0 || newIndex >= fields.length) return;
+    const before = (form.getValues(name) as any[] | undefined)?.map((r) => ({ ...r })) ?? [];
+    move(oldIndex, newIndex);
+    if (before.length > 0) {
+      form.setValue(name as any, arrayMove(before, oldIndex, newIndex) as any, { shouldDirty: true });
+    }
+  };
+
+  const handleDragStart = (event: DragStartEvent) => {
+    setActiveDragId(String(event.active.id));
+  };
+
   const handleDragEnd = (event: DragEndEvent) => {
-    const {active, over} = event;
+    const { active, over } = event;
+    setActiveDragId(null);
 
     if (over && active.id !== over.id) {
       const oldIndex = rowKeys.indexOf(String(active.id));
       const newIndex = rowKeys.indexOf(String(over.id));
-      if (oldIndex < 0 || newIndex < 0) return;
-
-      // Snapshot BEFORE the move, then re-assert the intended order afterwards.
-      //
-      // The field array's own move() reorders its internal copy, but where this
-      // table is bound inside an array the form does not track as a field array
-      // — oa.mas.<n>.body, the CAT applications — the rows that changed index
-      // could come back with no value at all. Every editor from the drop point
-      // down then read "nothing", blanked itself, and wrote that blank back:
-      // drag row D above row C and both lost their text.
-      //
-      // Writing the reordered array explicitly makes the stored data
-      // authoritative. It is idempotent: where move() already did the right
-      // thing, this writes exactly the same array.
-      const before = (form.getValues(name) as any[] | undefined)?.map((r) => ({ ...r })) ?? [];
-      move(oldIndex, newIndex);
-      if (before.length > 0) {
-        form.setValue(name as any, arrayMove(before, oldIndex, newIndex) as any, { shouldDirty: true });
+      if (oldIndex >= 0 && newIndex >= 0) {
+        moveRowToIndex(oldIndex, newIndex);
       }
     }
-  }
+  };
+
+  const activeDragPreview = useMemo(() => {
+    if (!activeDragId) return null;
+    const idx = rowKeys.indexOf(activeDragId);
+    if (idx < 0) return null;
+    const liveRow = ((form.getValues(name) as any[] | undefined)?.[idx] || fields[idx]) as any;
+    const isH = allowHeadings && !!labelRows[idx]?.isHeading;
+    return {
+      badge: isH ? (headingLabelFor(labelRows, idx, headingStyle) || "Heading") : rowLabel(idx),
+      snippet: isH ? String(liveRow?.heading || "(Untitled heading)") : stripHtmlSnippet(liveRow?.particulars),
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeDragId, rowKeys, fields, allowHeadings, name]);
 
   return (
     <fieldset disabled={disabled} className="space-y-1 group">
+      {!disabled && (fields.length > 1 || reorderMode) && (
+        <div className="flex items-center justify-end px-1">
+          <ReorderModeToggle
+            active={reorderMode}
+            onToggle={() => setReorderMode((v) => !v)}
+            total={fields.length}
+          />
+        </div>
+      )}
       <div className="rounded-md group-disabled:opacity-50 group-disabled:blur-sm">
         <ClientSideDnd>
           <DndContext
             sensors={sensors}
             collisionDetection={closestCenter}
+            onDragStart={handleDragStart}
             onDragEnd={handleDragEnd}
+            onDragCancel={() => setActiveDragId(null)}
           >
-            <Table wrapperClassName="overflow-visible">
+            <Table wrapperClassName="overflow-visible" className="table-fixed w-full">
               <TableHeader>
                 <TableRow className="border-none">
-                  <TableHead className="w-[30px] p-0 text-xs"></TableHead>
-                  <TableHead className="w-[30px] text-center p-0 text-xs"></TableHead>
+                  <TableHead className="w-[28px] p-0 text-xs"></TableHead>
+                  <TableHead className="w-[34px] text-center p-0 text-xs"></TableHead>
                   <TableHead className="text-center p-0 text-xs">Particulars</TableHead>
-                  {annexureLabelFormatter && <TableHead className="w-[80px] text-center p-0 text-xs">Annex</TableHead>}
-                  <TableHead className="w-[30px] text-center p-0 text-xs"></TableHead>
+                  {annexureLabelFormatter && <TableHead className="w-[72px] text-center p-0 text-xs">Annex</TableHead>}
+                  <TableHead className="w-[28px] text-center p-0 text-xs"></TableHead>
                 </TableRow>
               </TableHeader>
               <SortableContext
@@ -492,14 +521,60 @@ function AamTableInner({ name, defaultRows = 10, disabled = false, labelMode = "
                     {fields.map((item, index) => {
                       const rowKey = rowKeys[index];
                       const isHeading = allowHeadings && !!labelRows[index]?.isHeading;
+
+                      if (reorderMode) {
+                        const liveRow = ((form.getValues(name) as any[] | undefined)?.[index] || item) as any;
+                        const snippet = isHeading
+                          ? (String(liveRow?.heading || "").trim() || "(Untitled heading)")
+                          : (stripHtmlSnippet(liveRow?.particulars, 120) || "(Empty row)");
+                        return (
+                          <SortableRow
+                            key={rowKey}
+                            id={rowKey}
+                            index={index}
+                            total={fields.length}
+                            onMoveTo={(to) => moveRowToIndex(index, to)}
+                            compact
+                            disabled={disabled}
+                          >
+                            <TableCell className="py-1 font-medium text-xs p-0 text-center text-muted-foreground whitespace-nowrap truncate">
+                              {isHeading ? headingLabelFor(labelRows, index, headingStyle) : rowLabel(index)}
+                            </TableCell>
+                            <TableCell className="py-1 px-1.5 min-w-0 overflow-hidden">
+                              <span className={cn("block text-xs truncate", isHeading ? "font-semibold text-primary" : "text-foreground/90")}>
+                                {snippet}
+                              </span>
+                            </TableCell>
+                            {annexureLabelFormatter && <TableCell className="py-1 p-0" />}
+                            <TableCell className="py-1 p-0 text-center">
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon"
+                                className="text-destructive hover:text-destructive h-6 w-6"
+                                onClick={() => removeAt(index)}
+                              >
+                                <Trash2 className="h-3 w-3" />
+                              </Button>
+                            </TableCell>
+                          </SortableRow>
+                        );
+                      }
+
                       return (
                       <React.Fragment key={rowKey}>
                       {allowHeadings && <InsertHeadingStrip at={index} />}
-                      <SortableRow id={rowKey}>
+                      <SortableRow
+                        id={rowKey}
+                        index={index}
+                        total={fields.length}
+                        onMoveTo={(to) => moveRowToIndex(index, to)}
+                        disabled={disabled}
+                      >
                         <TableCell className={cn("font-medium text-xs p-0 text-center", isHeading ? "align-middle text-muted-foreground" : "align-top pt-2")}>
                           {isHeading ? headingLabelFor(labelRows, index, headingStyle) : rowLabel(index)}
                         </TableCell>
-                        <TableCell className="p-0">
+                        <TableCell className="p-0 min-w-0 overflow-hidden">
                           {isHeading ? (
                             // The heading is shown the way it will print, so the
                             // formatting choice is visible where it is made.
@@ -536,6 +611,7 @@ function AamTableInner({ name, defaultRows = 10, disabled = false, labelMode = "
                                 <FormItem>
                                   <FormControl>
                                     <BadhiyaBox
+                                      lazy
                                       value={field.value}
                                       onChange={field.onChange}
                                       disabled={disabled}
@@ -592,7 +668,7 @@ function AamTableInner({ name, defaultRows = 10, disabled = false, labelMode = "
                       </React.Fragment>
                       );
                     })}
-                    {allowHeadings && fields.length > 0 && <InsertHeadingStrip at={fields.length} />}
+                    {allowHeadings && fields.length > 0 && !reorderMode && <InsertHeadingStrip at={fields.length} />}
                 </TableBody>
               </SortableContext>
               {fields.length === 0 && (
@@ -605,6 +681,11 @@ function AamTableInner({ name, defaultRows = 10, disabled = false, labelMode = "
                 </TableBody>
               )}
             </Table>
+            <DragOverlay dropAnimation={null}>
+              {activeDragPreview ? (
+                <DragPreviewChip badge={activeDragPreview.badge} snippet={activeDragPreview.snippet} />
+              ) : null}
+            </DragOverlay>
           </DndContext>
         </ClientSideDnd>
       </div>
@@ -620,20 +701,17 @@ function AamTableInner({ name, defaultRows = 10, disabled = false, labelMode = "
           <PlusCircle className="h-4 w-4" />
         </Button>
         {allowHeadings && (
-          <>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="h-7 gap-1 px-2 text-[11px]"
-              onClick={() => insertHeadingAt(fields.length)}
-              title="Add a heading at the end (or use the line between any two rows)"
-            >
-              <Heading className="h-3.5 w-3.5" />
-              Heading
-            </Button>
-            <HeadingStyleControl />
-          </>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="h-7 gap-1 px-2 text-[11px]"
+            onClick={() => insertHeadingAt(fields.length)}
+            title="Add a heading at the end (or use the line between any two rows)"
+          >
+            <Heading className="h-3.5 w-3.5" />
+            Heading
+          </Button>
         )}
       </div>
     </fieldset>

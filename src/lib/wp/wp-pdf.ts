@@ -13,7 +13,10 @@ import { PDFDocument, rgb, degrees, PDFDict, PDFName, PDFArray, PDFHexString, PD
 import { embedStampFont } from "@/lib/pdf-stamp-fonts";
 import { getWpStampSettings, type WpStampSettings } from "./wp-settings";
 import { getSettings } from "@/components/dialogs/settings-dialog";
-import { convertDocxToPdf as ipcConvertDocxToPdf } from "@/lib/ipc/pdf";
+import {
+  convertDocxToPdf as ipcConvertDocxToPdf,
+  convertDocxBatchToPdf as ipcConvertDocxBatchToPdf,
+} from "@/lib/ipc/pdf";
 import type { DraftoProject } from "@/lib/schema";
 import { getPaperbookFileName } from "@/lib/project-name";
 import { vakalatnamaIndexTitle } from "@/lib/vakalatnama";
@@ -35,8 +38,10 @@ import {
   wpActiveCms,
   wpCmTitle,
   wpFrontMatterOrder,
+  wpIndexItems,
 } from "./wp-actions";
-import { factsAnnexureSentence } from "./wp-facts";
+import { cleanAnnexureTitle } from "@/lib/annexure-details";
+import { factsAnnexureSentence, withAnnexureCustomText } from "./wp-facts";
 
 export function b64ToBytes(b64: string): Uint8Array {
   return Uint8Array.from(atob(b64), c => c.charCodeAt(0));
@@ -93,6 +98,41 @@ export async function docxToPdf(docxB64: string): Promise<PDFDocument> {
   const res = await ipcConvertDocxToPdf(b64ToBytes(docxB64));
   if (!res.success || !res.pdfBase64) throw new Error(res.error || "PDF conversion failed");
   return PDFDocument.load(b64ToBytes(res.pdfBase64));
+}
+
+/**
+ * Convert multiple base64 DOCX documents to PDFDocuments in a SINGLE batched
+ * Word / LibreOffice session (streaming progress to `onProgress`).
+ */
+export async function docxBatchToPdfs(
+  entries: { key: string; label?: string; docxB64: string }[],
+  onProgress?: (label: string) => void,
+): Promise<Map<string, PDFDocument>> {
+  const out = new Map<string, PDFDocument>();
+  if (!entries.length) return out;
+  const batchRes = await ipcConvertDocxBatchToPdf(
+    entries.map((e) => ({ key: e.key, label: e.label, docxBase64: e.docxB64 })),
+    (ev) => {
+      if (onProgress) {
+        onProgress(
+          ev.label
+            ? `Converting ${ev.label} (${ev.completed}/${ev.total})…`
+            : `Converting drafts (${ev.completed}/${ev.total})…`
+        );
+      }
+    },
+  );
+  if (!batchRes.success && batchRes.error) {
+    throw new Error(batchRes.error);
+  }
+  for (const e of entries) {
+    const r = batchRes.results?.[e.key];
+    if (!r?.success || !r.pdfBase64) {
+      throw new Error(r?.error || `PDF conversion failed for ${e.label || e.key}`);
+    }
+    out.set(e.key, await PDFDocument.load(b64ToBytes(r.pdfBase64)));
+  }
+  return out;
 }
 
 export interface WpBookmark {
@@ -219,10 +259,17 @@ export async function generateWpPdf(
     // `trueCopy` marks annexure pages that receive the True Copy stamp.
     interface BodyItem { key: string; title: string; pdf: PDFDocument | null; paginated: boolean; colly?: { title: string; offset: number }[]; label?: string; phantomPages?: number; trueCopy?: boolean; subCopy?: { typedOffset: number; trueOffset: number }; }
     const items: BodyItem[] = [];
+    const pendingDocx: { key: string; label: string; docxB64: string; itemIdx: number }[] = [];
 
+    const queueDocx = (docx: string | undefined, key: string, title: string) => {
+      if (!docx) return;
+      const itemIdx = items.length;
+      items.push({ key, title, pdf: null, paginated: true });
+      pendingDocx.push({ key: `wp_${itemIdx}_${key}`, label: title, docxB64: docx, itemIdx });
+    };
     const genItem = async (gen: (p: DraftoProject) => Promise<{ docx?: string }>, key: string, title: string) => {
       const res = await gen(project);
-      if (res.docx) items.push({ key, title, pdf: await docxToPdf(res.docx), paginated: true });
+      queueDocx(res.docx, key, title);
     };
     const uploadItem = async (entry: any, key: string, title: string): Promise<boolean> => {
       const bytes = await fileBytes(entry?.file, entry?.filePath);
@@ -303,16 +350,25 @@ export async function generateWpPdf(
         if (!bytes && altAnnex) {
           bytes = await fileBytes(altAnnex.file, altAnnex.filePath);
         }
-        let typedBytes = await fileBytes(annex.typedOrTranslatedFile, annex.typedOrTranslatedFilePath);
-        if (!typedBytes && altAnnex) {
+        const isPairedCopy =
+          annex.copyType === "true and typed copy" ||
+          annex.copyType === "true and translated copy";
+        let typedBytes = isPairedCopy
+          ? await fileBytes(annex.typedOrTranslatedFile, annex.typedOrTranslatedFilePath)
+          : null;
+        if (isPairedCopy && !typedBytes && altAnnex) {
           typedBytes = await fileBytes(altAnnex.typedOrTranslatedFile, altAnnex.typedOrTranslatedFilePath);
         }
-        const hasTyped = !!typedBytes;
+        const hasTyped = isPairedCopy && !!typedBytes;
         const copyKind =
           annex.copyType === "true and translated copy" || annex.copyType === "translated copy"
             ? "Translated Copy"
             : "Typed Copy";
         const translatedFirst = !!getSettings().slpTranslatedCopyFirst;
+
+        const rawDesc = cleanAnnexureTitle(annex.title, annex.date, { stripCopyPrefix: true }) || "[description]";
+        const datedPart = annex.date?.trim() ? ` dated ${annex.date.trim()}` : "";
+        const cleanDesc = withAnnexureCustomText(`${rawDesc}${datedPart}`, annex).replace(/\.\s*$/, "");
 
         if (hasTyped && bytes) {
           let origPdf = await pdfFromBytes(bytes);
@@ -320,11 +376,9 @@ export async function generateWpPdf(
           if (!origPdf || origPdf.getPageCount() === 0) { origPdf = await PDFDocument.create(); origPdf.addPage(); }
           if (!typedPdf || typedPdf.getPageCount() === 0) { typedPdf = await PDFDocument.create(); typedPdf.addPage(); }
 
-          const origTitle = baseTitle.replace(/\btrue and (?:typed|translated) copy\b/i, (m) => /^[A-Z]/.test(m) ? "True copy" : "true copy");
-          const typedTitle = baseTitle.replace(/\btrue and (?:typed|translated) copy\b/i, (m) => /^[A-Z]/.test(m) ? copyKind : copyKind.toLowerCase());
           const origItem: BodyItem = {
             key: `annex:${annex.id}`,
-            title: origTitle,
+            title: `Annexure P-${pNumber}: True copy of ${cleanDesc}`,
             pdf: origPdf,
             paginated: true,
             label: `Annexure P-${pNumber}`,
@@ -332,7 +386,7 @@ export async function generateWpPdf(
           };
           const typedItem: BodyItem = {
             key: `annex:${annex.id}:typed`,
-            title: typedTitle === baseTitle ? `${baseTitle} (${copyKind})` : typedTitle,
+            title: `${copyKind} of Annexure P-${pNumber}: ${cleanDesc}`,
             pdf: typedPdf,
             paginated: true,
             label: `${copyKind} of Annexure P-${pNumber}`,
@@ -346,10 +400,9 @@ export async function generateWpPdf(
         } else if (hasTyped && !bytes) {
           src = await pdfFromBytes(typedBytes!);
           if (!src || src.getPageCount() === 0) { src = await PDFDocument.create(); src.addPage(); }
-          const typedTitle = baseTitle.replace(/\bTrue and (?:typed|translated) copy\b/i, copyKind);
           items.push({
             key: `annex:${annex.id}`,
-            title: typedTitle === baseTitle ? `${baseTitle} (${copyKind})` : typedTitle,
+            title: `Annexure P-${pNumber}: ${copyKind.toLowerCase().replace(/^./, (c) => c.toUpperCase())} of ${cleanDesc}`,
             pdf: src,
             paginated: true,
             label: `${copyKind} of Annexure P-${pNumber}`,
@@ -358,9 +411,10 @@ export async function generateWpPdf(
         } else {
           src = bytes ? await pdfFromBytes(bytes) : null;
           if (!src || src.getPageCount() === 0) { src = await PDFDocument.create(); src.addPage(); }
+          const singleCopy = (annex.copyType || "true copy").replace(/^./, (c) => c.toUpperCase());
           items.push({
             key: `annex:${annex.id}`,
-            title: baseTitle,
+            title: `Annexure P-${pNumber}: ${singleCopy} of ${cleanDesc}`,
             pdf: src,
             paginated: true,
             label: `Annexure P-${pNumber}`,
@@ -383,7 +437,7 @@ export async function generateWpPdf(
       const signedPdf = signedBytes ? await pdfFromBytes(signedBytes) : null;
 
       const res = await generateWpSingleCm(project, i, true, !!signedPdf);
-      if (res.docx) items.push({ key: `cm:${i}`, title: wpCmTitle(cms[i]), pdf: await docxToPdf(res.docx), paginated: true });
+      queueDocx(res.docx, `cm:${i}`, wpCmTitle(cms[i]));
       if (signedPdf) {
         items.push({ key: `cmaff:${i}`, title: `${wpCmTitle(cms[i])} — Affidavit (signed)`, pdf: signedPdf, paginated: true });
       }
@@ -417,6 +471,17 @@ export async function generateWpPdf(
     if (!hadVak) {
       await genItem(generateWpVakalatnama, "vakalatnama", vakTitle);
     }
+
+    // Batch-convert ALL generated WP drafts in a SINGLE Word/LibreOffice session!
+    if (pendingDocx.length > 0) {
+      if (signal?.aborted) throw new DOMException("Cancelled", "AbortError");
+      onProgress?.(`Converting ${pendingDocx.length} drafts to PDF…`);
+      const converted = await docxBatchToPdfs(pendingDocx, onProgress);
+      for (const job of pendingDocx) {
+        items[job.itemIdx].pdf = converted.get(job.key) ?? null;
+      }
+    }
+
     if (vakExtras.length > 0) {
       const vakItem = items.find((it) => it.key === "vakalatnama");
       if (vakItem?.pdf) {
@@ -545,7 +610,7 @@ export async function generateWpPdf(
         const off = prayerOffsetByKey[opts.key];
         const prayerPage = bm.startPage + off;
         bookmarks.push({
-          title: `PRAYER [pg.${prayerPage}]`,
+          title: "PRAYER",
           pageIndex: startIndex + off,
           startPage: prayerPage,
           endPage: prayerPage,
@@ -633,19 +698,40 @@ export async function generateWpPdf(
 
     // Add clickable GoTo link annotations on the Index pages so judges can tap
     // any Index row to jump straight to that pleading or annexure.
-    const indexRange = rangeByKey["index"];
-    if (indexRange) {
-      const idxPages: number[] = [];
-      for (let p = indexRange.s - 1; p <= indexRange.e - 1; p++) idxPages.push(p);
-      await addIndexPageLinks(
-        merged,
-        idxPages,
-        bookmarks.map((b) => ({
-          label: b.title,
-          pageIndex: b.pageIndex,
-          pageLabel: b.startPage,
-        }))
-      );
+    const indexPageCount = indexPdf ? indexPdf.getPageCount() : 0;
+    if (indexPageCount > 0) {
+      const idxPages = Array.from({ length: indexPageCount }, (_, i) => i);
+      const sNoByKey: Record<string, number> = {};
+      wpIndexItems(project).forEach((it, idx) => { sNoByKey[it.key] = idx + 1; });
+
+      // Build targets keyed cleanly to each Index row (using first merged page per key)
+      const firstBmByKey = new Map<string, WpBookmark>();
+      const itemKeys = items.map((it) => it.key);
+      // Match bookmarks (skipping Index and PRAYER) back to item keys in order
+      let bmCursor = 0;
+      for (let ii = 0; ii < items.length; ii++) {
+        const it = items[ii];
+        if (!it.pdf || it.pdf.getPageCount() === 0) continue;
+        while (bmCursor < bookmarks.length && (bookmarks[bmCursor].title === "Index" || bookmarks[bmCursor].title === "PRAYER")) {
+          bmCursor++;
+        }
+        const bm = bookmarks[bmCursor];
+        if (bm) {
+          const baseKey = it.key.endsWith(":typed") ? it.key.slice(0, -":typed".length) : it.key;
+          if (!firstBmByKey.has(baseKey)) firstBmByKey.set(baseKey, bm);
+          bmCursor++;
+        }
+      }
+      void itemKeys;
+
+      const linkTargets = Array.from(firstBmByKey.entries()).map(([key, bm]) => ({
+        label: bm.title,
+        pageIndex: bm.pageIndex,
+        pageLabel: bm.startPage,
+        sNo: sNoByKey[key],
+      }));
+
+      await addIndexPageLinks(merged, idxPages, linkTargets);
     }
 
     let wpLodOffset = -1;
@@ -674,12 +760,17 @@ export async function generateWpPdf(
         }
       } else if (b.title.startsWith("Writ Petition")) {
         shortBookmarks.push({ title: `Writ Petition @${b.startPage || 1}`, pageIndex: b.pageIndex });
-      } else if (b.title.startsWith("PRAYER [pg.")) {
-        shortBookmarks.push({ title: b.title, pageIndex: b.pageIndex });
-      } else if (b.title.startsWith("Annexure P-")) {
-        const isTyped = /\bTyped copy\b|\(Typed Copy\)/i.test(b.title);
-        const isTranslated = /\bTranslated copy\b|\(Translated Copy\)/i.test(b.title);
-        const cleanTitle = b.title.replace(/\s*\((Typed|Translated) Copy\)\s*$/i, "");
+      } else if (b.title === "PRAYER" || b.title.startsWith("PRAYER [pg.")) {
+        shortBookmarks.push({
+          title: b.title === "PRAYER" && b.startPage !== undefined ? `PRAYER [pg.${b.startPage}]` : b.title,
+          pageIndex: b.pageIndex,
+        });
+      } else if (b.title.startsWith("Annexure P-") || /^(?:Typed|Translated) Copy of Annexure P-/i.test(b.title)) {
+        const isTyped = /^Typed Copy of |\bTyped copy\b|\(Typed Copy\)/i.test(b.title);
+        const isTranslated = /^Translated Copy of |\bTranslated copy\b|\(Translated Copy\)/i.test(b.title);
+        const cleanTitle = b.title
+          .replace(/^(?:Typed|Translated) Copy of /i, "")
+          .replace(/\s*\((Typed|Translated) Copy\)\s*$/i, "");
         const colonMatch = cleanTitle.match(/^Annexure P-(\d+)(?:\s*\(Colly\))?:\s*(.+)$/i);
         const proseMatch = cleanTitle.match(
           /^Annexure P-(\d+)(?:\s*\(Colly\))?\s+(?:is|are)\s+(?:a\s+(?:true(?:\s+and\s+(?:typed|translated))?|typed|translated)\s+copy|(?:Typed|Translated)\s+Copy|true\s+copies)\s+of\s+(.+)$/i

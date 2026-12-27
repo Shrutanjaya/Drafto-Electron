@@ -1,6 +1,6 @@
 "use client";
 
-import React, { createContext, useContext, useEffect, useState } from "react";
+import React, { createContext, useContext, useEffect, useRef, useState } from "react";
 import { useFormContext } from "react-hook-form";
 import type { DraftoProject } from "@/lib/schema";
 import { annexureRowsOf } from "@/lib/wp/facts-mode";
@@ -118,6 +118,9 @@ function couldAffectAnnexures(name?: string): boolean {
 
 export function AnnexureNumberingProvider({ children }: { children: React.ReactNode }) {
   const form = useFormContext<DraftoProject>();
+  const formRef = useRef(form);
+  formRef.current = form;
+  const control = form.control;
   const [state, setState] = useState<{
     fingerprint: string;
     snapshot: AnnexureNumberingSnapshot;
@@ -125,14 +128,16 @@ export function AnnexureNumberingProvider({ children }: { children: React.ReactN
 
   useEffect(() => {
     const syncIfChanged = () => {
-      const next = computeSnapshot(form.getValues());
+      const next = computeSnapshot(formRef.current.getValues());
       setState((prev) => (prev.fingerprint === next.fingerprint ? prev : next));
     };
 
-    const sub = form.watch((_values, info) => {
+    const sub = formRef.current.watch((_values, info) => {
       if (!couldAffectAnnexures(info?.name)) return;
       syncIfChanged();
     });
+
+    syncIfChanged();
 
     // Also resync after bulk table reload / project load events
     window.addEventListener("drafto-table-reload", syncIfChanged);
@@ -143,7 +148,7 @@ export function AnnexureNumberingProvider({ children }: { children: React.ReactN
       window.removeEventListener("drafto-table-reload", syncIfChanged);
       window.removeEventListener("drafto-reset-history", syncIfChanged);
     };
-  }, [form]);
+  }, [control]);
 
   return (
     <AnnexureNumberingContext.Provider value={state.snapshot}>

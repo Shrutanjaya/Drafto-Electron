@@ -13,6 +13,7 @@ interface SearchableComboboxProps {
   searchPlaceholder?: string;
   emptyText?: string;
   disabled?: boolean;
+  wrapValue?: boolean;
   className?: string;
   contentClassName?: string;
 }
@@ -30,6 +31,7 @@ export function SearchableCombobox({
   searchPlaceholder = "Type to filter...",
   emptyText = "No matches found.",
   disabled = false,
+  wrapValue = false,
   className,
   contentClassName,
 }: SearchableComboboxProps) {
@@ -82,11 +84,17 @@ export function SearchableCombobox({
           aria-expanded={open}
           disabled={disabled}
           className={cn(
-            "flex h-9 w-full items-center justify-between gap-1.5 rounded-md border border-input bg-background px-2.5 text-left text-xs ring-offset-background placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer",
+            "flex w-full items-center justify-between gap-1.5 rounded-md border border-input bg-background px-2.5 text-left text-xs ring-offset-background placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer",
+            wrapValue ? "min-h-8 h-auto py-1.5" : "h-9",
             className,
           )}
         >
-          <span className={cn("truncate", !value && "text-muted-foreground")}>
+          <span
+            className={cn(
+              wrapValue ? "whitespace-normal break-words leading-snug" : "truncate",
+              !value && "text-muted-foreground"
+            )}
+          >
             {value || placeholder}
           </span>
           <ChevronsUpDown className="h-3.5 w-3.5 shrink-0 opacity-50" />

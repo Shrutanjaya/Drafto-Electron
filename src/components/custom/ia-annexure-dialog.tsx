@@ -1,7 +1,7 @@
 
 "use client"
 
-import React, { useRef } from "react";
+import React, { useRef, useState } from "react";
 import { useFieldArray, useFormContext } from "react-hook-form";
 import { iaAnnexureSchema, type DraftoProject } from "@/lib/schema";
 import { Button } from "@/components/ui/button";
@@ -17,7 +17,8 @@ import {
   FormMessage,
 } from "../ui/form";
 import { Input } from "../ui/input";
-import { PlusCircle, Trash2, Paperclip } from "lucide-react";
+import { PlusCircle, Trash2, Paperclip, Eye, X } from "lucide-react";
+import { PdfPreviewModal, type PdfPreviewTarget } from "@/components/dialogs/pdf-preview-modal";
 import { Card, CardContent } from "../ui/card";
 import { cn } from "@/lib/utils";
 import { pickFile } from "@/lib/utils/pick-file";
@@ -60,6 +61,7 @@ export function IaAnnexureDialog({ groundIndex, nestingKey, children, annexureNu
   };
   
   const fileInputRefs = useRef<(HTMLInputElement | null)[]>([]);
+  const [previewTarget, setPreviewTarget] = useState<PdfPreviewTarget | null>(null);
 
   const handleIconClick = async (index: number) => {
     if (window.electron?.openFileDialog) {
@@ -100,19 +102,55 @@ export function IaAnnexureDialog({ groundIndex, nestingKey, children, annexureNu
                             render={({ field: { onChange, value, ...rest } }) => (
                             <FormItem>
                                 <FormControl>
-                                    <div>
+                                    <div className="inline-flex items-center gap-0.5">
                                         <Tooltip>
                                           <TooltipTrigger asChild>
-                                            <button type="button" onClick={() => handleIconClick(index)} className={cn("p-1 rounded-md hover:bg-muted", hasFile && "text-accent")}>
-                                                <Paperclip className="h-4 w-4" />
+                                            <button
+                                              type="button"
+                                              onClick={() => handleIconClick(index)}
+                                              className={cn(
+                                                "h-6 w-6 inline-flex items-center justify-center rounded border transition-colors cursor-pointer",
+                                                hasFile
+                                                  ? "border-emerald-500/45 bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/25"
+                                                  : "border-input bg-background text-muted-foreground hover:text-foreground hover:bg-muted"
+                                              )}
+                                            >
+                                              <Paperclip className="h-3.5 w-3.5" />
                                             </button>
                                           </TooltipTrigger>
-                                          {hasFile && (
-                                            <TooltipContent>
-                                              <p>{displayFileName}</p>
-                                            </TooltipContent>
-                                          )}
+                                          <TooltipContent>
+                                            <p>{hasFile ? `${displayFileName} (click to replace)` : "Attach PDF"}</p>
+                                          </TooltipContent>
                                         </Tooltip>
+                                        {hasFile && (
+                                          <>
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                setPreviewTarget({
+                                                  title: `${labelText} — ${currentAnnexure?.title || displayFileName}`,
+                                                  file: fileValue instanceof File ? fileValue : null,
+                                                  filePath: filePathValue || null,
+                                                })
+                                              }
+                                              title={`Preview ${displayFileName}`}
+                                              className="h-6 w-6 inline-flex items-center justify-center rounded text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/15 cursor-pointer"
+                                            >
+                                              <Eye className="h-3.5 w-3.5" />
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() => {
+                                                form.setValue(`${nestingKey}.${groundIndex}.annexures.${index}.file`, null, { shouldDirty: true });
+                                                form.setValue(`${nestingKey}.${groundIndex}.annexures.${index}.filePath`, "", { shouldDirty: true });
+                                              }}
+                                              title="Detach PDF"
+                                              className="h-5 w-5 inline-flex items-center justify-center rounded text-muted-foreground hover:text-destructive hover:bg-destructive/10 cursor-pointer"
+                                            >
+                                              <X className="h-3 w-3" />
+                                            </button>
+                                          </>
+                                        )}
                                         <Input 
                                             type="file" 
                                             accept=".pdf" 
@@ -195,6 +233,7 @@ export function IaAnnexureDialog({ groundIndex, nestingKey, children, annexureNu
             </div>
         </div>
         </TooltipProvider>
+        <PdfPreviewModal target={previewTarget} onClose={() => setPreviewTarget(null)} />
       </PopoverContent>
     </Popover>
   )

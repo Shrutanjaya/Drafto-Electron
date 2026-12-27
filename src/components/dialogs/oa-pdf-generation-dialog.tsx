@@ -232,6 +232,7 @@ export function OaPdfGenerationDialog({
       particulars: maKindLabel(m),
       notes: [{ text: "Application auto-generated. Signed affidavit optional.", type: "info" }],
       status: hasAff ? "user_uploaded" : "optional_missing",
+      uploadLabel: "Upload Affidavit",
       fileName,
       onUpload: () => handlePick(path),
       onRemove: hasAff ? () => handleClear(path) : undefined,

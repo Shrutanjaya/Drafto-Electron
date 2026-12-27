@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from "react";
-import { Settings, FolderOpen, RefreshCw, ExternalLink, Moon, Sun, Download, CheckCircle, AlertCircle, Loader2, Info, Sparkles, XCircle, ChevronRight, ArrowUp, ArrowDown, Search } from "lucide-react";
+import { Settings, FolderOpen, RefreshCw, ExternalLink, Moon, Sun, Download, CheckCircle, AlertCircle, Loader2, Info, Sparkles, XCircle, ChevronRight, ArrowUp, ArrowDown, Search, X } from "lucide-react";
 import {
   Dialog,
   DialogContent,
@@ -156,6 +156,7 @@ interface SettingsData {
   startupBehavior?: 'welcome' | 'lastProject';
   slpTabView: SlpTabView;
   defaultPanes?: 2 | 3;
+  sectionBarPosition?: 'top' | 'left';
   quoteLineSpacing: QuoteLineSpacing;
   quoteItalics: boolean;
 
@@ -400,7 +401,223 @@ const APPEARANCE_DEFAULTS = {
   inputFontSize: DEFAULT_INPUT_FONT_SIZE,
 };
 
+// Numeric input that lets users freely clear, backspace, and type multi-digit
+// or decimal values (e.g. "12", "1.25", ".75") without keystroke clamping
+// overwriting what they are typing. Valid in-range values commit live; out-of-range
+// or empty entries clamp/revert cleanly on blur or Enter.
+function NumericInput({
+  value,
+  onCommit,
+  min,
+  max,
+  step = 1,
+  int = false,
+  fallback,
+  className,
+  id,
+}: {
+  value: number;
+  onCommit: (v: number) => void;
+  min?: number;
+  max?: number;
+  step?: number;
+  int?: boolean;
+  fallback?: number;
+  className?: string;
+  id?: string;
+}) {
+  const [draft, setDraft] = useState<string>(() => (Number.isFinite(value) ? String(value) : ""));
+  const focusedRef = useRef(false);
+
+  useEffect(() => {
+    if (!focusedRef.current) {
+      setDraft(Number.isFinite(value) ? String(value) : "");
+    }
+  }, [value]);
+
+  const clamp = (n: number) => {
+    let v = int ? Math.round(n) : n;
+    if (min !== undefined) v = Math.max(min, v);
+    if (max !== undefined) v = Math.min(max, v);
+    return v;
+  };
+
+  const commitNow = (rawStr: string) => {
+    const trimmed = rawStr.trim();
+    const parsed = int ? parseInt(trimmed, 10) : parseFloat(trimmed);
+    if (!trimmed || Number.isNaN(parsed)) {
+      const revert = Number.isFinite(value) ? value : (fallback ?? min ?? 0);
+      setDraft(String(revert));
+      return;
+    }
+    const bounded = clamp(parsed);
+    onCommit(bounded);
+    setDraft(String(bounded));
+  };
+
+  return (
+    <Input
+      id={id}
+      type="number"
+      min={min}
+      max={max}
+      step={step}
+      value={draft}
+      onFocus={() => {
+        focusedRef.current = true;
+      }}
+      onChange={(e) => {
+        const next = e.target.value;
+        setDraft(next);
+        const trimmed = next.trim();
+        // Wait while the user has cleared the box or is mid-decimal ("1.", ".")
+        if (!trimmed || trimmed.endsWith(".") || trimmed === "-") return;
+        const parsed = int ? parseInt(trimmed, 10) : parseFloat(trimmed);
+        if (Number.isNaN(parsed)) return;
+        const inMin = min === undefined || parsed >= min;
+        const inMax = max === undefined || parsed <= max;
+        if (inMin && inMax) {
+          onCommit(int ? Math.round(parsed) : parsed);
+        }
+      }}
+      onBlur={(e) => {
+        focusedRef.current = false;
+        commitNow(e.target.value);
+      }}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          commitNow(draft);
+        } else if (e.key === "Escape") {
+          setDraft(Number.isFinite(value) ? String(value) : "");
+        }
+      }}
+      className={className}
+    />
+  );
+}
+
 const SETTINGS_KEY = "drafto-settings";
+
+import {
+  SIG_STORAGE_KEYS,
+  SAME_AS_AOR_SENTINEL,
+  readStoredSignature,
+  writeStoredSignature,
+  type SigKey,
+} from "@/lib/signature-storage";
+
+/** Persist settings cleanly: strips heavy PNG blobs out of drafto-settings into dedicated keys. */
+function persistSettingsClean(data: SettingsData) {
+  if (typeof window === "undefined") return;
+  writeStoredSignature("aorSignaturePng", data.aorSignaturePng || "");
+  if (data.scWpAorSignaturePng && data.scWpAorSignaturePng === data.aorSignaturePng) {
+    writeStoredSignature("scWpAorSignaturePng", SAME_AS_AOR_SENTINEL);
+  } else {
+    writeStoredSignature("scWpAorSignaturePng", data.scWpAorSignaturePng || "");
+  }
+  writeStoredSignature("wpSignaturePng", data.wpSignaturePng || "");
+  writeStoredSignature("oaSignaturePng", data.oaSignaturePng || "");
+
+  const slim: Record<string, unknown> = { ...data };
+  delete slim.aorSignaturePng;
+  delete slim.scWpAorSignaturePng;
+  delete slim.wpSignaturePng;
+  delete slim.oaSignaturePng;
+  localStorage.setItem(SETTINGS_KEY, JSON.stringify(slim));
+}
+
+/** Downscale & re-encode a signature PNG to <= maxWidth px (preserving transparency). */
+function compressSignaturePng(
+  dataUrl: string,
+  maxWidth = 600,
+): Promise<{ dataUrl: string; w: number; h: number }> {
+  return new Promise((resolve) => {
+    const img = new window.Image();
+    img.onload = () => {
+      const natW = img.naturalWidth || 1;
+      const natH = img.naturalHeight || 1;
+      // Already reasonably sized and compact -> keep untouched
+      if (natW <= maxWidth && dataUrl.length <= 90_000) {
+        resolve({ dataUrl, w: natW, h: natH });
+        return;
+      }
+      const scale = natW > maxWidth ? maxWidth / natW : 1;
+      const targetW = Math.max(1, Math.round(natW * scale));
+      const targetH = Math.max(1, Math.round(natH * scale));
+      try {
+        const canvas = document.createElement("canvas");
+        canvas.width = targetW;
+        canvas.height = targetH;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) {
+          resolve({ dataUrl, w: natW, h: natH });
+          return;
+        }
+        ctx.clearRect(0, 0, targetW, targetH);
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = "high";
+        ctx.drawImage(img, 0, 0, targetW, targetH);
+        const compressed = canvas.toDataURL("image/png");
+        if (compressed.length < dataUrl.length) {
+          resolve({ dataUrl: compressed, w: targetW, h: targetH });
+        } else {
+          resolve({ dataUrl, w: natW, h: natH });
+        }
+      } catch {
+        resolve({ dataUrl, w: natW, h: natH });
+      }
+    };
+    img.onerror = () => resolve({ dataUrl, w: 0, h: 0 });
+    img.src = dataUrl;
+  });
+}
+
+let signaturesMigrated = false;
+function migrateAndCompressSignaturesOnce() {
+  if (typeof window === "undefined" || signaturesMigrated) return;
+  signaturesMigrated = true;
+  try {
+    const raw = localStorage.getItem(SETTINGS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      const hasInline =
+        typeof parsed.aorSignaturePng === "string" ||
+        typeof parsed.scWpAorSignaturePng === "string" ||
+        typeof parsed.wpSignaturePng === "string" ||
+        typeof parsed.oaSignaturePng === "string";
+      if (hasInline) {
+        const aor = parsed.aorSignaturePng || readStoredSignature("aorSignaturePng");
+        const scwp = parsed.scWpAorSignaturePng || readStoredSignature("scWpAorSignaturePng");
+        const wp = parsed.wpSignaturePng || readStoredSignature("wpSignaturePng");
+        const oa = parsed.oaSignaturePng || readStoredSignature("oaSignaturePng");
+        writeStoredSignature("aorSignaturePng", aor);
+        writeStoredSignature("scWpAorSignaturePng", scwp && scwp === aor ? SAME_AS_AOR_SENTINEL : scwp);
+        writeStoredSignature("wpSignaturePng", wp);
+        writeStoredSignature("oaSignaturePng", oa);
+        delete parsed.aorSignaturePng;
+        delete parsed.scWpAorSignaturePng;
+        delete parsed.wpSignaturePng;
+        delete parsed.oaSignaturePng;
+        localStorage.setItem(SETTINGS_KEY, JSON.stringify(parsed));
+      }
+    }
+    // Re-compress any oversized stored PNGs in the background
+    const keys: SigKey[] = ["aorSignaturePng", "scWpAorSignaturePng", "wpSignaturePng", "oaSignaturePng"];
+    for (const k of keys) {
+      const storedVal = localStorage.getItem(SIG_STORAGE_KEYS[k]);
+      if (storedVal && storedVal !== SAME_AS_AOR_SENTINEL && storedVal.startsWith("data:image/") && storedVal.length > 90_000) {
+        compressSignaturePng(storedVal, 600).then(({ dataUrl }) => {
+          if (dataUrl && dataUrl.length < storedVal.length) {
+            writeStoredSignature(k, dataUrl);
+          }
+        });
+      }
+    }
+  } catch (e) {
+    console.warn("Signature migration skipped:", e);
+  }
+}
 
 // Keyboard shortcuts shown in Settings → Shortcuts. `keys` is a list of key
 // combinations (alternatives) where each combination is an array of key labels.
@@ -412,6 +629,9 @@ const SHORTCUT_GROUPS: ShortcutGroup[] = [
     title: "Global",
     hint: "Work anywhere in the app.",
     items: [
+      { keys: [["Ctrl", "K"]], action: "Open Command Palette (jump to any tab, setting, or action)" },
+      { keys: [["Ctrl", ","]], action: "Open Settings" },
+      { keys: [["Ctrl", "1–5"]], action: "Switch between top workspace tabs (Preliminary, Petition, Applications, Proforma, Checklist)" },
       { keys: [["Ctrl", "S"]], action: "Save project" },
       { keys: [["Ctrl", "F"]], action: "Open the Find & Replace bar" },
       { keys: [["Ctrl", "H"]], action: "Open Find & Replace (focus Replace)" },
@@ -601,6 +821,56 @@ function SettingsGroup({
         {action && <div className="flex items-center gap-1.5">{action}</div>}
       </div>
       <div className="space-y-1">{children}</div>
+    </div>
+  );
+}
+
+function CollapsibleSettingsGroup({
+  title,
+  summary,
+  info,
+  defaultOpen = false,
+  children,
+}: {
+  title: string;
+  summary?: string;
+  info?: React.ReactNode;
+  defaultOpen?: boolean;
+  children: React.ReactNode;
+}) {
+  const [open, setOpen] = useState(defaultOpen);
+  return (
+    <div className="rounded-md border bg-muted/15 overflow-hidden">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
+        className="w-full flex items-center justify-between gap-2 px-2.5 py-2 text-left hover:bg-muted/40 transition-colors cursor-pointer"
+      >
+        <div className="flex items-center gap-1.5 min-w-0">
+          <ChevronRight
+            className={cn("h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform", open && "rotate-90")}
+          />
+          <span className="text-[12px] font-semibold uppercase tracking-wide text-muted-foreground dark:text-slate-300">
+            {title}
+          </span>
+          {info && (
+            <span onClick={(e) => e.stopPropagation()}>
+              <InfoTip text={info} about={title} />
+            </span>
+          )}
+        </div>
+        {summary && !open && (
+          <span className="text-[11px] text-muted-foreground truncate max-w-[260px]">
+            {summary}
+          </span>
+        )}
+      </button>
+      {open && (
+        <div className="px-3 pb-3 pt-2 border-t bg-background/60 space-y-2">
+          {children}
+        </div>
+      )}
     </div>
   );
 }
@@ -844,6 +1114,14 @@ function SettingsDialogModal({
   const [theme, setTheme] = useState(() =>
     typeof window !== 'undefined' ? (localStorage.getItem("theme") || "light") : "light"
   );
+  useEffect(() => {
+    const onThemeChanged = (ev: Event) => {
+      const next = (ev as CustomEvent<{ theme?: string }>).detail?.theme || localStorage.getItem("theme") || "light";
+      setTheme(next);
+    };
+    window.addEventListener("drafto-theme-changed", onThemeChanged);
+    return () => window.removeEventListener("drafto-theme-changed", onThemeChanged);
+  }, []);
   type UpdateStatus = 'idle' | 'checking' | 'up-to-date' | 'available' | 'downloading' | 'downloaded' | 'error' | 'dev';
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus>('idle');
   const [updateVersion, setUpdateVersion] = useState<string | null>(null);
@@ -1072,233 +1350,14 @@ function SettingsDialogModal({
     },
   });
 
-  // Load settings from localStorage on mount
+  // Load settings from localStorage on mount (uses getSettings() single source of truth)
   useEffect(() => {
-    const stored = localStorage.getItem(SETTINGS_KEY);
-    if (stored) {
-      try {
-        const parsed = JSON.parse(stored);
-        setSettings({
-          defaultDocxPath: parsed.defaultDocxPath || "",
-          defaultPdfPath: parsed.defaultPdfPath || "",
-          defaultDraftoPath: parsed.defaultDraftoPath || "",
-          uiFont: parsed.uiFont || DEFAULT_UI_FONT,
-          uiFontSize: parsed.uiFontSize ?? DEFAULT_UI_FONT_SIZE,
-          inputFont: parsed.inputFont || DEFAULT_INPUT_FONT,
-          inputFontSize: parsed.inputFontSize ?? DEFAULT_INPUT_FONT_SIZE,
-          annexureLabelBackground: parsed.annexureLabelBackground ?? false,
-        stampFont: (['times', 'helvetica', 'courier', 'tinos', 'palatino'].includes(parsed.stampFont) ? parsed.stampFont : 'times') as 'times' | 'helvetica' | 'courier' | 'tinos' | 'palatino',
-          annexureLabelSize: parsed.annexureLabelSize ?? 14,
-          annexureLabelMarginPt: parsed.annexureLabelMarginPt ?? 14.4,
-          pageNumberSizePt: parsed.pageNumberSizePt ?? 20,
-          pageNumberMarginTopPt: parsed.pageNumberMarginTopPt ?? 54,
-          pageNumberMarginRightPt: parsed.pageNumberMarginRightPt ?? 54,
-          trueCopyMarginXPt: parsed.trueCopyMarginXPt ?? 36,
-          trueCopyMarginBottomPt: parsed.trueCopyMarginBottomPt ?? 36,
-          checklistFontSizePt: parsed.checklistFontSizePt ?? 14,
-          checklistLineSpacing: parsed.checklistLineSpacing ?? 1.5,
-          checklistParaSpacingPt: parsed.checklistParaSpacingPt ?? 6,
-          checklistMarginTopInches: parsed.checklistMarginTopInches ?? 1,
-          checklistMarginLeftInches: parsed.checklistMarginLeftInches ?? 1,
-          lpFollowChecklist: parsed.lpFollowChecklist ?? false,
-          lpFontSizePt: parsed.lpFontSizePt ?? 13,
-          lpLineSpacing: parsed.lpLineSpacing ?? 1,
-          lpParaSpacingPt: parsed.lpParaSpacingPt ?? 0,
-          lpMarginTopInches: parsed.lpMarginTopInches ?? 1.5,
-          lpMarginLeftInches: parsed.lpMarginLeftInches ?? 1.5,
-          exportHighlight: parsed.exportHighlight ?? false,
-          autosaveInterval: parsed.autosaveInterval ?? 60,
-          toastDuration: parsed.toastDuration ?? 5,
-          startupBehavior: (parsed.startupBehavior === 'lastProject' ? 'lastProject' : 'welcome') as 'welcome' | 'lastProject',
-          slpTabView: (parsed.slpTabView || 'splitter') as SlpTabView,
-          quoteLineSpacing: (parsed.quoteLineSpacing || 'default') as QuoteLineSpacing,
-          quoteItalics: parsed.quoteItalics !== false,
-          volumeSplitThreshold: parsed.volumeSplitThreshold ?? 400,
-          volumeStepSize: parsed.volumeStepSize ?? 200,
-          maxComponentSplitPages: parsed.maxComponentSplitPages ?? 50,
-          minVolumeTailPages: parsed.minVolumeTailPages ?? 20,
-          minVolumeHeadPages: parsed.minVolumeHeadPages ?? 20,
-          separateVolumePdfs: parsed.separateVolumePdfs ?? true,
-          aorSignaturePng: parsed.aorSignaturePng ?? "",
-          aorSignatureW: parsed.aorSignatureW ?? 0,
-          aorSignatureH: parsed.aorSignatureH ?? 0,
-          placeSignatureInPaperbook: parsed.placeSignatureInPaperbook ?? false,
-          placeTrueCopyText: parsed.placeTrueCopyText ?? false,
-          signatureSizePx: parsed.signatureSizePx ?? 120,
-          trueCopyPosition: (parsed.trueCopyPosition || 'left') as TrueCopyPosition,
-          trueCopyBackground: parsed.trueCopyBackground ?? false,
-          outputFont: parsed.outputFont || 'Times New Roman',
-          outputFontSizePt: parsed.outputFontSizePt ?? 14,
-          outputLineSpacing: parsed.outputLineSpacing ?? 1.5,
-          outputParaAfterPt: parsed.outputParaAfterPt ?? 12,
-          slpHeaderStyle: (parsed.slpHeaderStyle === 'sci' ? 'sci' : 'short') as SlpHeaderStyle,
-          slpHeadingBreak: parsed.slpHeadingBreak ?? false,
-          slpTranslatedCopyFirst: parsed.slpTranslatedCopyFirst ?? false,
-          slpAffidavitAnnexureRef: (parsed.slpAffidavitAnnexureRef === 'blank' ? 'blank' : 'actual') as 'actual' | 'blank',
-          wpFactsFromLod: parsed.wpFactsFromLod ?? true,
-          oaFactsFromLod: parsed.oaFactsFromLod ?? true,
-          wpTitleStyle: (parsed.wpTitleStyle === 'inline' ? 'inline' : 'points') as 'points' | 'inline',
-          wpTitleCaps: (parsed.wpTitleCaps === 'smallCaps' || parsed.wpTitleCaps === 'allCaps' ? parsed.wpTitleCaps : 'none') as 'none' | 'smallCaps' | 'allCaps',
-          aiPluginEnabled: parsed.aiPluginEnabled ?? true,
-          aiProvider: normalizeAiProvider(parsed.aiProvider),
-          aiClaudeBinaryPath: parsed.aiClaudeBinaryPath ?? "",
-          aiModel: normalizeAiModel(parsed.aiModel, normalizeAiProvider(parsed.aiProvider)),
-          defaultAorName: parsed.defaultAorName ?? "",
-          defaultAorCode: parsed.defaultAorCode ?? "",
-          wpNumbering: {
-            facts: parsed.wpNumbering?.facts ?? DEFAULT_WP_NUMBERING.facts,
-            grounds: parsed.wpNumbering?.grounds ?? DEFAULT_WP_NUMBERING.grounds,
-            prayers: parsed.wpNumbering?.prayers ?? DEFAULT_WP_NUMBERING.prayers,
-          },
-          wpFiledBy: {
-            name: parsed.wpFiledBy?.name ?? "",
-            firm: parsed.wpFiledBy?.firm ?? "",
-            address: parsed.wpFiledBy?.address ?? "",
-            enrolmentNo: parsed.wpFiledBy?.enrolmentNo ?? "",
-            email: parsed.wpFiledBy?.email ?? "",
-            phone: parsed.wpFiledBy?.phone ?? "",
-          },
-          wpSignaturePng: parsed.wpSignaturePng ?? "",
-          wpSignatureW: parsed.wpSignatureW ?? 0,
-          wpSignatureH: parsed.wpSignatureH ?? 0,
-          wpPlaceSignatureInPaperbook: parsed.wpPlaceSignatureInPaperbook ?? false,
-          wpSignatureSizePx: parsed.wpSignatureSizePx ?? 120,
-          slpMarginTopIn: parsed.slpMarginTopIn ?? 1.5,
-          slpMarginRightIn: parsed.slpMarginRightIn ?? 1,
-          slpMarginBottomIn: parsed.slpMarginBottomIn ?? 1,
-          slpMarginLeftIn: parsed.slpMarginLeftIn ?? 1.5,
-          wpMarginTopIn: parsed.wpMarginTopIn ?? 1.5,
-          wpMarginRightIn: parsed.wpMarginRightIn ?? 1,
-          wpMarginBottomIn: parsed.wpMarginBottomIn ?? 1,
-          wpMarginLeftIn: parsed.wpMarginLeftIn ?? 1.5,
-          wpOutputFont: parsed.wpOutputFont || 'Times New Roman',
-          wpOutputFontSizePt: parsed.wpOutputFontSizePt ?? 14,
-          wpOutputLineSpacing: parsed.wpOutputLineSpacing ?? 1.5,
-          wpOutputParaBeforePt: parsed.wpOutputParaBeforePt ?? 0,
-          wpOutputParaAfterPt: parsed.wpOutputParaAfterPt ?? 12,
-          wpFiledByLeftPct: parsed.wpFiledByLeftPct ?? 40,
-          wpFiledByLayout: normalizeWpFiledByLayout(parsed.wpFiledByLayout),
-          wpStampFont: ['times', 'helvetica', 'courier', 'tinos', 'palatino'].includes(parsed.wpStampFont) ? parsed.wpStampFont : 'times',
-          wpPageNumberSizePt: parsed.wpPageNumberSizePt ?? 20,
-          wpPageNumberMarginTopPt: parsed.wpPageNumberMarginTopPt ?? 54,
-          wpPageNumberMarginRightPt: parsed.wpPageNumberMarginRightPt ?? 54,
-          wpAnnexureLabelSizePt: parsed.wpAnnexureLabelSizePt ?? 14,
-          wpAnnexureLabelMarginPt: parsed.wpAnnexureLabelMarginPt ?? 14.4,
-          wpAnnexureLabelPosition: parsed.wpAnnexureLabelPosition === 'right' ? 'right' : 'center',
-          wpStampBackground: parsed.wpStampBackground ?? false,
-          wpPlaceTrueCopyText: parsed.wpPlaceTrueCopyText ?? false,
-          wpTrueCopyPosition: parsed.wpTrueCopyPosition === 'center' ? 'center' : 'left',
-          wpTrueCopyBackground: parsed.wpTrueCopyBackground ?? false,
-          wpTrueCopyMarginXPt: parsed.wpTrueCopyMarginXPt ?? 36,
-          wpTrueCopyMarginBottomPt: parsed.wpTrueCopyMarginBottomPt ?? 36,
-          oaBench: parsed.oaBench || DEFAULT_OA_BENCH,
-          oaFiledBy: {
-            name: parsed.oaFiledBy?.name ?? "",
-            firm: parsed.oaFiledBy?.firm ?? "",
-            address: parsed.oaFiledBy?.address ?? "",
-            enrolmentNo: parsed.oaFiledBy?.enrolmentNo ?? "",
-            email: parsed.oaFiledBy?.email ?? "",
-            phone: parsed.oaFiledBy?.phone ?? "",
-          },
-          oaFiledByLeftPct: parsed.oaFiledByLeftPct ?? 40,
-          oaFiledByLayout: normalizeWpFiledByLayout(parsed.oaFiledByLayout),
-          oaSignaturePng: parsed.oaSignaturePng ?? "",
-          oaSignatureW: parsed.oaSignatureW ?? 0,
-          oaSignatureH: parsed.oaSignatureH ?? 0,
-          oaPlaceSignatureInPaperbook: parsed.oaPlaceSignatureInPaperbook ?? false,
-          oaSignatureSizePx: parsed.oaSignatureSizePx ?? 120,
-          oaStampFont: ['times', 'helvetica', 'courier', 'tinos', 'palatino'].includes(parsed.oaStampFont) ? parsed.oaStampFont : 'times',
-          oaPageNumberSizePt: parsed.oaPageNumberSizePt ?? 20,
-          oaPageNumberMarginTopPt: parsed.oaPageNumberMarginTopPt ?? 54,
-          oaPageNumberMarginRightPt: parsed.oaPageNumberMarginRightPt ?? 54,
-          oaAnnexureLabelSizePt: parsed.oaAnnexureLabelSizePt ?? 14,
-          oaAnnexureLabelMarginPt: parsed.oaAnnexureLabelMarginPt ?? 14.4,
-          oaAnnexureLabelPosition: (parsed.oaAnnexureLabelPosition === 'right' ? 'right' : 'center'),
-          oaStampBackground: parsed.oaStampBackground ?? false,
-          oaPlaceTrueCopyText: parsed.oaPlaceTrueCopyText ?? false,
-          oaTrueCopyPosition: (parsed.oaTrueCopyPosition === 'center' ? 'center' : 'left'),
-          oaTrueCopyBackground: parsed.oaTrueCopyBackground ?? false,
-          oaTrueCopyMarginXPt: parsed.oaTrueCopyMarginXPt ?? 36,
-          oaTrueCopyMarginBottomPt: parsed.oaTrueCopyMarginBottomPt ?? 36,
-          oaMarginTopIn: parsed.oaMarginTopIn ?? 1.5,
-          oaMarginRightIn: parsed.oaMarginRightIn ?? 1,
-          oaMarginBottomIn: parsed.oaMarginBottomIn ?? 1,
-          oaMarginLeftIn: parsed.oaMarginLeftIn ?? 1.5,
-          oaOutputFont: parsed.oaOutputFont || 'Times New Roman',
-          oaOutputFontSizePt: parsed.oaOutputFontSizePt ?? 14,
-          oaOutputLineSpacing: parsed.oaOutputLineSpacing ?? 1.5,
-          oaOutputParaBeforePt: parsed.oaOutputParaBeforePt ?? 0,
-          oaOutputParaAfterPt: parsed.oaOutputParaAfterPt ?? 12,
-          oaVakFontSizePt: parsed.oaVakFontSizePt ?? 11,
-          oaVakLineSpacing: parsed.oaVakLineSpacing ?? 1,
-          oaVakParaSpacingPt: parsed.oaVakParaSpacingPt ?? 4,
-          wpVakFontSizePt: parsed.wpVakFontSizePt ?? 11,
-          wpVakLineSpacing: parsed.wpVakLineSpacing ?? 1,
-          wpVakParaSpacingPt: parsed.wpVakParaSpacingPt ?? 4,
-          oaForceLastPageBreak: parsed.oaForceLastPageBreak ?? true,
-          oaShowAdvocateOnLastPage: parsed.oaShowAdvocateOnLastPage ?? true,
-          scWpOutputFont: parsed.scWpOutputFont || parsed.outputFont || 'Times New Roman',
-          scWpOutputFontSizePt: parsed.scWpOutputFontSizePt ?? parsed.outputFontSizePt ?? 14,
-          scWpOutputLineSpacing: parsed.scWpOutputLineSpacing ?? parsed.outputLineSpacing ?? 1.5,
-          scWpOutputParaAfterPt: parsed.scWpOutputParaAfterPt ?? parsed.outputParaAfterPt ?? 12,
-          scWpMarginTopIn: parsed.scWpMarginTopIn ?? parsed.slpMarginTopIn ?? 1.5,
-          scWpMarginRightIn: parsed.scWpMarginRightIn ?? parsed.slpMarginRightIn ?? 1,
-          scWpMarginBottomIn: parsed.scWpMarginBottomIn ?? parsed.slpMarginBottomIn ?? 1,
-          scWpMarginLeftIn: parsed.scWpMarginLeftIn ?? parsed.slpMarginLeftIn ?? 1.5,
-          scWpQuoteLineSpacing: (parsed.scWpQuoteLineSpacing || parsed.quoteLineSpacing || 'default') as QuoteLineSpacing,
-          scWpQuoteItalics: parsed.scWpQuoteItalics !== undefined ? parsed.scWpQuoteItalics : (parsed.quoteItalics !== false),
-          scWpHeaderStyle: (parsed.scWpHeaderStyle === 'sci' ? 'sci' : (parsed.slpHeaderStyle === 'sci' ? 'sci' : 'short')) as SlpHeaderStyle,
-          scWpHeadingBreak: parsed.scWpHeadingBreak ?? parsed.slpHeadingBreak ?? false,
-          scWpTranslatedCopyFirst: parsed.scWpTranslatedCopyFirst ?? parsed.slpTranslatedCopyFirst ?? false,
-          scWpAffidavitAnnexureRef: (parsed.scWpAffidavitAnnexureRef || parsed.slpAffidavitAnnexureRef || 'actual') as 'actual' | 'blank',
-          scWpAnnexureLabelSize: parsed.scWpAnnexureLabelSize ?? parsed.annexureLabelSize ?? 14,
-          scWpAnnexureLabelMarginPt: parsed.scWpAnnexureLabelMarginPt ?? parsed.annexureLabelMarginPt ?? 14.4,
-        scWpStampFont: (['times', 'helvetica', 'courier', 'tinos', 'palatino'].includes(parsed.scWpStampFont) ? parsed.scWpStampFont : (['times', 'helvetica', 'courier', 'tinos', 'palatino'].includes(parsed.stampFont) ? parsed.stampFont : 'times')) as 'times' | 'helvetica' | 'courier' | 'tinos' | 'palatino',
-          scWpAnnexureLabelBackground: parsed.scWpAnnexureLabelBackground ?? parsed.annexureLabelBackground ?? false,
-          scWpPageNumberSizePt: parsed.scWpPageNumberSizePt ?? parsed.pageNumberSizePt ?? 20,
-          scWpPageNumberMarginTopPt: parsed.scWpPageNumberMarginTopPt ?? parsed.pageNumberMarginTopPt ?? 54,
-          scWpPageNumberMarginRightPt: parsed.scWpPageNumberMarginRightPt ?? parsed.pageNumberMarginRightPt ?? 54,
-          scWpChecklistFontSizePt: parsed.scWpChecklistFontSizePt ?? parsed.checklistFontSizePt ?? 14,
-          scWpChecklistLineSpacing: parsed.scWpChecklistLineSpacing ?? parsed.checklistLineSpacing ?? 1.5,
-          scWpChecklistParaSpacingPt: parsed.scWpChecklistParaSpacingPt ?? parsed.checklistParaSpacingPt ?? 6,
-          scWpChecklistMarginTopInches: parsed.scWpChecklistMarginTopInches ?? parsed.checklistMarginTopInches ?? 1,
-          scWpChecklistMarginLeftInches: parsed.scWpChecklistMarginLeftInches ?? parsed.checklistMarginLeftInches ?? 1,
-          scWpLpFollowChecklist: parsed.scWpLpFollowChecklist ?? parsed.lpFollowChecklist ?? false,
-          scWpLpFontSizePt: parsed.scWpLpFontSizePt ?? parsed.lpFontSizePt ?? 13,
-          scWpLpLineSpacing: parsed.scWpLpLineSpacing ?? parsed.lpLineSpacing ?? 1,
-          scWpLpParaSpacingPt: parsed.scWpLpParaSpacingPt ?? parsed.lpParaSpacingPt ?? 0,
-          scWpLpMarginTopInches: parsed.scWpLpMarginTopInches ?? parsed.lpMarginTopInches ?? 1.5,
-          scWpLpMarginLeftInches: parsed.scWpLpMarginLeftInches ?? parsed.lpMarginLeftInches ?? 1.5,
-          scWpVolumeSplitThreshold: parsed.scWpVolumeSplitThreshold ?? parsed.volumeSplitThreshold ?? 400,
-          scWpVolumeStepSize: parsed.scWpVolumeStepSize ?? parsed.volumeStepSize ?? 200,
-          scWpMaxComponentSplitPages: parsed.scWpMaxComponentSplitPages ?? parsed.maxComponentSplitPages ?? 50,
-          scWpMinVolumeTailPages: parsed.scWpMinVolumeTailPages ?? parsed.minVolumeTailPages ?? 20,
-          scWpMinVolumeHeadPages: parsed.scWpMinVolumeHeadPages ?? parsed.minVolumeHeadPages ?? 20,
-          scWpSeparateVolumePdfs: parsed.scWpSeparateVolumePdfs ?? parsed.separateVolumePdfs ?? true,
-          scWpAorSignaturePng: parsed.scWpAorSignaturePng ?? parsed.aorSignaturePng ?? "",
-          scWpAorSignatureW: parsed.scWpAorSignatureW ?? parsed.aorSignatureW ?? 0,
-          scWpAorSignatureH: parsed.scWpAorSignatureH ?? parsed.aorSignatureH ?? 0,
-          scWpPlaceSignatureInPaperbook: parsed.scWpPlaceSignatureInPaperbook ?? parsed.placeSignatureInPaperbook ?? false,
-          scWpPlaceTrueCopyText: parsed.scWpPlaceTrueCopyText ?? parsed.placeTrueCopyText ?? false,
-          scWpSignatureSizePx: parsed.scWpSignatureSizePx ?? parsed.signatureSizePx ?? 120,
-          scWpTrueCopyPosition: (parsed.scWpTrueCopyPosition || parsed.trueCopyPosition || 'left') as TrueCopyPosition,
-          scWpTrueCopyBackground: parsed.scWpTrueCopyBackground ?? parsed.trueCopyBackground ?? false,
-          scWpTrueCopyMarginXPt: parsed.scWpTrueCopyMarginXPt ?? parsed.trueCopyMarginXPt ?? 36,
-          scWpTrueCopyMarginBottomPt: parsed.scWpTrueCopyMarginBottomPt ?? parsed.trueCopyMarginBottomPt ?? 36,
-          scWpNumbering: {
-            facts: parsed.scWpNumbering?.facts ?? 'lower-alpha',
-            grounds: parsed.scWpNumbering?.grounds ?? 'upper-alpha',
-            prayers: parsed.scWpNumbering?.prayers ?? 'lower-alpha',
-          },
-        });
-        applyUiFont(parsed.uiFont || DEFAULT_UI_FONT);
-        applyUiFontSize(parsed.uiFontSize ?? DEFAULT_UI_FONT_SIZE);
-        applyInputFont(parsed.inputFont || DEFAULT_INPUT_FONT);
-        applyInputFontSize(parsed.inputFontSize ?? DEFAULT_INPUT_FONT_SIZE);
-      } catch (err) {
-        console.error("Failed to parse settings:", err);
-      }
-    }
+    const loaded = getSettings();
+    setSettings(loaded);
+    applyUiFont(loaded.uiFont);
+    applyUiFontSize(loaded.uiFontSize);
+    applyInputFont(loaded.inputFont);
+    applyInputFontSize(loaded.inputFontSize);
   }, []);
 
   // Apply theme immediately when toggled
@@ -1370,6 +1429,13 @@ function SettingsDialogModal({
     if (!snap) return;
     setSettings(snap.settings);
     setTheme(snap.theme);
+    if (snap.theme === "dark") {
+      document.documentElement.classList.add("dark");
+      localStorage.setItem("theme", "dark");
+    } else {
+      document.documentElement.classList.remove("dark");
+      localStorage.setItem("theme", "light");
+    }
     setHeadingSettings(snap.headingSettings);
     applyUiFont(snap.settings.uiFont);
     applyUiFontSize(snap.settings.uiFontSize);
@@ -1393,7 +1459,7 @@ function SettingsDialogModal({
 
   const handleSave = () => {
     savedRef.current = true;
-    localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+    persistSettingsClean(settings);
     saveHeadingSettings(headingSettings);
     window.dispatchEvent(new CustomEvent('drafto-settings-changed'));
     applyUiFont(settings.uiFont);
@@ -1518,7 +1584,7 @@ function SettingsDialogModal({
   const wpSignatureInputRef = useRef<HTMLInputElement>(null);
   const oaSignatureInputRef = useRef<HTMLInputElement>(null);
 
-  // Shared PNG-upload flow for every signature slot (SLP AoR / SC WP AoR / WP / CAT advocate).
+  // Shared PNG-upload flow for every signature slot (auto-compresses to <=600px wide).
   const readSignaturePng = (
     e: React.ChangeEvent<HTMLInputElement>,
     apply: (dataUrl: string, w: number, h: number) => void,
@@ -1532,10 +1598,10 @@ function SettingsDialogModal({
     }
     const reader = new FileReader();
     reader.onload = () => {
-      const dataUrl = reader.result as string;
-      const img = new window.Image();
-      img.onload = () => apply(dataUrl, img.naturalWidth, img.naturalHeight);
-      img.src = dataUrl;
+      const rawDataUrl = reader.result as string;
+      compressSignaturePng(rawDataUrl, 600).then(({ dataUrl, w, h }) => {
+        apply(dataUrl, w, h);
+      });
     };
     reader.readAsDataURL(file);
     e.target.value = "";
@@ -1563,24 +1629,20 @@ function SettingsDialogModal({
   const handleOaSignatureUpload = (e: React.ChangeEvent<HTMLInputElement>) =>
     readSignaturePng(e, (dataUrl, w, h) => setSettings((prev) => ({ ...prev, oaSignaturePng: dataUrl, oaSignatureW: w, oaSignatureH: h })));
 
-  // Compact numeric field bound to a settings key. Clamps as the user types,
-  // exactly as the individual inputs used to.
+  // Compact numeric field bound to a settings key. Allows free manual typing
+  // and clamps/commits cleanly on blur or Enter.
   const numField = (
     key: keyof SettingsData,
     o: { min: number; max?: number; step?: number; int?: boolean; width?: string; id?: string },
   ) => (
-    <Input
+    <NumericInput
       id={o.id}
-      type="number"
       min={o.min}
       max={o.max}
       step={o.step ?? 1}
+      int={o.int}
       value={settings[key] as number}
-      onChange={(e) => {
-        const raw = o.int ? parseInt(e.target.value, 10) : parseFloat(e.target.value);
-        const bounded = Number.isNaN(raw) ? o.min : Math.max(o.min, o.max === undefined ? raw : Math.min(o.max, raw));
-        setSettings((prev) => ({ ...prev, [key]: bounded }));
-      }}
+      onCommit={(bounded) => setSettings((prev) => ({ ...prev, [key]: bounded }))}
       className={cn("h-7 text-[12px]", o.width ?? "w-20")}
     />
   );
@@ -1931,23 +1993,28 @@ function SettingsDialogModal({
   // Search bar state for jumping straight to any setting section / court override
   const [settingsSearch, setSettingsSearch] = useState("");
   const SETTINGS_SEARCH_INDEX: { label: string; keywords: string; section: SettingsSection; formatting?: typeof formattingCourt; paperbook?: typeof paperbookCourt }[] = [
-    { label: "Theme, Fonts, Autosave & Startup", keywords: "dark light mode theme font size autosave startup welcome hub panes toast", section: "app-ui" },
-    { label: "Formatting — All Courts (Fonts, Margins, Quotes)", keywords: "docx font family line spacing margins quotes italics bold headings highlight", section: "formatting", formatting: "all" },
-    { label: "Formatting — Special Leave Petition (SC)", keywords: "slp supreme court header title sci short", section: "formatting", formatting: "slp" },
-    { label: "Formatting — Writ Petition (SC)", keywords: "sc writ petition article 32 pil", section: "formatting", formatting: "sc-wp" },
-    { label: "Formatting — Writ Petition (HC / Delhi HC)", keywords: "dhc high court writ numbering reliefs caps title sentence style", section: "formatting", formatting: "wp" },
-    { label: "Formatting — Original Application (CAT Bench)", keywords: "cat tribunal bench original application", section: "formatting", formatting: "oa" },
-    { label: "Paperbook — PDF Stamping, Volumes & OCR", keywords: "pdf paperbook stamp page number true copy signature aor volume split bookmarks checklist proforma", section: "paperbook", paperbook: "all" },
-    { label: "Advocate Info (AoR / Filed-by Defaults)", keywords: "advocate aor code name phone email address firm enrolment", section: "advocate" },
+    { label: "Theme, Fonts, Pill Bar, Autosave & Startup", keywords: "dark light mode theme interface editor font size section pill bar left rail top bar autosave startup welcome hub panes toast highlight", section: "app-ui" },
+    { label: "Formatting — All Courts (Fonts, Margins, Quotes, H1–H3)", keywords: "docx font family size line spacing margins quotes italics bold heading styles h1 h2 h3 numbering", section: "formatting", formatting: "all" },
+    { label: "Formatting — SLP & Appeal (Supreme Court)", keywords: "slp appeal supreme court header title sci short checklist proforma font margins", section: "formatting", formatting: "slp" },
+    { label: "Formatting — Writ Petition & PIL (Supreme Court)", keywords: "sc writ petition article 32 pil supreme court font margins numbering", section: "formatting", formatting: "sc-wp" },
+    { label: "Formatting — Writ Petition (Delhi High Court)", keywords: "dhc high court writ numbering reliefs caps title sentence style vakalatnama facts font margins", section: "formatting", formatting: "wp" },
+    { label: "Formatting — Original Application (CAT Bench)", keywords: "cat tribunal bench original application vakalatnama last page facts font margins", section: "formatting", formatting: "oa" },
+    { label: "Paperbook — Stamp Font, Page Numbers, True Copy & Volumes", keywords: "pdf paperbook stamp font times helvetica tinos palatino courier page number margins positions true copy signature aor volume split bookmarks checklist proforma translated", section: "paperbook", paperbook: "all" },
+    { label: "Advocate Info (AoR / Filed-by Defaults & Signatures)", keywords: "advocate aor code name phone email address firm enrolment signature png", section: "advocate" },
     { label: "Mayur (Live MCP Sync, AI Provider, API Key & Model)", keywords: "ai mayur mcp antigravity claude desktop subscription live sync gemini anthropic openai gpt api key model", section: "customize" },
-    { label: "Save Locations (Default Folders)", keywords: "folder path save location docx pdf drafto project directory", section: "save" },
+    { label: "Save Locations (Default Folders)", keywords: "folder path save location clear docx pdf drafto scappeal dhcwp catoa project directory", section: "save" },
     { label: "Keyboard Shortcuts", keywords: "shortcut hotkey ctrl keybinding undo redo", section: "shortcuts" },
-    { label: "About, Subscription & Active Devices", keywords: "version update subscription plan billing devices seats license terms", section: "about" },
+    { label: "About, Subscription & Active Devices", keywords: "version update subscription plan billing devices seats hostname license terms", section: "about" },
   ];
   const searchMatches = settingsSearch.trim()
     ? SETTINGS_SEARCH_INDEX.filter((item) => {
         const q = settingsSearch.trim().toLowerCase();
         return item.label.toLowerCase().includes(q) || item.keywords.includes(q);
+      }).sort((a, b) => {
+        const q = settingsSearch.trim().toLowerCase();
+        const aInLabel = a.label.toLowerCase().includes(q) ? 0 : 1;
+        const bInLabel = b.label.toLowerCase().includes(q) ? 0 : 1;
+        return aInLabel - bInLabel;
       })
     : [];
 
@@ -1965,8 +2032,8 @@ function SettingsDialogModal({
               className="h-7 w-full rounded-md border border-input bg-background pl-8 pr-2.5 text-xs outline-none focus:ring-1 focus:ring-ring"
             />
             {searchMatches.length > 0 && (
-              <div className="absolute right-0 top-8 z-50 w-80 rounded-md border bg-popover p-1 shadow-lg">
-                {searchMatches.slice(0, 6).map((m) => (
+              <div className="absolute right-0 top-8 z-50 w-80 max-h-72 overflow-y-auto rounded-md border bg-popover p-1 shadow-lg">
+                {searchMatches.slice(0, 8).map((m) => (
                   <button
                     key={m.label}
                     type="button"
@@ -2232,6 +2299,20 @@ function SettingsDialogModal({
                 </SettingRow>
 
                 <SettingRow
+                  label="Section Pill Bar"
+                  info="Choose whether section toggle pills sit in a slim bar above the panes (Top) or in a collapsible vertical rail on the left (Left)."
+                >
+                  <SegGroup
+                    value={settings.sectionBarPosition || 'top'}
+                    onChange={(v) => setSettings((prev) => ({ ...prev, sectionBarPosition: (v === 'left' ? 'left' : 'top') }))}
+                    options={[
+                      { value: 'top', label: 'Top Bar' },
+                      { value: 'left', label: 'Left Rail' },
+                    ]}
+                  />
+                </SettingRow>
+
+                <SettingRow
                   label="Default Panes"
                   info="Default number of panes in the Petition tab when a project is opened (2 Panes or 3 Panes)."
                 >
@@ -2263,26 +2344,28 @@ function SettingsDialogModal({
                 </SettingRow>
 
                 <SettingRow label="Notification Duration" htmlFor="toast-duration" info="How long pop-up messages stay on screen.">
-                  <Input
+                  <NumericInput
                     id="toast-duration"
-                    type="number"
                     min={1}
                     step={1}
+                    int
+                    fallback={2}
                     value={settings.toastDuration}
-                    onChange={(e) => setSettings((prev) => ({ ...prev, toastDuration: Math.max(1, parseInt(e.target.value) || 1) }))}
+                    onCommit={(v) => setSettings((prev) => ({ ...prev, toastDuration: v }))}
                     className="h-7 w-16 text-right text-[12px]"
                   />
                   <Unit>seconds</Unit>
                 </SettingRow>
 
                 <SettingRow label="Autosave Duration" htmlFor="autosave-interval" info="How often the open project is saved automatically.">
-                  <Input
+                  <NumericInput
                     id="autosave-interval"
-                    type="number"
                     min={0}
                     step={10}
+                    int
+                    fallback={0}
                     value={settings.autosaveInterval}
-                    onChange={(e) => setSettings((prev) => ({ ...prev, autosaveInterval: Math.max(0, parseInt(e.target.value) || 0) }))}
+                    onCommit={(v) => setSettings((prev) => ({ ...prev, autosaveInterval: v }))}
                     className="h-7 w-16 text-right text-[12px]"
                   />
                   <Unit>seconds (0 = off)</Unit>
@@ -2302,16 +2385,256 @@ function SettingsDialogModal({
                   />
                 </SettingRow>
 
-                <div className="pt-2">
-                  <div className="space-y-0.5 border-b pb-1 mb-2">
-                    <p className="text-[12px] font-semibold uppercase tracking-wide text-muted-foreground dark:text-slate-300">
-                      Heading Styles (H1, H2, H3)
-                    </p>
-                    <p className="text-[11px] text-muted-foreground">
-                      Configure formatting and automatic numbering hierarchy applied when inserting section headings in the editor and documents.
-                    </p>
-                  </div>
+                <div className="flex items-center gap-2 pt-3">
+                  <Button type="button" variant="outline" size="sm" className="h-7 text-[12px]" onClick={restoreAppearanceDefaults}>
+                    Restore Defaults
+                  </Button>
+                  <InfoTip
+                    about="Restore Defaults"
+                    text="Resets Mode, Fonts and Sizes to Light, Arial, 16 px (interface) and 12 px (editor). Click Save to keep."
+                  />
+                </div>
+              </div>
+            )}
 
+            {/* ── FORMATTING (DOCX) ── */}
+            {(selectedSection === 'formatting' || selectedSection === 'headings') && (
+              <div className="space-y-3">
+                <p className="text-[11px] text-muted-foreground">
+                  Universal defaults apply to every court. Pick a court pill below for court-specific rules and overrides.
+                </p>
+
+                <CourtPillGroup
+                  value={formattingCourt}
+                  onChange={setFormattingCourt}
+                  options={[
+                    { value: 'all', label: 'All Courts (Default)' },
+                    { value: 'slp', label: 'SLP & Appeal', tag: 'SC' },
+                    { value: 'sc-wp', label: 'Writ Petition & PIL', tag: 'SC' },
+                    { value: 'wp', label: 'Writ Petition', tag: 'HC' },
+                    { value: 'oa', label: 'Original Application', tag: 'CAT' },
+                  ]}
+                />
+
+                {formattingCourt === 'all' && (
+                  <div className="space-y-4">
+
+                <SettingsGroup
+                  title="Output text formatting"
+                  info="Font family, font size, line spacing and paragraph spacing for the body text of your generated Word documents."
+                >
+                  <SettingRow label="Font family" info="Applied across all generated document types.">
+                    <Select
+                      value={settings.outputFont}
+                      onValueChange={(val) =>
+                        setSettings((prev) => ({
+                          ...prev,
+                          outputFont: val,
+                          scWpOutputFont: val,
+                          wpOutputFont: val,
+                          oaOutputFont: val,
+                        }))
+                      }
+                    >
+                      <SelectTrigger className="h-7 w-[180px] text-[12px]" style={{ fontFamily: settings.outputFont }}>
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {OUTPUT_FONTS.map((f) => (
+                          <SelectItem key={f} value={f} className="text-[12px]" style={{ fontFamily: f }}>
+                            {f}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </SettingRow>
+
+                  <SettingRow label="Font size & line spacing">
+                    <NumericInput
+                      min={8}
+                      max={24}
+                      step={0.5}
+                      fallback={14}
+                      value={settings.outputFontSizePt}
+                      onCommit={(v) =>
+                        setSettings((prev) => ({
+                          ...prev,
+                          outputFontSizePt: v,
+                          scWpOutputFontSizePt: v,
+                          wpOutputFontSizePt: v,
+                          oaOutputFontSizePt: v,
+                        }))
+                      }
+                      className="h-7 w-16 text-[12px]"
+                    />
+                    <Unit>pt</Unit>
+                    <NumericInput
+                      min={1}
+                      max={3}
+                      step={0.05}
+                      fallback={1.5}
+                      value={settings.outputLineSpacing}
+                      onCommit={(v) =>
+                        setSettings((prev) => ({
+                          ...prev,
+                          outputLineSpacing: v,
+                          scWpOutputLineSpacing: v,
+                          wpOutputLineSpacing: v,
+                          oaOutputLineSpacing: v,
+                        }))
+                      }
+                      className="h-7 w-16 text-[12px]"
+                    />
+                    <Unit>lines</Unit>
+                  </SettingRow>
+
+                  <SettingRow label="Space after paragraph">
+                    <NumericInput
+                      min={0}
+                      max={36}
+                      step={1}
+                      int
+                      fallback={12}
+                      value={settings.outputParaAfterPt}
+                      onCommit={(v) =>
+                        setSettings((prev) => ({
+                          ...prev,
+                          outputParaAfterPt: v,
+                          scWpOutputParaAfterPt: v,
+                          wpOutputParaAfterPt: v,
+                          oaOutputParaAfterPt: v,
+                        }))
+                      }
+                      className="h-7 w-16 text-[12px]"
+                    />
+                    <Unit>pt</Unit>
+                  </SettingRow>
+                </SettingsGroup>
+
+                <SettingsGroup
+                  title="Page margins"
+                  info="Margins for the generated Word (.docx) documents across all courts."
+                >
+                  <SettingRow label="Margins (inches)">
+                    <Unit>Top</Unit>
+                    <NumericInput
+                      min={0.2}
+                      max={3}
+                      step={0.1}
+                      fallback={1.5}
+                      value={settings.slpMarginTopIn}
+                      onCommit={(v) =>
+                        setSettings((prev) => ({ ...prev, slpMarginTopIn: v, scWpMarginTopIn: v, wpMarginTopIn: v, oaMarginTopIn: v }))
+                      }
+                      className="h-7 w-14 text-[12px]"
+                    />
+                    <Unit>Right</Unit>
+                    <NumericInput
+                      min={0.2}
+                      max={3}
+                      step={0.1}
+                      fallback={1}
+                      value={settings.slpMarginRightIn}
+                      onCommit={(v) =>
+                        setSettings((prev) => ({ ...prev, slpMarginRightIn: v, scWpMarginRightIn: v, wpMarginRightIn: v, oaMarginRightIn: v }))
+                      }
+                      className="h-7 w-14 text-[12px]"
+                    />
+                    <Unit>Bottom</Unit>
+                    <NumericInput
+                      min={0.2}
+                      max={3}
+                      step={0.1}
+                      fallback={1}
+                      value={settings.slpMarginBottomIn}
+                      onCommit={(v) =>
+                        setSettings((prev) => ({ ...prev, slpMarginBottomIn: v, scWpMarginBottomIn: v, wpMarginBottomIn: v, oaMarginBottomIn: v }))
+                      }
+                      className="h-7 w-14 text-[12px]"
+                    />
+                    <Unit>Left</Unit>
+                    <NumericInput
+                      min={0.2}
+                      max={3}
+                      step={0.1}
+                      fallback={1.5}
+                      value={settings.slpMarginLeftIn}
+                      onCommit={(v) =>
+                        setSettings((prev) => ({ ...prev, slpMarginLeftIn: v, scWpMarginLeftIn: v, wpMarginLeftIn: v, oaMarginLeftIn: v }))
+                      }
+                      className="h-7 w-14 text-[12px]"
+                    />
+                    <Unit>inches</Unit>
+                  </SettingRow>
+                </SettingsGroup>
+
+                <SettingsGroup
+                  title="Quotes"
+                  info="Formatting for indented blockquotes inside the petition."
+                >
+                  <SettingRow label="Quote line spacing">
+                    <SegGroup
+                      value={settings.quoteLineSpacing}
+                      onChange={(v: QuoteLineSpacing) =>
+                        setSettings((prev) => ({ ...prev, quoteLineSpacing: v, scWpQuoteLineSpacing: v }))
+                      }
+                      options={[
+                        { value: 'default', label: 'Default (matches body)' },
+                        { value: 'single', label: 'Single space' },
+                      ]}
+                    />
+                  </SettingRow>
+                  <SettingRow label="Quote font style">
+                    <SegGroup
+                      value={settings.quoteItalics ? 'italic' : 'normal'}
+                      onChange={(v) =>
+                        setSettings((prev) => ({ ...prev, quoteItalics: v === 'italic', scWpQuoteItalics: v === 'italic' }))
+                      }
+                      options={[
+                        { value: 'italic', label: 'Italics' },
+                        { value: 'normal', label: 'Regular' },
+                      ]}
+                    />
+                  </SettingRow>
+                </SettingsGroup>
+
+                <SettingsGroup
+                  title="Petition Section Headings"
+                  info="Applies to lead-in section headings in the petition (Questions of Law, Grounds, Main Prayers, etc.). Determines whether the body text starts on the same line or on a new line."
+                >
+                  <SettingRow label="Placement">
+                    <SegGroup
+                      value={settings.slpHeadingBreak ? 'break' : 'inline'}
+                      onChange={(v) =>
+                        setSettings((prev) => ({ ...prev, slpHeadingBreak: v === 'break', scWpHeadingBreak: v === 'break' }))
+                      }
+                      options={[
+                        { value: 'inline', label: 'Same line' },
+                        { value: 'break', label: 'Own line' },
+                      ]}
+                    />
+                  </SettingRow>
+                  <div className="rounded border bg-white dark:bg-slate-900 p-2 text-[12px] leading-snug text-foreground">
+                    {settings.slpHeadingBreak ? (
+                      <>
+                        <div className="font-semibold">GROUNDS:</div>
+                        <div>The Petitioner respectfully submits the following grounds…</div>
+                      </>
+                    ) : (
+                      <div>
+                        <span className="font-semibold">GROUNDS: </span>
+                        The Petitioner respectfully submits the following grounds…
+                      </div>
+                    )}
+                  </div>
+                </SettingsGroup>
+
+                <CollapsibleSettingsGroup
+                  title="Heading Styles (H1, H2, H3)"
+                  defaultOpen={selectedSection === 'headings'}
+                  summary={`H1: ${formatHeadingNumber(0, headingSettings.h1.numbering) || 'Plain'} · H2: ${formatHeadingNumber(0, headingSettings.h2.numbering) || 'Plain'} · H3: ${formatHeadingNumber(0, headingSettings.h3.numbering) || 'Plain'}`}
+                  info="Configure formatting and automatic numbering hierarchy applied when inserting section headings (H1–H3) in the editor and exported documents."
+                >
                   <div className="space-y-2">
                     {(['h1', 'h2', 'h3'] as const).map((levelKey) => {
                       const levelTitle = levelKey === 'h1' ? 'Heading 1 (H1)' : levelKey === 'h2' ? 'Heading 2 (H2)' : 'Heading 3 (H3)';
@@ -2329,12 +2652,12 @@ function SettingsDialogModal({
                       const sampleText = `${samplePrefix ? `${samplePrefix} ` : ''}Sample Heading Title`;
 
                       return (
-                        <div key={levelKey} className="rounded-md border p-2.5 space-y-2.5 bg-muted/20">
-                          <div className="flex items-center justify-between">
+                        <div key={levelKey} className="rounded-md border p-2.5 space-y-2 bg-muted/20">
+                          <div className="flex items-center justify-between gap-2">
                             <span className="text-[12px] font-semibold">{levelTitle}</span>
                             <span
                               className={cn(
-                                "text-[12px] px-2 py-0.5 rounded bg-muted/60 text-foreground",
+                                "text-[12px] px-2 py-0.5 rounded bg-muted/60 text-foreground truncate",
                                 config.bold && "font-bold",
                                 config.italics && "italic",
                                 config.underline && "underline",
@@ -2342,7 +2665,7 @@ function SettingsDialogModal({
                               )}
                               style={config.smallCaps ? { fontVariant: 'small-caps' } : undefined}
                             >
-                              Preview: {sampleText}
+                              {sampleText}
                             </span>
                           </div>
 
@@ -2438,7 +2761,7 @@ function SettingsDialogModal({
                         type="button"
                         variant="ghost"
                         size="sm"
-                        className="text-[12px] text-muted-foreground hover:text-foreground"
+                        className="text-[12px] text-muted-foreground hover:text-foreground cursor-pointer"
                         onClick={() => {
                           setHeadingSettings(DEFAULT_HEADING_SETTINGS);
                           saveHeadingSettings(DEFAULT_HEADING_SETTINGS);
@@ -2448,549 +2771,14 @@ function SettingsDialogModal({
                       </Button>
                     </div>
                   </div>
-                </div>
-
-                <div className="flex items-center gap-2 pt-3">
-                  <Button type="button" variant="outline" size="sm" className="h-7 text-[12px]" onClick={restoreAppearanceDefaults}>
-                    Restore Defaults
-                  </Button>
-                  <InfoTip
-                    about="Restore Defaults"
-                    text="Resets Mode, Fonts and Sizes to Light, Arial, 16 px (interface) and 12 px (editor). Click Save to keep."
-                  />
-                </div>
-              </div>
-            )}
-
-            {/* ── FORMATTING (DOCX) ── */}
-            {(selectedSection === 'formatting' || selectedSection === 'headings') && (
-              <div className="space-y-3">
-                <p className="text-[11px] text-muted-foreground">
-                  Applies to all courts by default &mdash; select a court pill below only to override it.
-                </p>
-
-                <CourtPillGroup
-                  value={formattingCourt}
-                  onChange={setFormattingCourt}
-                  options={[
-                    { value: 'all', label: 'All Courts (Default)' },
-                    { value: 'slp', label: 'Special Leave Petition', tag: 'SC' },
-                    { value: 'sc-wp', label: 'Writ Petition', tag: 'SC' },
-                    { value: 'wp', label: 'Writ Petition', tag: 'HC' },
-                    { value: 'oa', label: 'Original Application', tag: 'CAT' },
-                  ]}
-                />
-
-                {formattingCourt === 'all' && (
-                  <div className="space-y-4">
-
-                <SettingsGroup
-                  title="Output text formatting"
-                  info="Font family, font size, line spacing and paragraph spacing for the body text of your generated Word documents."
-                >
-                  <SettingRow label="Font family" info="Applied across all generated document types.">
-                    <Select
-                      value={settings.outputFont}
-                      onValueChange={(val) =>
-                        setSettings((prev) => ({
-                          ...prev,
-                          outputFont: val,
-                          scWpOutputFont: val,
-                          wpOutputFont: val,
-                          oaOutputFont: val,
-                        }))
-                      }
-                    >
-                      <SelectTrigger className="h-7 w-[180px] text-[12px]" style={{ fontFamily: settings.outputFont }}>
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {OUTPUT_FONTS.map((f) => (
-                          <SelectItem key={f} value={f} className="text-[12px]" style={{ fontFamily: f }}>
-                            {f}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </SettingRow>
-
-                  <SettingRow label="Font size & line spacing">
-                    <Input
-                      type="number"
-                      min={8}
-                      max={24}
-                      step={0.5}
-                      value={settings.outputFontSizePt}
-                      onChange={(e) => {
-                        const v = Math.max(8, Math.min(24, parseFloat(e.target.value) || 14));
-                        setSettings((prev) => ({
-                          ...prev,
-                          outputFontSizePt: v,
-                          scWpOutputFontSizePt: v,
-                          wpOutputFontSizePt: v,
-                          oaOutputFontSizePt: v,
-                        }));
-                      }}
-                      className="h-7 w-16 text-[12px]"
-                    />
-                    <Unit>pt</Unit>
-                    <Input
-                      type="number"
-                      min={1}
-                      max={3}
-                      step={0.05}
-                      value={settings.outputLineSpacing}
-                      onChange={(e) => {
-                        const v = Math.max(1, Math.min(3, parseFloat(e.target.value) || 1.5));
-                        setSettings((prev) => ({
-                          ...prev,
-                          outputLineSpacing: v,
-                          scWpOutputLineSpacing: v,
-                          wpOutputLineSpacing: v,
-                          oaOutputLineSpacing: v,
-                        }));
-                      }}
-                      className="h-7 w-16 text-[12px]"
-                    />
-                    <Unit>lines</Unit>
-                  </SettingRow>
-
-                  <SettingRow label="Space after paragraph">
-                    <Input
-                      type="number"
-                      min={0}
-                      max={36}
-                      step={1}
-                      value={settings.outputParaAfterPt}
-                      onChange={(e) => {
-                        const v = Math.max(0, Math.min(36, parseInt(e.target.value, 10) || 12));
-                        setSettings((prev) => ({
-                          ...prev,
-                          outputParaAfterPt: v,
-                          scWpOutputParaAfterPt: v,
-                          wpOutputParaAfterPt: v,
-                          oaOutputParaAfterPt: v,
-                        }));
-                      }}
-                      className="h-7 w-16 text-[12px]"
-                    />
-                    <Unit>pt</Unit>
-                  </SettingRow>
-                </SettingsGroup>
-
-                <SettingsGroup
-                  title="Page margins"
-                  info="Margins for the generated Word (.docx) documents across all courts."
-                >
-                  <SettingRow label="Margins (inches)">
-                    <Unit>Top</Unit>
-                    <Input
-                      type="number"
-                      min={0.2}
-                      max={3}
-                      step={0.1}
-                      value={settings.slpMarginTopIn}
-                      onChange={(e) => {
-                        const v = parseFloat(e.target.value) || 1.5;
-                        setSettings((prev) => ({ ...prev, slpMarginTopIn: v, scWpMarginTopIn: v, wpMarginTopIn: v, oaMarginTopIn: v }));
-                      }}
-                      className="h-7 w-14 text-[12px]"
-                    />
-                    <Unit>Right</Unit>
-                    <Input
-                      type="number"
-                      min={0.2}
-                      max={3}
-                      step={0.1}
-                      value={settings.slpMarginRightIn}
-                      onChange={(e) => {
-                        const v = parseFloat(e.target.value) || 1;
-                        setSettings((prev) => ({ ...prev, slpMarginRightIn: v, scWpMarginRightIn: v, wpMarginRightIn: v, oaMarginRightIn: v }));
-                      }}
-                      className="h-7 w-14 text-[12px]"
-                    />
-                    <Unit>Bottom</Unit>
-                    <Input
-                      type="number"
-                      min={0.2}
-                      max={3}
-                      step={0.1}
-                      value={settings.slpMarginBottomIn}
-                      onChange={(e) => {
-                        const v = parseFloat(e.target.value) || 1;
-                        setSettings((prev) => ({ ...prev, slpMarginBottomIn: v, scWpMarginBottomIn: v, wpMarginBottomIn: v, oaMarginBottomIn: v }));
-                      }}
-                      className="h-7 w-14 text-[12px]"
-                    />
-                    <Unit>Left</Unit>
-                    <Input
-                      type="number"
-                      min={0.2}
-                      max={3}
-                      step={0.1}
-                      value={settings.slpMarginLeftIn}
-                      onChange={(e) => {
-                        const v = parseFloat(e.target.value) || 1.5;
-                        setSettings((prev) => ({ ...prev, slpMarginLeftIn: v, scWpMarginLeftIn: v, wpMarginLeftIn: v, oaMarginLeftIn: v }));
-                      }}
-                      className="h-7 w-14 text-[12px]"
-                    />
-                    <Unit>inches</Unit>
-                  </SettingRow>
-                </SettingsGroup>
-
-                <SettingsGroup
-                  title="Quotes"
-                  info="Formatting for indented blockquotes inside the petition."
-                >
-                  <SettingRow label="Quote line spacing">
-                    <SegGroup
-                      value={settings.quoteLineSpacing}
-                      onChange={(v: QuoteLineSpacing) =>
-                        setSettings((prev) => ({ ...prev, quoteLineSpacing: v, scWpQuoteLineSpacing: v }))
-                      }
-                      options={[
-                        { value: 'default', label: 'Default (matches body)' },
-                        { value: 'single', label: 'Single space' },
-                      ]}
-                    />
-                  </SettingRow>
-                  <SettingRow label="Quote font style">
-                    <SegGroup
-                      value={settings.quoteItalics ? 'italic' : 'normal'}
-                      onChange={(v) =>
-                        setSettings((prev) => ({ ...prev, quoteItalics: v === 'italic', scWpQuoteItalics: v === 'italic' }))
-                      }
-                      options={[
-                        { value: 'italic', label: 'Italics' },
-                        { value: 'normal', label: 'Regular' },
-                      ]}
-                    />
-                  </SettingRow>
-                </SettingsGroup>
-
-                <SettingsGroup
-                  title="Petition Section Headings"
-                  info="Applies to lead-in section headings in the petition (Questions of Law, Grounds, Main Prayers, etc.). Determines whether the body text starts on the same line or on a new line."
-                >
-                  <SettingRow label="Placement">
-                    <SegGroup
-                      value={settings.slpHeadingBreak ? 'break' : 'inline'}
-                      onChange={(v) =>
-                        setSettings((prev) => ({ ...prev, slpHeadingBreak: v === 'break', scWpHeadingBreak: v === 'break' }))
-                      }
-                      options={[
-                        { value: 'inline', label: 'Same line' },
-                        { value: 'break', label: 'Own line' },
-                      ]}
-                    />
-                  </SettingRow>
-                  <div className="rounded border bg-white dark:bg-slate-900 p-2 text-[12px] leading-snug text-foreground">
-                    {settings.slpHeadingBreak ? (
-                      <>
-                        <div className="font-semibold">GROUNDS:</div>
-                        <div>The Petitioner respectfully submits the following grounds…</div>
-                      </>
-                    ) : (
-                      <div>
-                        <span className="font-semibold">GROUNDS: </span>
-                        The Petitioner respectfully submits the following grounds…
-                      </div>
-                    )}
-                  </div>
-                </SettingsGroup>
-
-                <SettingsGroup
-                  title="Sub-paragraph numbering"
-                  info="First-level lettering for each section. Deeper levels follow a fixed cascade automatically."
-                >
-                  {([
-                    ["facts", "Facts"],
-                    ["grounds", "Grounds"],
-                    ["prayers", "Prayers"],
-                  ] as [keyof WpNumbering, string][]).map(([key, label]) => (
-                    <SettingRow key={String(key)} label={label}>
-                      <Select
-                        value={settings.scWpNumbering?.[key] ?? (key === 'grounds' ? 'upper-alpha' : 'lower-alpha')}
-                        onValueChange={(v) => setSettings((prev) => ({ ...prev, scWpNumbering: { ...(prev.scWpNumbering ?? { facts: 'lower-alpha', grounds: 'upper-alpha', prayers: 'lower-alpha' }), [key]: v as EnumStyle } }))}
-                      >
-                        <SelectTrigger className="h-7 w-[220px] text-[12px]"><SelectValue /></SelectTrigger>
-                        <SelectContent>
-                          {WP_NUMBER_STYLES.map((s) => (<SelectItem key={s.value} value={s.value} className="text-[12px]">{s.label}</SelectItem>))}
-                        </SelectContent>
-                      </Select>
-                    </SettingRow>
-                  ))}
-                </SettingsGroup>
-
-                <div className="rounded-md border p-3 bg-muted/20 space-y-3">
-                  <div className="space-y-0.5">
-                    <h4 className="text-[12px] font-semibold">Court-Specific Drafting Rules</h4>
-                    <p className="text-[11px] text-muted-foreground">
-                      Rules and templates unique to specific courts (Supreme Court, High Court, and CAT).
-                    </p>
-                  </div>
-
-                  <div className="space-y-3 pt-1">
-                    <div className="border rounded-md p-2 bg-background space-y-2">
-                      <div className="flex items-center gap-1.5 font-semibold text-[11px] text-indigo-700 dark:text-indigo-300">
-                        <span className="px-1 py-0.2 rounded bg-indigo-100 dark:bg-indigo-900/40 text-[9px] uppercase font-bold">SC</span>
-                        Supreme Court Rules
-                      </div>
-                      <SettingsGroup
-                        title="Petition layout"
-                        info={"How the petition title block is laid out."}
-                      >
-                        <SettingRow
-                          label="Title block"
-                          info={"Short: the title block Drafto has always produced.\n\nSCI form: adds the rule citation and the Article 136 line, following the format published by the Supreme Court. The rule cited follows the SLP type — Order XXI Rule 3(1)(a) for civil, Order XXII Rule 2(1) for criminal."}
-                        >
-                          <SegGroup
-                            value={settings.slpHeaderStyle}
-                            onChange={(v: SlpHeaderStyle) => setSettings((prev) => ({ ...prev, slpHeaderStyle: v }))}
-                            options={[{ value: 'short', label: 'Short' }, { value: 'sci', label: 'SCI form' }]}
-                          />
-                        </SettingRow>
-                        <div className="rounded border bg-white dark:bg-slate-900 p-2 text-[12px] leading-snug text-foreground">
-                          {settings.slpHeaderStyle === 'sci' ? (
-                            <div className="text-center">
-                              <div>IN THE SUPREME COURT OF INDIA</div>
-                              <div>[S.C.R., Order XXI Rule 3(1)(a)]</div>
-                              <div>CIVIL APPELLATE JURISDICTION</div>
-                              <div>SPECIAL LEAVE PETITION</div>
-                              <div>(Under Article 136 of the Constitution of India)</div>
-                              <div className="mt-1 font-semibold">Special Leave Petition (Civil) No. _______ of {new Date().getFullYear()}</div>
-                            </div>
-                          ) : (
-                            <div className="text-center">
-                              <div>IN THE SUPREME COURT OF INDIA</div>
-                              <div className="italic">Civil Appellate Jurisdiction</div>
-                              <div className="mt-1 font-semibold">Special Leave Petition (Civil) No. _______ of {new Date().getFullYear()}</div>
-                            </div>
-                          )}
-                        </div>
-                      </SettingsGroup>
-<SettingsGroup
-                  title="Advocate's checklist"
-                  info={"Tighten these to keep the checklist from spilling over several pages in the PDF paperbook.\n\nDefaults: 14 pt font, 1.5 line spacing, 6 pt paragraph spacing, and 1 inch top and left margins (set 1.5 to match the other documents)."}
-                >
-                  <SettingRow label="Size & line spacing">
-                    {numField('checklistFontSizePt', { min: 6, max: 18, step: 0.5, width: 'w-16' })}
-                    <Unit>pt</Unit>
-                    <Select value={String(settings.checklistLineSpacing)} onValueChange={(v) => setSettings((prev) => ({ ...prev, checklistLineSpacing: parseFloat(v) }))}>
-                      <SelectTrigger className="h-7 w-[130px] text-[12px]"><SelectValue /></SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="1" className="text-[12px]">Single (1.0)</SelectItem>
-                        <SelectItem value="1.15" className="text-[12px]">1.15</SelectItem>
-                        <SelectItem value="1.5" className="text-[12px]">1.5</SelectItem>
-                        <SelectItem value="2" className="text-[12px]">Double (2.0)</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </SettingRow>
-                  <SettingRow label="Space after paragraph">
-                    {numField('checklistParaSpacingPt', { min: 0, max: 18, step: 1, width: 'w-16' })}
-                    <Unit>pt</Unit>
-                  </SettingRow>
-                  <SettingRow label="Margins">
-                    <Unit>Top</Unit>
-                    {numField('checklistMarginTopInches', { min: 0.5, max: 2, step: 0.1, width: 'w-16' })}
-                    <Unit>Left</Unit>
-                    {numField('checklistMarginLeftInches', { min: 0.5, max: 2, step: 0.1, width: 'w-16' })}
-                    <Unit>inches</Unit>
-                  </SettingRow>
-                </SettingsGroup>
-<SettingsGroup
-                  title="Listing Proforma"
-                  info={"The proforma has always been generated as a rigid one-page form — 13 pt, single spaced — which is what these defaults reproduce.\n\nGive it more air if you prefer, or tick \"Follow the checklist\" to use the checklist's settings. Either way the Index and the bookmark follow the real page count, so a proforma that runs to A3 is described as A1-A3."}
-                >
-                  <SettingRow
-                    label="Follow the checklist"
-                    info="Uses whatever is set for the Advocate's checklist above, so the two are formatted alike."
-                  >
-                    <SegGroup
-                      value={settings.lpFollowChecklist ? 'yes' : 'no'}
-                      onChange={(v: string) => setSettings((prev) => ({ ...prev, lpFollowChecklist: v === 'yes' }))}
-                      options={[{ value: 'no', label: 'Its own settings' }, { value: 'yes', label: 'Follow checklist' }]}
-                    />
-                  </SettingRow>
-                  {!settings.lpFollowChecklist && (
-                    <>
-                      <SettingRow label="Size & line spacing">
-                        {numField('lpFontSizePt', { min: 6, max: 18, step: 0.5, width: 'w-16' })}
-                        <Unit>pt</Unit>
-                        <Select value={String(settings.lpLineSpacing)} onValueChange={(v) => setSettings((prev) => ({ ...prev, lpLineSpacing: parseFloat(v) }))}>
-                          <SelectTrigger className="h-7 w-[130px] text-[12px]"><SelectValue /></SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="1" className="text-[12px]">Single (1.0)</SelectItem>
-                            <SelectItem value="1.15" className="text-[12px]">1.15</SelectItem>
-                            <SelectItem value="1.5" className="text-[12px]">1.5</SelectItem>
-                            <SelectItem value="2" className="text-[12px]">Double (2.0)</SelectItem>
-                          </SelectContent>
-                        </Select>
-                      </SettingRow>
-                      <SettingRow label="Space after paragraph">
-                        {numField('lpParaSpacingPt', { min: 0, max: 18, step: 1, width: 'w-16' })}
-                        <Unit>pt</Unit>
-                      </SettingRow>
-                      <SettingRow label="Margins">
-                        <Unit>Top</Unit>
-                        {numField('lpMarginTopInches', { min: 0.5, max: 2, step: 0.1, width: 'w-16' })}
-                        <Unit>Left</Unit>
-                        {numField('lpMarginLeftInches', { min: 0.5, max: 2, step: 0.1, width: 'w-16' })}
-                        <Unit>inches</Unit>
-                      </SettingRow>
-                    </>
-                  )}
-                </SettingsGroup>
-                    </div>
-
-                    <div className="border rounded-md p-2 bg-background space-y-2">
-                      <div className="flex items-center gap-1.5 font-semibold text-[11px] text-teal-700 dark:text-teal-300">
-                        <span className="px-1 py-0.2 rounded bg-teal-100 dark:bg-teal-900/40 text-[9px] uppercase font-bold">HC</span>
-                        High Court Rules
-                      </div>
-                      <SettingsGroup
-                  title="Vakalatnama formatting"
-                  info="The vakalatnama uses its own smaller, tighter formatting so it fits on a single page. Defaults: 11 pt, single line spacing, 4 pt after each paragraph."
-                >
-                  <SettingRow label="Size & line spacing">
-                    {numField('wpVakFontSizePt', { min: 6, max: 24, step: 0.5, width: 'w-16' })}
-                    <Unit>pt</Unit>
-                    {numField('wpVakLineSpacing', { min: 1, max: 3, step: 0.05, width: 'w-16' })}
-                    <Unit>lines</Unit>
-                  </SettingRow>
-                  <SettingRow label="Space after paragraph">
-                    {numField('wpVakParaSpacingPt', { min: 0, max: 36, step: 1, width: 'w-16' })}
-                    <Unit>pt</Unit>
-                  </SettingRow>
-                </SettingsGroup>
-<SettingsGroup
-                  title="Facts & List of Dates"
-                  info={"Reproduce: one List of Dates carrying the annexures, and the Facts are generated from it — “On <date>, <event>” plus the annexure sentences. This is how Drafto has always worked.\n\nSeparate: the List of Dates keeps only dates and particulars, and the Facts get a table of their own — the same table minus the date column, annexures and all. Use this where you want a concise chronology but a full, para-wise narration.\n\nIn separate mode every annexure, including in the Index, comes from the Facts table. You can still generate the Facts rows from the List of Dates in one click."}
-                >
-                  <SettingRow label="Facts section">
-                    <SegGroup
-                      value={settings.wpFactsFromLod ? 'reproduce' : 'separate'}
-                      onChange={(v) => setSettings((prev) => ({ ...prev, wpFactsFromLod: v === 'reproduce' }))}
-                      options={[
-                        { value: 'reproduce', label: 'From the List of Dates' },
-                        { value: 'separate', label: 'Its own table' },
-                      ]}
-                    />
-                  </SettingRow>
-                </SettingsGroup>
-                <SettingsGroup
-                  title="Writ Petition title"
-                  info={"Point-wise: prints \"Writ Petition under <Article> of the Constitution of India\" centered, followed by \"PRAYING FOR THE FOLLOWING RELIEFS:\" and the numbered/lettered reliefs.\n\nSame sentence: combines the title and all reliefs into a single bold, justified paragraph (\"Writ Petition under <Article> of the Constitution of India praying that this Hon’ble Court may be pleased to issue an appropriate writ, order or direction and [a]...\")."}
-                >
-                  <SettingRow label="Title reliefs layout">
-                    <SegGroup
-                      value={settings.wpTitleStyle}
-                      onChange={(v) => setSettings((prev) => ({ ...prev, wpTitleStyle: v as 'points' | 'inline' }))}
-                      options={[
-                        { value: 'points', label: 'Point-wise' },
-                        { value: 'inline', label: 'Same sentence' },
-                      ]}
-                    />
-                  </SettingRow>
-                  {settings.wpTitleStyle === 'inline' && (
-                    <SettingRow label="Capitalization">
-                      <SegGroup
-                        value={settings.wpTitleCaps}
-                        onChange={(v) => setSettings((prev) => ({ ...prev, wpTitleCaps: v as 'none' | 'smallCaps' | 'allCaps' }))}
-                        options={[
-                          { value: 'none', label: 'Normal' },
-                          { value: 'smallCaps', label: 'Small Caps' },
-                          { value: 'allCaps', label: 'All Caps' },
-                        ]}
-                      />
-                    </SettingRow>
-                  )}
-                </SettingsGroup>
-                    </div>
-
-                    <div className="border rounded-md p-2 bg-background space-y-2">
-                      <div className="flex items-center gap-1.5 font-semibold text-[11px] text-amber-700 dark:text-amber-300">
-                        <span className="px-1 py-0.2 rounded bg-amber-100 dark:bg-amber-900/40 text-[9px] uppercase font-bold">CAT</span>
-                        Central Administrative Tribunal Rules
-                      </div>
-                      <SettingsGroup
-                  title="Bench"
-                  info={"The Tribunal Bench printed in the OA header, and used for \"Registrar, <Bench>\" references."}
-                >
-                  <SettingRow label="Bench">
-                    <select
-                      value={settings.oaBench || DEFAULT_OA_BENCH}
-                      onChange={(e) => setSettings((prev) => ({ ...prev, oaBench: e.target.value }))}
-                      className="h-7 w-full max-w-[320px] rounded-md border bg-background px-2 text-[12px]"
-                    >
-                      {(["Regular", "Circuit"] as const).map((group) => (
-                        <optgroup key={group} label={group === "Regular" ? "Regular Benches" : "Circuit Benches"}>
-                          {OA_BENCHES.filter((b) => b.group === group).map((b) => (
-                            <option key={b.value} value={b.value}>{b.header}</option>
-                          ))}
-                        </optgroup>
-                      ))}
-                    </select>
-                  </SettingRow>
-                </SettingsGroup>
-<SettingsGroup
-                  title="Vakalatnama formatting"
-                  info="The vakalatnama uses its own smaller, tighter formatting so it fits on a single page. Defaults: 11 pt, single line spacing, 4 pt after each paragraph."
-                >
-                  <SettingRow label="Size & line spacing">
-                    {numField('oaVakFontSizePt', { min: 6, max: 24, step: 0.5, width: 'w-16' })}
-                    <Unit>pt</Unit>
-                    {numField('oaVakLineSpacing', { min: 1, max: 3, step: 0.05, width: 'w-16' })}
-                    <Unit>lines</Unit>
-                  </SettingRow>
-                  <SettingRow label="Space after paragraph">
-                    {numField('oaVakParaSpacingPt', { min: 0, max: 36, step: 1, width: 'w-16' })}
-                    <Unit>pt</Unit>
-                  </SettingRow>
-                </SettingsGroup>
-<SettingsGroup
-                  title="Last page"
-                  info={"On: Paras 10–12, the Filed-by block and the Verification always begin a new page, so last pages signed in advance drop into the paper-book at a clean boundary.\n\nOff: the paragraphs flow on from Para 9.\n\nWhere several Applicants sign, each additional last page always starts a fresh page."}
-                >
-                  <CheckRow
-                    id="oa-force-lastpage"
-                    checked={settings.oaForceLastPageBreak}
-                    onChange={(v) => setSettings((prev) => ({ ...prev, oaForceLastPageBreak: v }))}
-                    label="Start the Last Page on a fresh page (page break after Para 9)"
-                  />
-                  <CheckRow
-                    id="oa-show-advocate-lastpage"
-                    checked={settings.oaShowAdvocateOnLastPage}
-                    onChange={(v) => setSettings((prev) => ({ ...prev, oaShowAdvocateOnLastPage: v }))}
-                    label={`Include Advocate's "Filed by" table on the Last Page`}
-                  />
-                </SettingsGroup>
-<SettingsGroup
-                  title="Facts & List of Dates"
-                  info={"Reproduce: one List of Dates carrying the annexures, and the Facts are generated from it — “On <date>, <event>” plus the annexure sentences. This is how Drafto has always worked.\n\nSeparate: the List of Dates keeps only dates and particulars, and the Facts get a table of their own — the same table minus the date column, annexures and all. Use this where you want a concise chronology but a full, para-wise narration.\n\nIn separate mode every annexure, including in the Index, comes from the Facts table. You can still generate the Facts rows from the List of Dates in one click."}
-                >
-                  <SettingRow label="Facts section">
-                    <SegGroup
-                      value={settings.oaFactsFromLod ? 'reproduce' : 'separate'}
-                      onChange={(v) => setSettings((prev) => ({ ...prev, oaFactsFromLod: v === 'reproduce' }))}
-                      options={[
-                        { value: 'reproduce', label: 'From the List of Dates' },
-                        { value: 'separate', label: 'Its own table' },
-                      ]}
-                    />
-                  </SettingRow>
-                </SettingsGroup>
-                    </div>
-                  </div>
-                </div>
+                </CollapsibleSettingsGroup>
                   </div>
                 )}
 
                 {formattingCourt === 'slp' && (
                   <div className="space-y-4">
                     <p className="text-[11px] text-muted-foreground italic mb-2">
-                      Optional overrides for Supreme Court Special Leave Petitions. Any setting changed here overrides the 'All Courts' default.
+                      Applies to Supreme Court Special Leave Petitions (SLP) and Civil/Criminal Appeals. Any setting changed here overrides the &lsquo;All Courts&rsquo; default.
                     </p>
                     <SettingsGroup
                   title="Output text formatting"
@@ -3160,7 +2948,7 @@ function SettingsDialogModal({
                 {formattingCourt === 'sc-wp' && (
                   <div className="space-y-4">
                     <p className="text-[11px] text-muted-foreground italic mb-2">
-                      Optional overrides for Supreme Court Writ Petitions. Any setting changed here overrides the 'All Courts' default.
+                      Applies to Supreme Court Writ Petitions (Article 32) and Public Interest Litigations (PIL). Any setting changed here overrides the &lsquo;All Courts&rsquo; default.
                     </p>
                     <SettingsGroup
                   title="Output text formatting"
@@ -3447,6 +3235,34 @@ function SettingsDialogModal({
                     />
                   </SettingRow>
                 </SettingsGroup>
+                <SettingsGroup
+                  title="Writ Petition title"
+                  info={"Point-wise: prints \"Writ Petition under <Article> of the Constitution of India\" centered, followed by \"PRAYING FOR THE FOLLOWING RELIEFS:\" and the numbered/lettered reliefs.\n\nSame sentence: combines the title and all reliefs into a single bold, justified paragraph (\"Writ Petition under <Article> of the Constitution of India praying that this Hon’ble Court may be pleased to issue an appropriate writ, order or direction and [a]...\")."}
+                >
+                  <SettingRow label="Title reliefs layout">
+                    <SegGroup
+                      value={settings.wpTitleStyle}
+                      onChange={(v) => setSettings((prev) => ({ ...prev, wpTitleStyle: v as 'points' | 'inline' }))}
+                      options={[
+                        { value: 'points', label: 'Point-wise' },
+                        { value: 'inline', label: 'Same sentence' },
+                      ]}
+                    />
+                  </SettingRow>
+                  {settings.wpTitleStyle === 'inline' && (
+                    <SettingRow label="Capitalization">
+                      <SegGroup
+                        value={settings.wpTitleCaps}
+                        onChange={(v) => setSettings((prev) => ({ ...prev, wpTitleCaps: v as 'none' | 'smallCaps' | 'allCaps' }))}
+                        options={[
+                          { value: 'none', label: 'Normal' },
+                          { value: 'smallCaps', label: 'Small Caps' },
+                          { value: 'allCaps', label: 'All Caps' },
+                        ]}
+                      />
+                    </SettingRow>
+                  )}
+                </SettingsGroup>
                   </div>
                 )}
 
@@ -3565,7 +3381,7 @@ function SettingsDialogModal({
             {selectedSection === 'paperbook' && (
               <div className="space-y-3">
                 <p className="text-[11px] text-muted-foreground">
-                  Applies to all courts by default &mdash; select a court pill below only to override it.
+                  Universal defaults apply to every court. Pick a court pill below only to override it.
                 </p>
 
                 <CourtPillGroup
@@ -3573,8 +3389,8 @@ function SettingsDialogModal({
                   onChange={setPaperbookCourt}
                   options={[
                     { value: 'all', label: 'All Courts (Default)' },
-                    { value: 'slp', label: 'Special Leave Petition', tag: 'SC' },
-                    { value: 'sc-wp', label: 'Writ Petition', tag: 'SC' },
+                    { value: 'slp', label: 'SLP & Appeal', tag: 'SC' },
+                    { value: 'sc-wp', label: 'Writ Petition & PIL', tag: 'SC' },
                     { value: 'wp', label: 'Writ Petition', tag: 'HC' },
                     { value: 'oa', label: 'Original Application', tag: 'CAT' },
                   ]}
@@ -3612,8 +3428,8 @@ function SettingsDialogModal({
                 </SettingsGroup>
 
                 <SettingsGroup
-                  title="Annexure labels"
-                  info="Annexure stamp (e.g. Annexure P-1) stamped on the top of each annexure page."
+                  title="Stamps & Page Numbers"
+                  info="Font, sizes, and visibility for annexure labels, running page numbers, and True Copy stamps across all courts."
                 >
                   <SettingRow label="Stamp font">
                     <Select
@@ -3628,10 +3444,10 @@ function SettingsDialogModal({
                         }))
                       }
                     >
-                      <SelectTrigger className="h-7 w-[160px] text-[12px]"><SelectValue /></SelectTrigger>
+                      <SelectTrigger className="h-7 w-[180px] text-[12px]"><SelectValue /></SelectTrigger>
                       <SelectContent>
-                        <SelectItem value="times" className="text-[12px]">Times</SelectItem>
-                        <SelectItem value="helvetica" className="text-[12px]">Helvetica</SelectItem>
+                        <SelectItem value="times" className="text-[12px]">Times New Roman</SelectItem>
+                        <SelectItem value="helvetica" className="text-[12px]">Helvetica / Arial</SelectItem>
                         <SelectItem value="courier" className="text-[12px]">Courier</SelectItem>
                         <SelectItem value="tinos" className="text-[12px]">Tinos</SelectItem>
                         <SelectItem value="palatino" className="text-[12px]">Palatino</SelectItem>
@@ -3639,48 +3455,49 @@ function SettingsDialogModal({
                     </Select>
                   </SettingRow>
 
-                  <SettingRow label="Label size & top margin">
-                    <Input
-                      type="number"
+                  <SettingRow label="Stamp sizes">
+                    <Unit>Annexure label</Unit>
+                    <NumericInput
                       min={8}
                       max={24}
                       step={0.5}
+                      fallback={14}
                       value={settings.annexureLabelSize}
-                      onChange={(e) => {
-                        const v = parseFloat(e.target.value) || 14;
+                      onCommit={(v) =>
                         setSettings((prev) => ({
                           ...prev,
                           annexureLabelSize: v,
                           scWpAnnexureLabelSize: v,
                           wpAnnexureLabelSizePt: v,
                           oaAnnexureLabelSizePt: v,
-                        }));
-                      }}
+                        }))
+                      }
                       className="h-7 w-16 text-[12px]"
                     />
                     <Unit>pt</Unit>
-                    <Input
-                      type="number"
-                      min={0}
-                      max={100}
+                    <Unit>Page no.</Unit>
+                    <NumericInput
+                      min={8}
+                      max={36}
                       step={1}
-                      value={settings.annexureLabelMarginPt}
-                      onChange={(e) => {
-                        const v = parseFloat(e.target.value) || 14.4;
+                      int
+                      fallback={20}
+                      value={settings.pageNumberSizePt}
+                      onCommit={(v) =>
                         setSettings((prev) => ({
                           ...prev,
-                          annexureLabelMarginPt: v,
-                          scWpAnnexureLabelMarginPt: v,
-                          wpAnnexureLabelMarginPt: v,
-                          oaAnnexureLabelMarginPt: v,
-                        }));
-                      }}
+                          pageNumberSizePt: v,
+                          scWpPageNumberSizePt: v,
+                          wpPageNumberSizePt: v,
+                          oaPageNumberSizePt: v,
+                        }))
+                      }
                       className="h-7 w-16 text-[12px]"
                     />
-                    <Unit>pt from top</Unit>
+                    <Unit>pt</Unit>
                   </SettingRow>
 
-                  <SettingRow label="White background">
+                  <SettingRow label="Stamp background">
                     <SegGroup
                       value={settings.annexureLabelBackground ? 'yes' : 'no'}
                       onChange={(v) =>
@@ -3695,78 +3512,8 @@ function SettingsDialogModal({
                       options={[{ value: 'yes', label: 'Solid white' }, { value: 'no', label: 'Transparent' }]}
                     />
                   </SettingRow>
-                </SettingsGroup>
 
-                <SettingsGroup
-                  title="Page numbers"
-                  info="Running page numbers stamped on every page of the merged paperbook."
-                >
-                  <SettingRow label="Size & margins">
-                    <Input
-                      type="number"
-                      min={8}
-                      max={36}
-                      step={1}
-                      value={settings.pageNumberSizePt}
-                      onChange={(e) => {
-                        const v = parseInt(e.target.value, 10) || 20;
-                        setSettings((prev) => ({
-                          ...prev,
-                          pageNumberSizePt: v,
-                          scWpPageNumberSizePt: v,
-                          wpPageNumberSizePt: v,
-                          oaPageNumberSizePt: v,
-                        }));
-                      }}
-                      className="h-7 w-16 text-[12px]"
-                    />
-                    <Unit>pt</Unit>
-                    <Input
-                      type="number"
-                      min={10}
-                      max={150}
-                      step={2}
-                      value={settings.pageNumberMarginTopPt}
-                      onChange={(e) => {
-                        const v = parseFloat(e.target.value) || 54;
-                        setSettings((prev) => ({
-                          ...prev,
-                          pageNumberMarginTopPt: v,
-                          scWpPageNumberMarginTopPt: v,
-                          wpPageNumberMarginTopPt: v,
-                          oaPageNumberMarginTopPt: v,
-                        }));
-                      }}
-                      className="h-7 w-16 text-[12px]"
-                    />
-                    <Unit>pt top</Unit>
-                    <Input
-                      type="number"
-                      min={10}
-                      max={150}
-                      step={2}
-                      value={settings.pageNumberMarginRightPt}
-                      onChange={(e) => {
-                        const v = parseFloat(e.target.value) || 54;
-                        setSettings((prev) => ({
-                          ...prev,
-                          pageNumberMarginRightPt: v,
-                          scWpPageNumberMarginRightPt: v,
-                          wpPageNumberMarginRightPt: v,
-                          oaPageNumberMarginRightPt: v,
-                        }));
-                      }}
-                      className="h-7 w-16 text-[12px]"
-                    />
-                    <Unit>pt right</Unit>
-                  </SettingRow>
-                </SettingsGroup>
-
-                <SettingsGroup
-                  title="True Copy stamp"
-                  info="TRUE COPY text and signature stamped at the bottom of annexure pages."
-                >
-                  <SettingRow label="Place True Copy">
+                  <SettingRow label="True Copy stamp">
                     <SegGroup
                       value={settings.placeTrueCopyText ? 'yes' : 'no'}
                       onChange={(v) =>
@@ -3780,130 +3527,187 @@ function SettingsDialogModal({
                       }
                       options={[{ value: 'yes', label: 'Stamp True Copy' }, { value: 'no', label: "Don't stamp" }]}
                     />
-                  </SettingRow>
-                  <SettingRow label="Position">
-                    <SegGroup
-                      value={settings.trueCopyPosition}
-                      onChange={(v: TrueCopyPosition) =>
-                        setSettings((prev) => ({
-                          ...prev,
-                          trueCopyPosition: v,
-                          scWpTrueCopyPosition: v,
-                          wpTrueCopyPosition: v,
-                          oaTrueCopyPosition: v,
-                        }))
-                      }
-                      options={[{ value: 'left', label: 'Bottom-left' }, { value: 'center', label: 'Bottom-center' }]}
-                    />
+                    {settings.placeTrueCopyText && (
+                      <SegGroup
+                        value={settings.trueCopyPosition}
+                        onChange={(v: TrueCopyPosition) =>
+                          setSettings((prev) => ({
+                            ...prev,
+                            trueCopyPosition: v,
+                            scWpTrueCopyPosition: v,
+                            wpTrueCopyPosition: v,
+                            oaTrueCopyPosition: v,
+                          }))
+                        }
+                        options={[{ value: 'left', label: 'Bottom-left' }, { value: 'center', label: 'Bottom-center' }]}
+                      />
+                    )}
                   </SettingRow>
                 </SettingsGroup>
 
-<SettingsGroup
-                  title="Volume splitting"
-                  info="Paperbooks exceeding the first threshold are automatically split into volumes. Each additional threshold adds another volume."
+                <CollapsibleSettingsGroup
+                  title="Stamp Positions & Margins"
+                  summary={`Label ${settings.annexureLabelMarginPt}pt top · Page no. ${settings.pageNumberMarginTopPt}/${settings.pageNumberMarginRightPt}pt`}
+                  info="Fine-tune exact page coordinates (in points; 72 pt = 1 inch) for annexure labels and running page numbers."
+                >
+                  <SettingRow label="Annexure label top margin">
+                    <NumericInput
+                      min={0}
+                      max={100}
+                      step={1}
+                      fallback={14.4}
+                      value={settings.annexureLabelMarginPt}
+                      onCommit={(v) =>
+                        setSettings((prev) => ({
+                          ...prev,
+                          annexureLabelMarginPt: v,
+                          scWpAnnexureLabelMarginPt: v,
+                          wpAnnexureLabelMarginPt: v,
+                          oaAnnexureLabelMarginPt: v,
+                        }))
+                      }
+                      className="h-7 w-16 text-[12px]"
+                    />
+                    <Unit>pt from top</Unit>
+                  </SettingRow>
+                  <SettingRow label="Page number margins">
+                    <Unit>Top</Unit>
+                    <NumericInput
+                      min={10}
+                      max={150}
+                      step={2}
+                      fallback={54}
+                      value={settings.pageNumberMarginTopPt}
+                      onCommit={(v) =>
+                        setSettings((prev) => ({
+                          ...prev,
+                          pageNumberMarginTopPt: v,
+                          scWpPageNumberMarginTopPt: v,
+                          wpPageNumberMarginTopPt: v,
+                          oaPageNumberMarginTopPt: v,
+                        }))
+                      }
+                      className="h-7 w-16 text-[12px]"
+                    />
+                    <Unit>pt</Unit>
+                    <Unit>Right</Unit>
+                    <NumericInput
+                      min={10}
+                      max={150}
+                      step={2}
+                      fallback={54}
+                      value={settings.pageNumberMarginRightPt}
+                      onCommit={(v) =>
+                        setSettings((prev) => ({
+                          ...prev,
+                          pageNumberMarginRightPt: v,
+                          scWpPageNumberMarginRightPt: v,
+                          wpPageNumberMarginRightPt: v,
+                          oaPageNumberMarginRightPt: v,
+                        }))
+                      }
+                      className="h-7 w-16 text-[12px]"
+                    />
+                    <Unit>pt</Unit>
+                  </SettingRow>
+                </CollapsibleSettingsGroup>
+
+                <CollapsibleSettingsGroup
+                  title="Volume Splitting"
+                  summary={`Split > ${settings.volumeSplitThreshold}p (+${settings.volumeStepSize}p) · ${settings.separateVolumePdfs ? 'Separate PDFs' : 'Single PDF'}`}
+                  info="Paperbooks exceeding the first threshold are automatically split into volumes. Each additional step adds another volume."
                 >
                   <SettingRow label="First threshold">
-                    <Input
-                      type="number"
+                    <NumericInput
                       min={100}
                       step={50}
+                      int
+                      fallback={400}
                       value={settings.volumeSplitThreshold}
-                      onChange={(e) => {
-                        const v = Math.max(100, parseInt(e.target.value, 10) || 400);
-                        setSettings((prev) => ({ ...prev, volumeSplitThreshold: v, scWpVolumeSplitThreshold: v }));
-                      }}
+                      onCommit={(v) =>
+                        setSettings((prev) => ({ ...prev, volumeSplitThreshold: v, scWpVolumeSplitThreshold: v }))
+                      }
                       className="h-7 w-20 text-[12px]"
                     />
                     <Unit>pages</Unit>
                   </SettingRow>
                   <SettingRow label="Subsequent step">
-                    <Input
-                      type="number"
+                    <NumericInput
                       min={50}
                       step={50}
+                      int
+                      fallback={200}
                       value={settings.volumeStepSize}
-                      onChange={(e) => {
-                        const v = Math.max(50, parseInt(e.target.value, 10) || 200);
-                        setSettings((prev) => ({ ...prev, volumeStepSize: v, scWpVolumeStepSize: v }));
-                      }}
+                      onCommit={(v) =>
+                        setSettings((prev) => ({ ...prev, volumeStepSize: v, scWpVolumeStepSize: v }))
+                      }
                       className="h-7 w-20 text-[12px]"
                     />
                     <Unit>pages</Unit>
                   </SettingRow>
-                  <button
-                    type="button"
-                    onClick={() => setShowAdvancedVolume((v) => !v)}
-                    className="text-[12px] text-primary hover:underline"
-                  >
-                    {showAdvancedVolume ? "Hide advanced options" : "Show advanced options"}
-                  </button>
-                  {showAdvancedVolume && (
-                    <div className="ml-1.5 space-y-1 border-l pl-4">
-                      <SettingRow label="Keep intact" info="A component no longer than this is never split across a volume boundary.">
-                        <Input
-                          type="number"
-                          min={1}
-                          step={5}
-                          value={settings.maxComponentSplitPages}
-                          onChange={(e) => {
-                            const v = Math.max(1, parseInt(e.target.value, 10) || 50);
-                            setSettings((prev) => ({ ...prev, maxComponentSplitPages: v, scWpMaxComponentSplitPages: v }));
-                          }}
-                          className="h-7 w-20 text-[12px]"
-                        />
-                        <Unit>pages or fewer</Unit>
-                      </SettingRow>
-                      <SettingRow label="Retain in volume" info="If this much or less would spill into the next volume, the component stays in the current one.">
-                        <Input
-                          type="number"
-                          min={1}
-                          step={5}
-                          value={settings.minVolumeTailPages}
-                          onChange={(e) => {
-                            const v = Math.max(1, parseInt(e.target.value, 10) || 20);
-                            setSettings((prev) => ({ ...prev, minVolumeTailPages: v, scWpMinVolumeTailPages: v }));
-                          }}
-                          className="h-7 w-20 text-[12px]"
-                        />
-                        <Unit>pages or fewer</Unit>
-                      </SettingRow>
-                      <SettingRow label="Push to next volume" info="If this much or less would be left in the current volume, the component moves to the next one.">
-                        <Input
-                          type="number"
-                          min={1}
-                          step={5}
-                          value={settings.minVolumeHeadPages}
-                          onChange={(e) => {
-                            const v = Math.max(1, parseInt(e.target.value, 10) || 20);
-                            setSettings((prev) => ({ ...prev, minVolumeHeadPages: v, scWpMinVolumeHeadPages: v }));
-                          }}
-                          className="h-7 w-20 text-[12px]"
-                        />
-                        <Unit>pages or fewer</Unit>
-                      </SettingRow>
-                      <SettingRow label="Output format">
-                        <SegGroup
-                          value={settings.separateVolumePdfs ? 'separate' : 'consolidated'}
-                          onChange={(v) =>
-                            setSettings((prev) => ({ ...prev, separateVolumePdfs: v === 'separate', scWpSeparateVolumePdfs: v === 'separate' }))
-                          }
-                          options={[{ value: 'separate', label: 'Separate PDFs' }, { value: 'consolidated', label: 'Single PDF' }]}
-                        />
-                      </SettingRow>
-                    </div>
-                  )}
-                </SettingsGroup>
+                  <SettingRow label="Keep intact" info="A component no longer than this is never split across a volume boundary.">
+                    <NumericInput
+                      min={1}
+                      step={5}
+                      int
+                      fallback={50}
+                      value={settings.maxComponentSplitPages}
+                      onCommit={(v) =>
+                        setSettings((prev) => ({ ...prev, maxComponentSplitPages: v, scWpMaxComponentSplitPages: v }))
+                      }
+                      className="h-7 w-20 text-[12px]"
+                    />
+                    <Unit>pages or fewer</Unit>
+                  </SettingRow>
+                  <SettingRow label="Retain in volume" info="If this much or less would spill into the next volume, the component stays in the current one.">
+                    <NumericInput
+                      min={1}
+                      step={5}
+                      int
+                      fallback={20}
+                      value={settings.minVolumeTailPages}
+                      onCommit={(v) =>
+                        setSettings((prev) => ({ ...prev, minVolumeTailPages: v, scWpMinVolumeTailPages: v }))
+                      }
+                      className="h-7 w-20 text-[12px]"
+                    />
+                    <Unit>pages or fewer</Unit>
+                  </SettingRow>
+                  <SettingRow label="Push to next volume" info="If this much or less would be left in the current volume, the component moves to the next one.">
+                    <NumericInput
+                      min={1}
+                      step={5}
+                      int
+                      fallback={20}
+                      value={settings.minVolumeHeadPages}
+                      onCommit={(v) =>
+                        setSettings((prev) => ({ ...prev, minVolumeHeadPages: v, scWpMinVolumeHeadPages: v }))
+                      }
+                      className="h-7 w-20 text-[12px]"
+                    />
+                    <Unit>pages or fewer</Unit>
+                  </SettingRow>
+                  <SettingRow label="Output format">
+                    <SegGroup
+                      value={settings.separateVolumePdfs ? 'separate' : 'consolidated'}
+                      onChange={(v) =>
+                        setSettings((prev) => ({ ...prev, separateVolumePdfs: v === 'separate', scWpSeparateVolumePdfs: v === 'separate' }))
+                      }
+                      options={[{ value: 'separate', label: 'Separate PDFs' }, { value: 'consolidated', label: 'Single PDF' }]}
+                    />
+                  </SettingRow>
+                </CollapsibleSettingsGroup>
                   </div>
                 )}
 
                 {paperbookCourt === 'slp' && (
                   <div className="space-y-4">
                     <p className="text-[11px] text-muted-foreground italic mb-2">
-                      Optional overrides for Supreme Court Special Leave Petitions. Any setting changed here overrides the 'All Courts' default.
+                      Overrides for Supreme Court Special Leave Petitions (SLP) and Civil/Criminal Appeals.
                     </p>
                     <SettingsGroup
-                  title="Annexure labels"
-                  info={"The \"Annexure P-X\" label stamped on the first page of each annexure. Defaults: size 14, margin 14.4 pt (0.2 inch) from the top edge. 72 pt = 1 inch."}
+                  title="Stamps & Page Numbers"
+                  info={"The \"Annexure P-X / A-X\" label and running page numbers stamped on each page. Defaults: 14 pt label, 20 pt page number."}
                 >
                   <SettingRow label="Stamp font">
                     <Select value={settings.stampFont} onValueChange={(v) => setSettings((prev) => ({ ...prev, stampFont: v as SettingsData['stampFont'] }))}>
@@ -3926,10 +3730,10 @@ function SettingsDialogModal({
                       onValueChange={([v]) => setSettings((prev) => ({ ...prev, annexureLabelSize: v }))}
                       className="w-[170px]"
                     />
-                    <span className="text-[12px] font-semibold tabular-nums">{settings.annexureLabelSize}</span>
+                    <span className="text-[12px] font-semibold tabular-nums">{settings.annexureLabelSize} pt</span>
                   </SettingRow>
-                  <SettingRow label="Margin from top edge">
-                    {numField('annexureLabelMarginPt', { min: 0, max: 144, step: 1, width: 'w-20' })}
+                  <SettingRow label="Page number size">
+                    {numField('pageNumberSizePt', { min: 8, max: 36, step: 1, width: 'w-16' })}
                     <Unit>pt</Unit>
                   </SettingRow>
                   <CheckRow
@@ -3939,128 +3743,121 @@ function SettingsDialogModal({
                     label="White background behind annexure labels and page numbers"
                   />
                 </SettingsGroup>
-<SettingsGroup
-                  title="Page numbers"
-                  info="Size and position of the page numbers stamped at the top-right of each paginated page. Defaults: 20 pt size, 54 pt (0.75 inch) top and right margins."
+
+                <CollapsibleSettingsGroup
+                  title="Stamp Positions & Margins"
+                  summary={`Label ${settings.annexureLabelMarginPt}pt top · Page no. ${settings.pageNumberMarginTopPt}/${settings.pageNumberMarginRightPt}pt`}
+                  info="Distance from page edges in points (72 pt = 1 inch)."
                 >
-                  <SettingRow label="Text size">
-                    {numField('pageNumberSizePt', { min: 8, max: 36, step: 1, width: 'w-16' })}
+                  <SettingRow label="Annexure label top margin">
+                    {numField('annexureLabelMarginPt', { min: 0, max: 144, step: 1, width: 'w-20' })}
                     <Unit>pt</Unit>
                   </SettingRow>
-                  <SettingRow label="Margins">
+                  <SettingRow label="Page number margins">
                     <Unit>Top</Unit>
                     {numField('pageNumberMarginTopPt', { min: 0, max: 216, step: 1, width: 'w-16' })}
                     <Unit>Right</Unit>
                     {numField('pageNumberMarginRightPt', { min: 0, max: 216, step: 1, width: 'w-16' })}
                     <Unit>pt</Unit>
                   </SettingRow>
-                </SettingsGroup>
-<SettingsGroup
-                  title="Volume splitting"
-                  info="Paperbooks exceeding the first threshold are automatically split into volumes. Each additional threshold adds another volume."
+                </CollapsibleSettingsGroup>
+
+                <CollapsibleSettingsGroup
+                  title="Volume Splitting"
+                  summary={`Split > ${settings.volumeSplitThreshold}p (+${settings.volumeStepSize}p) · ${settings.separateVolumePdfs ? 'Separate PDFs' : 'Single PDF'}`}
+                  info="Paperbooks exceeding the first threshold are automatically split into volumes."
                 >
                   <SettingRow label="First threshold">
-                    <Input
-                      type="number"
+                    <NumericInput
                       min={100}
                       step={50}
+                      int
+                      fallback={400}
                       value={settings.volumeSplitThreshold}
-                      onChange={(e) => {
-                        const v = Math.max(100, parseInt(e.target.value, 10) || 400);
-                        setSettings((prev) => ({ ...prev, volumeSplitThreshold: v, scWpVolumeSplitThreshold: v }));
-                      }}
+                      onCommit={(v) =>
+                        setSettings((prev) => ({ ...prev, volumeSplitThreshold: v, scWpVolumeSplitThreshold: v }))
+                      }
                       className="h-7 w-20 text-[12px]"
                     />
                     <Unit>pages</Unit>
                   </SettingRow>
                   <SettingRow label="Subsequent step">
-                    <Input
-                      type="number"
+                    <NumericInput
                       min={50}
                       step={50}
+                      int
+                      fallback={200}
                       value={settings.volumeStepSize}
-                      onChange={(e) => {
-                        const v = Math.max(50, parseInt(e.target.value, 10) || 200);
-                        setSettings((prev) => ({ ...prev, volumeStepSize: v, scWpVolumeStepSize: v }));
-                      }}
+                      onCommit={(v) =>
+                        setSettings((prev) => ({ ...prev, volumeStepSize: v, scWpVolumeStepSize: v }))
+                      }
                       className="h-7 w-20 text-[12px]"
                     />
                     <Unit>pages</Unit>
                   </SettingRow>
-                  <button
-                    type="button"
-                    onClick={() => setShowAdvancedVolume((v) => !v)}
-                    className="text-[12px] text-primary hover:underline"
-                  >
-                    {showAdvancedVolume ? "Hide advanced options" : "Show advanced options"}
-                  </button>
-                  {showAdvancedVolume && (
-                    <div className="ml-1.5 space-y-1 border-l pl-4">
-                      <SettingRow label="Keep intact" info="A component no longer than this is never split across a volume boundary.">
-                        <Input
-                          type="number"
-                          min={1}
-                          step={5}
-                          value={settings.maxComponentSplitPages}
-                          onChange={(e) => {
-                            const v = Math.max(1, parseInt(e.target.value, 10) || 50);
-                            setSettings((prev) => ({ ...prev, maxComponentSplitPages: v, scWpMaxComponentSplitPages: v }));
-                          }}
-                          className="h-7 w-20 text-[12px]"
-                        />
-                        <Unit>pages or fewer</Unit>
-                      </SettingRow>
-                      <SettingRow label="Retain in volume" info="If this much or less would spill into the next volume, the component stays in the current one.">
-                        <Input
-                          type="number"
-                          min={1}
-                          step={5}
-                          value={settings.minVolumeTailPages}
-                          onChange={(e) => {
-                            const v = Math.max(1, parseInt(e.target.value, 10) || 20);
-                            setSettings((prev) => ({ ...prev, minVolumeTailPages: v, scWpMinVolumeTailPages: v }));
-                          }}
-                          className="h-7 w-20 text-[12px]"
-                        />
-                        <Unit>pages or fewer</Unit>
-                      </SettingRow>
-                      <SettingRow label="Push to next volume" info="If this much or less would be left in the current volume, the component moves to the next one.">
-                        <Input
-                          type="number"
-                          min={1}
-                          step={5}
-                          value={settings.minVolumeHeadPages}
-                          onChange={(e) => {
-                            const v = Math.max(1, parseInt(e.target.value, 10) || 20);
-                            setSettings((prev) => ({ ...prev, minVolumeHeadPages: v, scWpMinVolumeHeadPages: v }));
-                          }}
-                          className="h-7 w-20 text-[12px]"
-                        />
-                        <Unit>pages or fewer</Unit>
-                      </SettingRow>
-                      <SettingRow label="Output format">
-                        <SegGroup
-                          value={settings.separateVolumePdfs ? 'separate' : 'consolidated'}
-                          onChange={(v) =>
-                            setSettings((prev) => ({ ...prev, separateVolumePdfs: v === 'separate', scWpSeparateVolumePdfs: v === 'separate' }))
-                          }
-                          options={[{ value: 'separate', label: 'Separate PDFs' }, { value: 'consolidated', label: 'Single PDF' }]}
-                        />
-                      </SettingRow>
-                    </div>
-                  )}
-                </SettingsGroup>
+                  <SettingRow label="Keep intact" info="A component no longer than this is never split across a volume boundary.">
+                    <NumericInput
+                      min={1}
+                      step={5}
+                      int
+                      fallback={50}
+                      value={settings.maxComponentSplitPages}
+                      onCommit={(v) =>
+                        setSettings((prev) => ({ ...prev, maxComponentSplitPages: v, scWpMaxComponentSplitPages: v }))
+                      }
+                      className="h-7 w-20 text-[12px]"
+                    />
+                    <Unit>pages or fewer</Unit>
+                  </SettingRow>
+                  <SettingRow label="Retain in volume" info="If this much or less would spill into the next volume, the component stays in the current one.">
+                    <NumericInput
+                      min={1}
+                      step={5}
+                      int
+                      fallback={20}
+                      value={settings.minVolumeTailPages}
+                      onCommit={(v) =>
+                        setSettings((prev) => ({ ...prev, minVolumeTailPages: v, scWpMinVolumeTailPages: v }))
+                      }
+                      className="h-7 w-20 text-[12px]"
+                    />
+                    <Unit>pages or fewer</Unit>
+                  </SettingRow>
+                  <SettingRow label="Push to next volume" info="If this much or less would be left in the current volume, the component moves to the next one.">
+                    <NumericInput
+                      min={1}
+                      step={5}
+                      int
+                      fallback={20}
+                      value={settings.minVolumeHeadPages}
+                      onCommit={(v) =>
+                        setSettings((prev) => ({ ...prev, minVolumeHeadPages: v, scWpMinVolumeHeadPages: v }))
+                      }
+                      className="h-7 w-20 text-[12px]"
+                    />
+                    <Unit>pages or fewer</Unit>
+                  </SettingRow>
+                  <SettingRow label="Output format">
+                    <SegGroup
+                      value={settings.separateVolumePdfs ? 'separate' : 'consolidated'}
+                      onChange={(v) =>
+                        setSettings((prev) => ({ ...prev, separateVolumePdfs: v === 'separate', scWpSeparateVolumePdfs: v === 'separate' }))
+                      }
+                      options={[{ value: 'separate', label: 'Separate PDFs' }, { value: 'consolidated', label: 'Single PDF' }]}
+                    />
+                  </SettingRow>
+                </CollapsibleSettingsGroup>
                   </div>
                 )}
 
                 {paperbookCourt === 'sc-wp' && (
                   <div className="space-y-4">
                     <p className="text-[11px] text-muted-foreground italic mb-2">
-                      Optional overrides for Supreme Court Writ Petitions. Any setting changed here overrides the 'All Courts' default.
+                      Overrides for Supreme Court Writ Petitions (Article 32) and Public Interest Litigations (PIL).
                     </p>
                     <SettingsGroup
-                  title="Annexure labels"
-                  info={"The \"Annexure P-X\" label stamped on the first page of each annexure. Defaults: size 14, margin 14.4 pt (0.2 inch) from the top edge. 72 pt = 1 inch."}
+                  title="Stamps & Page Numbers"
+                  info={"The \"Annexure P-X\" label and running page numbers stamped on each page. Defaults: 14 pt label, 20 pt page number."}
                 >
                   <SettingRow label="Stamp font">
                     <Select value={settings.scWpStampFont} onValueChange={(v) => setSettings((prev) => ({ ...prev, scWpStampFont: v as SettingsData['scWpStampFont'] }))}>
@@ -4083,10 +3880,10 @@ function SettingsDialogModal({
                       onValueChange={([v]) => setSettings((prev) => ({ ...prev, scWpAnnexureLabelSize: v }))}
                       className="w-[170px]"
                     />
-                    <span className="text-[12px] font-semibold tabular-nums">{settings.scWpAnnexureLabelSize}</span>
+                    <span className="text-[12px] font-semibold tabular-nums">{settings.scWpAnnexureLabelSize} pt</span>
                   </SettingRow>
-                  <SettingRow label="Margin from top edge">
-                    {numField('scWpAnnexureLabelMarginPt', { min: 0, max: 144, step: 1, width: 'w-20' })}
+                  <SettingRow label="Page number size">
+                    {numField('scWpPageNumberSizePt', { min: 8, max: 36, step: 1, width: 'w-16' })}
                     <Unit>pt</Unit>
                   </SettingRow>
                   <CheckRow
@@ -4096,25 +3893,29 @@ function SettingsDialogModal({
                     label="White background behind annexure labels and page numbers"
                   />
                 </SettingsGroup>
-<SettingsGroup
-                  title="Page numbers"
-                  info="Size and position of the page numbers stamped at the top-right of each paginated page. Defaults: 20 pt size, 54 pt (0.75 inch) top and right margins."
+
+                <CollapsibleSettingsGroup
+                  title="Stamp Positions & Margins"
+                  summary={`Label ${settings.scWpAnnexureLabelMarginPt}pt top · Page no. ${settings.scWpPageNumberMarginTopPt}/${settings.scWpPageNumberMarginRightPt}pt`}
+                  info="Distance from page edges in points (72 pt = 1 inch)."
                 >
-                  <SettingRow label="Text size">
-                    {numField('scWpPageNumberSizePt', { min: 8, max: 36, step: 1, width: 'w-16' })}
+                  <SettingRow label="Annexure label top margin">
+                    {numField('scWpAnnexureLabelMarginPt', { min: 0, max: 144, step: 1, width: 'w-20' })}
                     <Unit>pt</Unit>
                   </SettingRow>
-                  <SettingRow label="Margins">
+                  <SettingRow label="Page number margins">
                     <Unit>Top</Unit>
                     {numField('scWpPageNumberMarginTopPt', { min: 0, max: 216, step: 1, width: 'w-16' })}
                     <Unit>Right</Unit>
                     {numField('scWpPageNumberMarginRightPt', { min: 0, max: 216, step: 1, width: 'w-16' })}
                     <Unit>pt</Unit>
                   </SettingRow>
-                </SettingsGroup>
-<SettingsGroup
-                  title="Volume splitting"
-                  info="Paperbooks exceeding the first threshold are automatically split into volumes. Each additional threshold adds another volume."
+                </CollapsibleSettingsGroup>
+
+                <CollapsibleSettingsGroup
+                  title="Volume Splitting"
+                  summary={`Split > ${settings.scWpVolumeSplitThreshold}p (+${settings.scWpVolumeStepSize}p) · ${settings.scWpSeparateVolumePdfs ? 'Separate PDFs' : 'Single PDF'}`}
+                  info="Paperbooks exceeding the first threshold are automatically split into volumes."
                 >
                   <SettingRow label="First threshold">
                     {numField('scWpVolumeSplitThreshold', { min: 100, step: 50, int: true, width: 'w-20' })}
@@ -4124,48 +3925,37 @@ function SettingsDialogModal({
                     {numField('scWpVolumeStepSize', { min: 50, step: 50, int: true, width: 'w-20' })}
                     <Unit>pages</Unit>
                   </SettingRow>
-                  <button
-                    type="button"
-                    onClick={() => setShowScWpAdvancedVolume((v) => !v)}
-                    className="text-[12px] text-primary hover:underline"
-                  >
-                    {showScWpAdvancedVolume ? "Hide advanced options" : "Show advanced options"}
-                  </button>
-                  {showScWpAdvancedVolume && (
-                    <div className="ml-1.5 space-y-1 border-l pl-4">
-                      <SettingRow label="Keep intact" info="A component no longer than this is never split across a volume boundary.">
-                        {numField('scWpMaxComponentSplitPages', { min: 1, step: 5, int: true, width: 'w-20' })}
-                        <Unit>pages or fewer</Unit>
-                      </SettingRow>
-                      <SettingRow label="Retain in volume" info="If this much or less would spill into the next volume, the component stays in the current one.">
-                        {numField('scWpMinVolumeTailPages', { min: 1, step: 5, int: true, width: 'w-20' })}
-                        <Unit>pages or fewer</Unit>
-                      </SettingRow>
-                      <SettingRow label="Push to next volume" info="If this much or less would be left in the current volume, the component moves to the next one.">
-                        {numField('scWpMinVolumeHeadPages', { min: 1, step: 5, int: true, width: 'w-20' })}
-                        <Unit>pages or fewer</Unit>
-                      </SettingRow>
-                      <SettingRow label="Output format">
-                        <SegGroup
-                          value={settings.scWpSeparateVolumePdfs ? 'separate' : 'consolidated'}
-                          onChange={(v) => setSettings((prev) => ({ ...prev, scWpSeparateVolumePdfs: v === 'separate' }))}
-                          options={[{ value: 'separate', label: 'Separate PDFs' }, { value: 'consolidated', label: 'Single PDF' }]}
-                        />
-                      </SettingRow>
-                    </div>
-                  )}
-                </SettingsGroup>
+                  <SettingRow label="Keep intact" info="A component no longer than this is never split across a volume boundary.">
+                    {numField('scWpMaxComponentSplitPages', { min: 1, step: 5, int: true, width: 'w-20' })}
+                    <Unit>pages or fewer</Unit>
+                  </SettingRow>
+                  <SettingRow label="Retain in volume" info="If this much or less would spill into the next volume, the component stays in the current one.">
+                    {numField('scWpMinVolumeTailPages', { min: 1, step: 5, int: true, width: 'w-20' })}
+                    <Unit>pages or fewer</Unit>
+                  </SettingRow>
+                  <SettingRow label="Push to next volume" info="If this much or less would be left in the current volume, the component moves to the next one.">
+                    {numField('scWpMinVolumeHeadPages', { min: 1, step: 5, int: true, width: 'w-20' })}
+                    <Unit>pages or fewer</Unit>
+                  </SettingRow>
+                  <SettingRow label="Output format">
+                    <SegGroup
+                      value={settings.scWpSeparateVolumePdfs ? 'separate' : 'consolidated'}
+                      onChange={(v) => setSettings((prev) => ({ ...prev, scWpSeparateVolumePdfs: v === 'separate' }))}
+                      options={[{ value: 'separate', label: 'Separate PDFs' }, { value: 'consolidated', label: 'Single PDF' }]}
+                    />
+                  </SettingRow>
+                </CollapsibleSettingsGroup>
                   </div>
                 )}
 
                 {paperbookCourt === 'wp' && (
                   <div className="space-y-4">
                     <p className="text-[11px] text-muted-foreground italic mb-2">
-                      Optional overrides for High Court Writ Petitions. Any setting changed here overrides the 'All Courts' default.
+                      Overrides for Delhi High Court Writ Petitions.
                     </p>
                     <SettingsGroup
-                  title="Annexure labels & page numbers"
-                  info={"Stamped onto the paperbook during PDF generation. The annexure label appears on the first page of each annexure; page numbers on every numbered page. Stamps stay upright on rotated or scanned pages.\n\nIn top-right mode the label uses the page number's margins and its own top margin is ignored."}
+                  title="Stamps & Page Numbers"
+                  info={"Stamped onto the paperbook during PDF generation. Stamps stay upright on rotated or scanned pages."}
                 >
                   <SettingRow label="Stamp font">
                     <Select value={settings.wpStampFont} onValueChange={(v) => setSettings((prev) => ({ ...prev, wpStampFont: v as SettingsData['wpStampFont'] }))}>
@@ -4179,18 +3969,11 @@ function SettingsDialogModal({
                       </SelectContent>
                     </Select>
                   </SettingRow>
-                  <SettingRow label="Page number size">
+                  <SettingRow label="Stamp sizes">
+                    <Unit>Page no.</Unit>
                     {numField('wpPageNumberSizePt', { min: 8, max: 48, step: 1, width: 'w-16' })}
                     <Unit>pt</Unit>
-                  </SettingRow>
-                  <SettingRow label="Page number margins">
-                    <Unit>Top</Unit>
-                    {numField('wpPageNumberMarginTopPt', { min: 0, max: 216, step: 1, width: 'w-16' })}
-                    <Unit>Right</Unit>
-                    {numField('wpPageNumberMarginRightPt', { min: 0, max: 216, step: 1, width: 'w-16' })}
-                    <Unit>pt</Unit>
-                  </SettingRow>
-                  <SettingRow label="Annexure label size">
+                    <Unit>Annexure label</Unit>
                     {numField('wpAnnexureLabelSizePt', { min: 8, max: 32, step: 1, width: 'w-16' })}
                     <Unit>pt</Unit>
                   </SettingRow>
@@ -4202,10 +3985,6 @@ function SettingsDialogModal({
                         <SelectItem value="right" className="text-[12px]">Top-right (under the page number)</SelectItem>
                       </SelectContent>
                     </Select>
-                  </SettingRow>
-                  <SettingRow label="Label top margin">
-                    {numField('wpAnnexureLabelMarginPt', { min: 0, max: 216, step: 0.1, width: 'w-16' })}
-                    <Unit>pt</Unit>
                   </SettingRow>
                   <CheckRow
                     id="wp-stamp-bg"
@@ -4229,16 +4008,6 @@ function SettingsDialogModal({
                           options={[{ value: 'left', label: 'Bottom-left' }, { value: 'center', label: 'Bottom-centre' }]}
                         />
                       </SettingRow>
-                      <SettingRow
-                        label="True Copy margins"
-                        info="The True Copy signature renders at half the configured signature width. In bottom-centre mode the horizontal margin is ignored."
-                      >
-                        <Unit>Horizontal</Unit>
-                        {numField('wpTrueCopyMarginXPt', { min: 0, max: 216, step: 1, width: 'w-16' })}
-                        <Unit>Bottom</Unit>
-                        {numField('wpTrueCopyMarginBottomPt', { min: 0, max: 216, step: 1, width: 'w-16' })}
-                        <Unit>pt</Unit>
-                      </SettingRow>
                       <CheckRow
                         id="wp-truecopy-bg"
                         checked={settings.wpTrueCopyBackground}
@@ -4248,17 +4017,45 @@ function SettingsDialogModal({
                     </div>
                   )}
                 </SettingsGroup>
+
+                <CollapsibleSettingsGroup
+                  title="Stamp Positions & Margins"
+                  summary={`Page no. ${settings.wpPageNumberMarginTopPt}/${settings.wpPageNumberMarginRightPt}pt · Label ${settings.wpAnnexureLabelMarginPt}pt top`}
+                  info="Fine-tune stamp coordinates in points (72 pt = 1 inch)."
+                >
+                  <SettingRow label="Page number margins">
+                    <Unit>Top</Unit>
+                    {numField('wpPageNumberMarginTopPt', { min: 0, max: 216, step: 1, width: 'w-16' })}
+                    <Unit>Right</Unit>
+                    {numField('wpPageNumberMarginRightPt', { min: 0, max: 216, step: 1, width: 'w-16' })}
+                    <Unit>pt</Unit>
+                  </SettingRow>
+                  <SettingRow label="Label top margin">
+                    {numField('wpAnnexureLabelMarginPt', { min: 0, max: 216, step: 0.1, width: 'w-16' })}
+                    <Unit>pt</Unit>
+                  </SettingRow>
+                  <SettingRow
+                    label="True Copy margins"
+                    info="The True Copy signature renders at half the configured signature width. In bottom-centre mode the horizontal margin is ignored."
+                  >
+                    <Unit>Horizontal</Unit>
+                    {numField('wpTrueCopyMarginXPt', { min: 0, max: 216, step: 1, width: 'w-16' })}
+                    <Unit>Bottom</Unit>
+                    {numField('wpTrueCopyMarginBottomPt', { min: 0, max: 216, step: 1, width: 'w-16' })}
+                    <Unit>pt</Unit>
+                  </SettingRow>
+                </CollapsibleSettingsGroup>
                   </div>
                 )}
 
                 {paperbookCourt === 'oa' && (
                   <div className="space-y-4">
                     <p className="text-[11px] text-muted-foreground italic mb-2">
-                      Optional overrides for CAT Original Applications. Any setting changed here overrides the 'All Courts' default.
+                      Overrides for CAT Original Applications.
                     </p>
                     <SettingsGroup
-                  title="Annexure labels & page numbers"
-                  info={"Stamped onto the paperbook during PDF generation. The annexure label appears on the first page of each annexure; page numbers on every numbered page. Stamps stay upright on rotated or scanned pages.\n\nIn top-right mode the label uses the page number's margins and its own top margin is ignored."}
+                  title="Stamps & Page Numbers"
+                  info={"Stamped onto the paperbook during PDF generation. Stamps stay upright on rotated or scanned pages."}
                 >
                   <SettingRow label="Stamp font">
                     <Select value={settings.oaStampFont} onValueChange={(v) => setSettings((prev) => ({ ...prev, oaStampFont: v as SettingsData['oaStampFont'] }))}>
@@ -4272,18 +4069,11 @@ function SettingsDialogModal({
                       </SelectContent>
                     </Select>
                   </SettingRow>
-                  <SettingRow label="Page number size">
+                  <SettingRow label="Stamp sizes">
+                    <Unit>Page no.</Unit>
                     {numField('oaPageNumberSizePt', { min: 8, max: 48, step: 1, width: 'w-16' })}
                     <Unit>pt</Unit>
-                  </SettingRow>
-                  <SettingRow label="Page number margins">
-                    <Unit>Top</Unit>
-                    {numField('oaPageNumberMarginTopPt', { min: 0, max: 216, step: 1, width: 'w-16' })}
-                    <Unit>Right</Unit>
-                    {numField('oaPageNumberMarginRightPt', { min: 0, max: 216, step: 1, width: 'w-16' })}
-                    <Unit>pt</Unit>
-                  </SettingRow>
-                  <SettingRow label="Annexure label size">
+                    <Unit>Annexure label</Unit>
                     {numField('oaAnnexureLabelSizePt', { min: 8, max: 32, step: 1, width: 'w-16' })}
                     <Unit>pt</Unit>
                   </SettingRow>
@@ -4295,10 +4085,6 @@ function SettingsDialogModal({
                         <SelectItem value="right" className="text-[12px]">Top-right (under the page number)</SelectItem>
                       </SelectContent>
                     </Select>
-                  </SettingRow>
-                  <SettingRow label="Label top margin">
-                    {numField('oaAnnexureLabelMarginPt', { min: 0, max: 216, step: 0.1, width: 'w-16' })}
-                    <Unit>pt</Unit>
                   </SettingRow>
                   <CheckRow
                     id="oa-stamp-bg"
@@ -4322,16 +4108,6 @@ function SettingsDialogModal({
                           options={[{ value: 'left', label: 'Bottom-left' }, { value: 'center', label: 'Bottom-centre' }]}
                         />
                       </SettingRow>
-                      <SettingRow
-                        label="True Copy margins"
-                        info="The True Copy signature renders at half the configured signature width. In bottom-centre mode the horizontal margin is ignored."
-                      >
-                        <Unit>Horizontal</Unit>
-                        {numField('oaTrueCopyMarginXPt', { min: 0, max: 216, step: 1, width: 'w-16' })}
-                        <Unit>Bottom</Unit>
-                        {numField('oaTrueCopyMarginBottomPt', { min: 0, max: 216, step: 1, width: 'w-16' })}
-                        <Unit>pt</Unit>
-                      </SettingRow>
                       <CheckRow
                         id="oa-truecopy-bg"
                         checked={settings.oaTrueCopyBackground}
@@ -4341,6 +4117,34 @@ function SettingsDialogModal({
                     </div>
                   )}
                 </SettingsGroup>
+
+                <CollapsibleSettingsGroup
+                  title="Stamp Positions & Margins"
+                  summary={`Page no. ${settings.oaPageNumberMarginTopPt}/${settings.oaPageNumberMarginRightPt}pt · Label ${settings.oaAnnexureLabelMarginPt}pt top`}
+                  info="Fine-tune stamp coordinates in points (72 pt = 1 inch)."
+                >
+                  <SettingRow label="Page number margins">
+                    <Unit>Top</Unit>
+                    {numField('oaPageNumberMarginTopPt', { min: 0, max: 216, step: 1, width: 'w-16' })}
+                    <Unit>Right</Unit>
+                    {numField('oaPageNumberMarginRightPt', { min: 0, max: 216, step: 1, width: 'w-16' })}
+                    <Unit>pt</Unit>
+                  </SettingRow>
+                  <SettingRow label="Label top margin">
+                    {numField('oaAnnexureLabelMarginPt', { min: 0, max: 216, step: 0.1, width: 'w-16' })}
+                    <Unit>pt</Unit>
+                  </SettingRow>
+                  <SettingRow
+                    label="True Copy margins"
+                    info="The True Copy signature renders at half the configured signature width. In bottom-centre mode the horizontal margin is ignored."
+                  >
+                    <Unit>Horizontal</Unit>
+                    {numField('oaTrueCopyMarginXPt', { min: 0, max: 216, step: 1, width: 'w-16' })}
+                    <Unit>Bottom</Unit>
+                    {numField('oaTrueCopyMarginBottomPt', { min: 0, max: 216, step: 1, width: 'w-16' })}
+                    <Unit>pt</Unit>
+                  </SettingRow>
+                </CollapsibleSettingsGroup>
                   </div>
                 )}
               </div>
@@ -4465,29 +4269,27 @@ function SettingsDialogModal({
                       </SettingRow>
                       <SettingRow label="True Copy margins" info="Defaults: 36 pt (0.5 inch) on both. In bottom-centre mode the horizontal margin is ignored.">
                         <Unit>Horizontal</Unit>
-                        <Input
-                          type="number"
+                        <NumericInput
                           min={0}
                           max={216}
                           step={1}
+                          fallback={36}
                           value={settings.trueCopyMarginXPt}
-                          onChange={(e) => {
-                            const val = Math.max(0, Math.min(216, parseFloat(e.target.value) || 36));
-                            setSettings((prev) => ({ ...prev, trueCopyMarginXPt: val, scWpTrueCopyMarginXPt: val }));
-                          }}
+                          onCommit={(val) =>
+                            setSettings((prev) => ({ ...prev, trueCopyMarginXPt: val, scWpTrueCopyMarginXPt: val }))
+                          }
                           className="h-7 w-16 text-[12px]"
                         />
                         <Unit>Bottom</Unit>
-                        <Input
-                          type="number"
+                        <NumericInput
                           min={0}
                           max={216}
                           step={1}
+                          fallback={36}
                           value={settings.trueCopyMarginBottomPt}
-                          onChange={(e) => {
-                            const val = Math.max(0, Math.min(216, parseFloat(e.target.value) || 36));
-                            setSettings((prev) => ({ ...prev, trueCopyMarginBottomPt: val, scWpTrueCopyMarginBottomPt: val }));
-                          }}
+                          onCommit={(val) =>
+                            setSettings((prev) => ({ ...prev, trueCopyMarginBottomPt: val, scWpTrueCopyMarginBottomPt: val }))
+                          }
                           className="h-7 w-16 text-[12px]"
                         />
                         <Unit>pt</Unit>
@@ -4751,21 +4553,36 @@ function SettingsDialogModal({
             {/* ── SAVE LOCATIONS ── */}
             {selectedSection === 'save' && (
               <div className="space-y-4">
-                <p className="text-[12px] text-muted-foreground">Choose default folders where generated files are saved.</p>
+                <p className="text-[12px] text-muted-foreground">
+                  Choose default folders where generated files are saved. Leave a field blank to pick a folder each time.
+                </p>
 
                 <div className="space-y-1.5">
-                  <p className="text-[12px] font-semibold text-muted-foreground dark:text-slate-300 uppercase tracking-wide">Drafts (Docx)</p>
+                  <p className="text-[12px] font-semibold text-muted-foreground dark:text-slate-300 uppercase tracking-wide">Drafts (DOCX)</p>
                   <div className="flex items-center gap-2">
                     <Input
                       id="docx-path"
                       value={settings.defaultDocxPath}
                       onChange={(e) => setSettings((prev) => ({ ...prev, defaultDocxPath: e.target.value }))}
-                      placeholder="C:\...\DOCX"
+                      placeholder="Ask every time (e.g. C:\...\DOCX)"
                       className="h-7 text-[12px] flex-1"
                     />
-                    <Button type="button" variant="outline" size="icon" className="h-7 w-7 shrink-0" onClick={() => handleBrowse("docx")} title="Browse">
-                      <FolderOpen className="h-3 w-3" />
+                    <Button type="button" variant="outline" size="icon" className="h-7 w-7 shrink-0 cursor-pointer" onClick={() => handleBrowse("docx")} title="Browse folder">
+                      <FolderOpen className="h-3.5 w-3.5" />
                     </Button>
+                    {settings.defaultDocxPath && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className="h-7 px-2 text-[11px] text-muted-foreground hover:text-destructive shrink-0 cursor-pointer gap-1"
+                        onClick={() => setSettings((prev) => ({ ...prev, defaultDocxPath: "" }))}
+                        title="Clear default DOCX folder"
+                      >
+                        <X className="h-3 w-3" />
+                        Clear
+                      </Button>
+                    )}
                   </div>
                 </div>
 
@@ -4776,28 +4593,56 @@ function SettingsDialogModal({
                       id="pdf-path"
                       value={settings.defaultPdfPath}
                       onChange={(e) => setSettings((prev) => ({ ...prev, defaultPdfPath: e.target.value }))}
-                      placeholder="C:\...\PDF"
+                      placeholder="Ask every time (e.g. C:\...\PDF)"
                       className="h-7 text-[12px] flex-1"
                     />
-                    <Button type="button" variant="outline" size="icon" className="h-7 w-7 shrink-0" onClick={() => handleBrowse("pdf")} title="Browse">
-                      <FolderOpen className="h-3 w-3" />
+                    <Button type="button" variant="outline" size="icon" className="h-7 w-7 shrink-0 cursor-pointer" onClick={() => handleBrowse("pdf")} title="Browse folder">
+                      <FolderOpen className="h-3.5 w-3.5" />
                     </Button>
+                    {settings.defaultPdfPath && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className="h-7 px-2 text-[11px] text-muted-foreground hover:text-destructive shrink-0 cursor-pointer gap-1"
+                        onClick={() => setSettings((prev) => ({ ...prev, defaultPdfPath: "" }))}
+                        title="Clear default PDF folder"
+                      >
+                        <X className="h-3 w-3" />
+                        Clear
+                      </Button>
+                    )}
                   </div>
                 </div>
 
                 <div className="space-y-1.5">
-                  <p className="text-[12px] font-semibold text-muted-foreground dark:text-slate-300 uppercase tracking-wide">Project Files (.drafto)</p>
+                  <p className="text-[12px] font-semibold text-muted-foreground dark:text-slate-300 uppercase tracking-wide">
+                    Project Files (.drafto, .scappeal, .scwp, .scpil, .dhcwp, .catoa)
+                  </p>
                   <div className="flex items-center gap-2">
                     <Input
                       id="drafto-path"
                       value={settings.defaultDraftoPath}
                       onChange={(e) => setSettings((prev) => ({ ...prev, defaultDraftoPath: e.target.value }))}
-                      placeholder="C:\...\Projects"
+                      placeholder="Ask every time (e.g. C:\...\Projects)"
                       className="h-7 text-[12px] flex-1"
                     />
-                    <Button type="button" variant="outline" size="icon" className="h-7 w-7 shrink-0" onClick={() => handleBrowse("drafto")} title="Browse">
-                      <FolderOpen className="h-3 w-3" />
+                    <Button type="button" variant="outline" size="icon" className="h-7 w-7 shrink-0 cursor-pointer" onClick={() => handleBrowse("drafto")} title="Browse folder">
+                      <FolderOpen className="h-3.5 w-3.5" />
                     </Button>
+                    {settings.defaultDraftoPath && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className="h-7 px-2 text-[11px] text-muted-foreground hover:text-destructive shrink-0 cursor-pointer gap-1"
+                        onClick={() => setSettings((prev) => ({ ...prev, defaultDraftoPath: "" }))}
+                        title="Clear default project folder"
+                      >
+                        <X className="h-3 w-3" />
+                        Clear
+                      </Button>
+                    )}
                   </div>
                 </div>
 
@@ -4926,6 +4771,7 @@ export function getSettings(): SettingsData {
     startupBehavior: 'welcome' as 'welcome' | 'lastProject',
     slpTabView: 'splitter' as SlpTabView,
     defaultPanes: 3,
+    sectionBarPosition: 'top' as 'top' | 'left',
     quoteLineSpacing: 'default' as QuoteLineSpacing,
     quoteItalics: true,
     volumeSplitThreshold: 400,
@@ -5091,10 +4937,16 @@ export function getSettings(): SettingsData {
 
   if (typeof window === "undefined") return defaults;
 
+  migrateAndCompressSignaturesOnce();
+
   const stored = localStorage.getItem(SETTINGS_KEY);
   if (stored) {
     try {
       const parsed = JSON.parse(stored);
+      const aorSig = readStoredSignature("aorSignaturePng", parsed.aorSignaturePng);
+      const scWpSig = readStoredSignature("scWpAorSignaturePng", parsed.scWpAorSignaturePng) || aorSig;
+      const wpSig = readStoredSignature("wpSignaturePng", parsed.wpSignaturePng);
+      const oaSig = readStoredSignature("oaSignaturePng", parsed.oaSignaturePng);
       return {
         defaultDocxPath: parsed.defaultDocxPath || "",
         defaultPdfPath: parsed.defaultPdfPath || "",
@@ -5129,6 +4981,7 @@ export function getSettings(): SettingsData {
         startupBehavior: (parsed.startupBehavior === 'lastProject' ? 'lastProject' : 'welcome') as 'welcome' | 'lastProject',
         slpTabView: (parsed.slpTabView || 'splitter') as SlpTabView,
         defaultPanes: (parsed.defaultPanes === 2 ? 2 : 3) as 2 | 3,
+        sectionBarPosition: (parsed.sectionBarPosition === 'left' ? 'left' : 'top') as 'top' | 'left',
         quoteLineSpacing: (parsed.quoteLineSpacing || 'default') as QuoteLineSpacing,
         quoteItalics: parsed.quoteItalics !== false,
         volumeSplitThreshold: parsed.volumeSplitThreshold ?? 400,
@@ -5137,7 +4990,7 @@ export function getSettings(): SettingsData {
         minVolumeTailPages: parsed.minVolumeTailPages ?? 20,
         minVolumeHeadPages: parsed.minVolumeHeadPages ?? 20,
         separateVolumePdfs: parsed.separateVolumePdfs ?? true,
-        aorSignaturePng: parsed.aorSignaturePng ?? "",
+        aorSignaturePng: aorSig,
         aorSignatureW: parsed.aorSignatureW ?? 0,
         aorSignatureH: parsed.aorSignatureH ?? 0,
         placeSignatureInPaperbook: parsed.placeSignatureInPaperbook ?? false,
@@ -5176,7 +5029,7 @@ export function getSettings(): SettingsData {
           email: parsed.wpFiledBy?.email ?? "",
           phone: parsed.wpFiledBy?.phone ?? "",
         },
-        wpSignaturePng: parsed.wpSignaturePng ?? "",
+        wpSignaturePng: wpSig,
         wpSignatureW: parsed.wpSignatureW ?? 0,
         wpSignatureH: parsed.wpSignatureH ?? 0,
         wpPlaceSignatureInPaperbook: parsed.wpPlaceSignatureInPaperbook ?? false,
@@ -5220,7 +5073,7 @@ export function getSettings(): SettingsData {
         },
         oaFiledByLeftPct: parsed.oaFiledByLeftPct ?? 40,
         oaFiledByLayout: normalizeWpFiledByLayout(parsed.oaFiledByLayout),
-        oaSignaturePng: parsed.oaSignaturePng ?? "",
+        oaSignaturePng: oaSig,
         oaSignatureW: parsed.oaSignatureW ?? 0,
         oaSignatureH: parsed.oaSignatureH ?? 0,
         oaPlaceSignatureInPaperbook: parsed.oaPlaceSignatureInPaperbook ?? false,
@@ -5293,7 +5146,7 @@ export function getSettings(): SettingsData {
         scWpMinVolumeTailPages: parsed.scWpMinVolumeTailPages ?? parsed.minVolumeTailPages ?? 20,
         scWpMinVolumeHeadPages: parsed.scWpMinVolumeHeadPages ?? parsed.minVolumeHeadPages ?? 20,
         scWpSeparateVolumePdfs: parsed.scWpSeparateVolumePdfs ?? parsed.separateVolumePdfs ?? true,
-        scWpAorSignaturePng: parsed.scWpAorSignaturePng ?? parsed.aorSignaturePng ?? "",
+        scWpAorSignaturePng: scWpSig,
         scWpAorSignatureW: parsed.scWpAorSignatureW ?? parsed.aorSignatureW ?? 0,
         scWpAorSignatureH: parsed.scWpAorSignatureH ?? parsed.aorSignatureH ?? 0,
         scWpPlaceSignatureInPaperbook: parsed.scWpPlaceSignatureInPaperbook ?? parsed.placeSignatureInPaperbook ?? false,
@@ -5387,6 +5240,18 @@ const WP_TO_OA_SEED: [string, string, unknown][] = [
   ["wpTrueCopyMarginBottomPt", "oaTrueCopyMarginBottomPt", 36],
 ];
 
+export function setSectionBarPosition(position: 'top' | 'left') {
+  if (typeof window === 'undefined') return;
+  try {
+    const current = getSettings();
+    const updated = { ...current, sectionBarPosition: position };
+    persistSettingsClean(updated);
+    window.dispatchEvent(new CustomEvent('drafto-settings-changed'));
+  } catch (e) {
+    console.error('Failed to save sectionBarPosition:', e);
+  }
+}
+
 export function seedSettingsFromWpOnce() {
   if (typeof window === "undefined") return;
   const FLAG = "drafto-settings-seeded-wp-to-oa-v1";
@@ -5401,7 +5266,7 @@ export function seedSettingsFromWpOnce() {
           changed = true;
         }
       }
-      if (changed) localStorage.setItem(SETTINGS_KEY, JSON.stringify(cur));
+      if (changed) persistSettingsClean(cur as unknown as SettingsData);
     }
     localStorage.setItem(FLAG, "1");
   } catch (err) {
@@ -5425,7 +5290,7 @@ export function seedSettingsFromSlpOnce() {
           changed = true;
         }
       }
-      if (changed) localStorage.setItem(SETTINGS_KEY, JSON.stringify(cur));
+      if (changed) persistSettingsClean(cur as unknown as SettingsData);
     }
     localStorage.setItem(FLAG, "1");
   } catch (err) {

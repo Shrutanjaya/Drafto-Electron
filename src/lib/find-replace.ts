@@ -407,7 +407,8 @@ export interface NavMatch {
 
 export function resolveRevealRoute(
   courtType: string | undefined,
-  match: Pick<NavMatch, 'group' | 'path'>
+  match: Pick<NavMatch, 'group' | 'path'>,
+  values?: DraftoProject
 ): { tab: string; section?: string; subSection?: string } {
   const { group, path } = match;
   if (courtType === 'WritPetitionDHC') {
@@ -457,7 +458,66 @@ export function resolveRevealRoute(
     if (group === 'Grounds') return { tab: 'oa', section: 'grounds' };
     if (group === 'Main Prayers') return { tab: 'oa', section: 'reliefs' };
     if (group === 'Interim Relief') return { tab: 'oa', section: 'interim' };
-    if (group === 'IAs') return { tab: 'applications' };
+    if (group === 'IAs') {
+      const maMatch = path.match(/^oa\.mas\.(\d+)\./);
+      const maIdx = maMatch ? parseInt(maMatch[1], 10) : -1;
+      const maId = maIdx >= 0 ? (values as any)?.oa?.mas?.[maIdx]?.id : undefined;
+      return { tab: 'applications', subSection: typeof maId === 'string' ? maId : undefined };
+    }
+  }
+  if (group === 'Basic Details') {
+    if (path === 'pil.injuryToPublic') {
+      return { tab: 'slp', section: 'facts' };
+    }
+    const subSection =
+      path.startsWith('impugnedOrders.') ||
+      path === 'intraCourtAppealReason' ||
+      path === 'para1BContent' ||
+      path.startsWith('appeal.')
+        ? 'impugned'
+        : path.startsWith('advocate.')
+          ? 'advocates'
+          : path.startsWith('deponent.')
+            ? 'deponent'
+            : 'parties';
+    return { tab: GROUP_TO_TAB[group], subSection };
+  }
+  if (group === 'IAs') {
+    let subSection: string | undefined;
+    if (path.startsWith('standardIas.exemptionCertifiedCopy.')) subSection = 'cc';
+    else if (path.startsWith('standardIas.condonationOfDelay.')) subSection = 'delay';
+    else if (path.startsWith('standardIas.condonationOfDelayInRefiling.')) subSection = 'delayRefiling';
+    else if (path.startsWith('standardIas.exemptionOfficialTranslation.')) subSection = 'ot';
+    else if (path.startsWith('standardIas.additionalDocuments')) subSection = 'ad';
+    else if (path.startsWith('standardIas.exemptionFromSurrendering.')) subSection = 'surrender';
+    else if (path.startsWith('standardIas.suspensionOfSentence.')) subSection = 'susp';
+    else {
+      const customMatch = path.match(/^customIas\.(\d+)\./);
+      if (customMatch) {
+        const idx = parseInt(customMatch[1], 10);
+        const cid = values?.customIas?.[idx]?.id;
+        if (typeof cid === 'string' && cid) subSection = cid;
+      }
+    }
+    return { tab: 'ias', subSection };
+  }
+  if (group === 'Listing Proforma') {
+    let subSection = 'basicInfo';
+    if (path.startsWith('listingProforma.legalProvisions.')) {
+      subSection = 'legalProvisions';
+    } else if (
+      path === 'listingProforma.general.similarDisposed' ||
+      path === 'listingProforma.general.similarPending' ||
+      path === 'listingProforma.general.litigationOnSamePoint'
+    ) {
+      subSection = 'linkedMatters';
+    } else if (
+      path.startsWith('listingProforma.specialCategories.') &&
+      !path.startsWith('listingProforma.specialCategories.petitionerCategories.')
+    ) {
+      subSection = 'optionalCategories';
+    }
+    return { tab: 'proforma', subSection };
   }
   return {
     tab: GROUP_TO_TAB[group],

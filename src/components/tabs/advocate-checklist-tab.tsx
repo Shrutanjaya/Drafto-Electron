@@ -12,7 +12,7 @@ import {
 import { Checkbox } from "@/components/ui/checkbox";
 import { Button } from "@/components/ui/button";
 import { SegmentedControl } from "@/components/ui/segmented-control";
-import { CheckCheck, ChevronDown, ChevronRight } from "lucide-react";
+import { ChevronDown, ChevronRight, FileDown } from "lucide-react";
 import type { DraftoProject } from "@/lib/schema";
 import { getChecklistQueries, CHECKLIST_DECLARATION } from "@/lib/checklist-queries";
 import { isPil, isScWpFamily, isAppeal } from "@/lib/court-family";
@@ -57,7 +57,7 @@ export function AdvocateChecklistTab() {
   const [showPilItems, setShowPilItems] = useState(isPilCase);
   const checklistQueries = getChecklistQueries(caseType, courtType);
 
-  const handleMarkStandardYes = () => {
+  const handleResetToDefaults = () => {
     const isSlpLike = !isScWpFamily(courtType) && !isAppeal(courtType);
     const naByDefault = new Set(["q8_certificate", "q11_secondAppeal", "q14_aft"]);
     for (const item of checklistQueries) {
@@ -72,7 +72,7 @@ export function AdvocateChecklistTab() {
         form.setValue(`checklist.${item.name}` as any, "Yes", { shouldDirty: true });
       }
     }
-    form.setValue("checklist.declarationVerified", true, { shouldDirty: true });
+    form.setValue("checklist.declarationVerified", false, { shouldDirty: true });
   };
 
   return (
@@ -80,22 +80,29 @@ export function AdvocateChecklistTab() {
       <div className="flex items-center justify-between gap-2 px-1">
         <h4 className="text-xs font-semibold text-muted-foreground dark:text-slate-300 uppercase tracking-wide">Advocate&apos;s Checklist</h4>
         <div className="flex items-center gap-1.5">
+          <MayurButton section="checklist" />
           <Button
             type="button"
-            variant="outline"
-            size="sm"
-            onClick={handleMarkStandardYes}
-            className="h-7 px-2.5 text-xs gap-1.5 cursor-pointer"
-            title="Set all standard checklist items to Yes, inapplicable items to NA, and tick the Declaration"
+            data-ro-nav
+            data-testid="checklist-docx-btn"
+            variant="ghost"
+            size="icon"
+            className="h-6 w-6 text-muted-foreground hover:text-primary cursor-pointer"
+            title="Download Advocate's Checklist (.docx)"
+            aria-label="Download Advocate's Checklist (.docx)"
+            onClick={() =>
+              window.dispatchEvent(
+                new CustomEvent("drafto-export-docx", { detail: { action: "advocateChecklist" } })
+              )
+            }
           >
-            <CheckCheck className="h-3.5 w-3.5 text-primary" />
-            Mark Standard Yes
+            <FileDown className="h-3.5 w-3.5" />
           </Button>
-          <MayurButton section="checklist" />
           <SectionTunePopover
             preset="checklist"
             court={isScWpFamily(courtType) ? "sc-wp" : "slp"}
-            title="Checklist formatting (font, spacing, margins)"
+            title="Checklist settings & defaults"
+            onResetDefaults={handleResetToDefaults}
           />
         </div>
       </div>

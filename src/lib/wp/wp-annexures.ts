@@ -70,8 +70,9 @@ export function cmAnnexBodySentence(aNumber: number, annex: IaAnnexure): string 
 }
 
 // Index/bookmark description (colon style; the bold label is rendered
-// separately).
-export function cmAnnexIndexText(annex: IaAnnexure): string {
-  const dated = annex.date ? ` dated ${annex.date}` : "";
+// separately). Set `includeDate: false` inside tables that already have a
+// dedicated Date column (such as the Delhi HC Writ Petition Index).
+export function cmAnnexIndexText(annex: IaAnnexure, opts?: { includeDate?: boolean }): string {
+  const dated = (opts?.includeDate ?? true) && annex.date ? ` dated ${annex.date}` : "";
   return `A true copy of ${cleanAnnexureTitle(annex.title, annex.date, { stripCopyPrefix: true }) || "[description]"}${dated}.`;
 }

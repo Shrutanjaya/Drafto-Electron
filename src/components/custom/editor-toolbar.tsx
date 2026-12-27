@@ -2,7 +2,16 @@
 
 import { Editor } from '@tiptap/react'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
-import { LIST_REGIMES, DEFAULT_LIST_REGIME, regimePreview } from "@/lib/list-regimes"
+import { LIST_REGIMES, regimePreview } from "@/lib/list-regimes"
+import {
+  BULLET_STYLES,
+  applyBulletStyle as applyBulletStyleUtil,
+  applyRegime as applyRegimeUtil,
+  currentBulletStyle as currentBulletStyleUtil,
+  currentRegime as currentRegimeUtil,
+  isCompactListActive,
+  toggleCompactList,
+} from "@/lib/editor-list-utils"
 import { EMPHASIS_PRESETS, normaliseEmphasisLabel } from "@/lib/quote-emphasis"
 import { Input } from "@/components/ui/input"
 import {
@@ -152,51 +161,18 @@ export const EditorToolbar = () => {
   const toggleBulletList = () => editor?.chain().focus().toggleBulletList().run()
   const toggleOrderedList = () => editor?.chain().focus().toggleOrderedList().run()
 
-  const BULLET_STYLES = [
-    { id: 'disc', label: '•  Round' },
-    { id: 'dash', label: '–  En-dash' },
-    { id: 'square', label: '▪  Square' },
-  ];
-
-  const outermostBulletList = (): { pos: number; node: any } | null => {
-    if (!editor) return null;
-    const { $from } = editor.state.selection;
-    for (let depth = 1; depth <= $from.depth; depth++) {
-      const node = $from.node(depth);
-      if (node.type.name === 'bulletList') return { pos: $from.before(depth), node };
-    }
-    return null;
-  };
-
-  const currentBulletStyle = (): string => outermostBulletList()?.node.attrs.bullet || 'disc';
-
-  const applyBulletStyle = (id: string) => {
+  const currentBulletStyle = (): string => currentBulletStyleUtil(editor);
+  const applyBulletStyle = (id: string) => applyBulletStyleUtil(editor, id);
+  const currentRegime = (): string => currentRegimeUtil(editor);
+  const compactListOn = isCompactListActive(editor);
+  const handleToggleCompactList = (kind: "bulletList" | "orderedList") => {
     if (!editor) return;
-    if (!editor.isActive('bulletList')) editor.chain().focus().toggleBulletList().run();
-    const target = outermostBulletList();
-    if (!target) return;
-    const bullet = id === 'disc' ? 'disc' : id;
-    editor.view.dispatch(
-      editor.state.tr.setNodeMarkup(target.pos, undefined, { ...target.node.attrs, bullet }),
-    );
-    editor.commands.focus();
-  };
-
-  // The regime lives on the OUTERMOST list of whatever the cursor is inside —
-  // one list, one regime, with the levels below following from it. Picking one
-  // while not in a list starts a list first, so the button always does
-  // something sensible.
-  const outermostOrderedList = (): { pos: number; node: any } | null => {
-    if (!editor) return null;
-    const { $from } = editor.state.selection;
-    for (let depth = 1; depth <= $from.depth; depth++) {
-      const node = $from.node(depth);
-      if (node.type.name === 'orderedList') return { pos: $from.before(depth), node };
+    if (!editor.isActive("bulletList") && !editor.isActive("orderedList")) {
+      if (kind === "bulletList") editor.chain().focus().toggleBulletList().run();
+      else editor.chain().focus().toggleOrderedList().run();
     }
-    return null;
+    toggleCompactList(editor);
   };
-
-  const currentRegime = (): string => outermostOrderedList()?.node.attrs.regime || DEFAULT_LIST_REGIME;
 
   // ── Emphasis label on a quote ──
   // The label belongs to the quote block the cursor is inside; picking one when
@@ -226,25 +202,15 @@ export const EditorToolbar = () => {
     editor.commands.focus();
   };
 
-  const applyRegime = (id: string) => {
-    if (!editor) return;
-    if (!editor.isActive('orderedList')) editor.chain().focus().toggleOrderedList().run();
-    const target = outermostOrderedList();
-    if (!target) return;
-    const regime = id === DEFAULT_LIST_REGIME ? null : id;
-    editor.view.dispatch(
-      editor.state.tr.setNodeMarkup(target.pos, undefined, { ...target.node.attrs, regime }),
-    );
-    editor.commands.focus();
-  };
+  const applyRegime = (id: string) => applyRegimeUtil(editor, id);
   
   return (
-    <div className={cn("flex flex-wrap items-center gap-0.5 p-0.5 border border-input rounded-md bg-muted/50", !editor && "opacity-50 pointer-events-none")}>
-      <Button variant="ghost" size="icon" onMouseDown={(e) => e.preventDefault()} onClick={toggleBold} className={cn("h-6 w-6 p-1", editor?.isActive('bold') ? 'bg-accent' : '')} title="Bold (Ctrl+B)"><Bold /></Button>
-      <Button variant="ghost" size="icon" onMouseDown={(e) => e.preventDefault()} onClick={toggleItalic} className={cn("h-6 w-6 p-1", editor?.isActive('italic') ? 'bg-accent' : '')} title="Italic (Ctrl+I)"><Italic /></Button>
-      <Button variant="ghost" size="icon" onMouseDown={(e) => e.preventDefault()} onClick={toggleUnderline} className={cn("h-6 w-6 p-1", editor?.isActive('underline') ? 'bg-accent' : '')} title="Underline (Ctrl+U)"><UnderlineIcon /></Button>
+    <div className={cn("flex flex-nowrap items-center gap-0 p-0.5 border border-input rounded-md bg-muted/50 overflow-x-auto max-w-full shrink-0", !editor && "opacity-50 pointer-events-none")}>
+      <Button variant="ghost" size="icon" onMouseDown={(e) => e.preventDefault()} onClick={toggleBold} className={cn("h-6 w-[22px] p-1", editor?.isActive('bold') ? 'bg-accent' : '')} title="Bold (Ctrl+B)"><Bold /></Button>
+      <Button variant="ghost" size="icon" onMouseDown={(e) => e.preventDefault()} onClick={toggleItalic} className={cn("h-6 w-[22px] p-1", editor?.isActive('italic') ? 'bg-accent' : '')} title="Italic (Ctrl+I)"><Italic /></Button>
+      <Button variant="ghost" size="icon" onMouseDown={(e) => e.preventDefault()} onClick={toggleUnderline} className={cn("h-6 w-[22px] p-1", editor?.isActive('underline') ? 'bg-accent' : '')} title="Underline (Ctrl+U)"><UnderlineIcon /></Button>
       {/* Headings H1, H2, H3 */}
-      <div className="flex items-center mx-0.5 border-l border-r border-border/60 px-0.5 gap-0.5">
+      <div className="flex items-center mx-0.5 border-l border-r border-border/60 px-0.5 gap-0">
         <Button
           type="button"
           variant="ghost"
@@ -252,7 +218,7 @@ export const EditorToolbar = () => {
           onMouseDown={(e) => e.preventDefault()}
           onClick={() => editor && applySmartHeading(editor, 1)}
           className={cn(
-            "h-6 px-1.5 text-xs font-bold tracking-tight rounded-sm",
+            "h-6 px-1 text-[11px] font-bold tracking-tight rounded-sm",
             editor?.isActive('heading', { level: 1 }) ? 'bg-accent text-accent-foreground' : ''
           )}
           title="Heading 1 (Smart continuous numbering: I, II, III)"
@@ -266,7 +232,7 @@ export const EditorToolbar = () => {
           onMouseDown={(e) => e.preventDefault()}
           onClick={() => editor && applySmartHeading(editor, 2)}
           className={cn(
-            "h-6 px-1.5 text-xs font-medium tracking-tight rounded-sm",
+            "h-6 px-1 text-[11px] font-medium tracking-tight rounded-sm",
             editor?.isActive('heading', { level: 2 }) ? 'bg-accent text-accent-foreground' : ''
           )}
           style={{ fontVariant: 'small-caps' }}
@@ -281,7 +247,7 @@ export const EditorToolbar = () => {
           onMouseDown={(e) => e.preventDefault()}
           onClick={() => editor && applySmartHeading(editor, 3)}
           className={cn(
-            "h-6 px-1.5 text-xs italic tracking-tight rounded-sm",
+            "h-6 px-1 text-[11px] italic tracking-tight rounded-sm",
             editor?.isActive('heading', { level: 3 }) ? 'bg-accent text-accent-foreground' : ''
           )}
           title="Heading 3 (Smart continuous numbering: i, ii, iii)"
@@ -295,13 +261,13 @@ export const EditorToolbar = () => {
           <Button
             type="button"
             variant="ghost"
-            size="sm"
+            size="icon"
             onMouseDown={(e) => e.preventDefault()}
-            className="h-6 px-1.5 text-xs gap-1 text-muted-foreground hover:text-foreground"
+            className="h-6 w-[22px] p-1 text-primary hover:text-primary hover:bg-primary/10"
             title="Insert dynamic Annexure Badge (e.g. Annexure P-1)"
+            aria-label="Insert Annexure Badge"
           >
-            <Bookmark className="h-3 w-3 text-primary" />
-            <span className="text-[11px] font-medium">Badge</span>
+            <Bookmark className="h-3.5 w-3.5" />
           </Button>
         </PopoverTrigger>
         <PopoverContent align="start" collisionPadding={8} className="w-80 p-2 space-y-2">
@@ -341,14 +307,14 @@ export const EditorToolbar = () => {
         </PopoverContent>
       </Popover>
       <div className="flex items-center">
-        <Button variant="ghost" size="icon" onMouseDown={(e) => e.preventDefault()} onClick={toggleBulletList} className={cn("h-6 w-6 p-1 rounded-r-none", editor?.isActive('bulletList') ? 'bg-accent' : '')} title="Bulleted list"><List /></Button>
+        <Button variant="ghost" size="icon" onMouseDown={(e) => e.preventDefault()} onClick={toggleBulletList} className={cn("h-6 w-[22px] p-1 rounded-r-none", editor?.isActive('bulletList') ? 'bg-accent' : '')} title="Bulleted list"><List /></Button>
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <Button variant="ghost" size="icon" className="h-6 w-3 rounded-l-none p-0 text-muted-foreground" title="Bullet style">
               <ChevronDown className="h-3 w-3" />
             </Button>
           </DropdownMenuTrigger>
-          <DropdownMenuContent align="start" collisionPadding={8} className="min-w-[130px]">
+          <DropdownMenuContent align="start" collisionPadding={8} className="min-w-[170px]">
             {BULLET_STYLES.map((style) => (
               <DropdownMenuItem
                 key={style.id}
@@ -359,18 +325,26 @@ export const EditorToolbar = () => {
                 {currentBulletStyle() === style.id && <Check className="h-3 w-3" />}
               </DropdownMenuItem>
             ))}
+            <DropdownMenuSeparator />
+            <DropdownMenuItem
+              onSelect={() => handleToggleCompactList("bulletList")}
+              className="justify-between gap-3 text-xs"
+            >
+              <span>Compact spacing (no gap)</span>
+              {editor?.isActive("bulletList") && compactListOn && <Check className="h-3 w-3" />}
+            </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
       </div>
       <div className="flex items-center">
-        <Button variant="ghost" size="icon" onMouseDown={(e) => e.preventDefault()} onClick={toggleOrderedList} className={cn("h-6 w-6 p-1 rounded-r-none", editor?.isActive('orderedList') ? 'bg-accent' : '')} title="Numbered list"><ListOrdered /></Button>
+        <Button variant="ghost" size="icon" onMouseDown={(e) => e.preventDefault()} onClick={toggleOrderedList} className={cn("h-6 w-[22px] p-1 rounded-r-none", editor?.isActive('orderedList') ? 'bg-accent' : '')} title="Numbered list"><ListOrdered /></Button>
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <Button variant="ghost" size="icon" className="h-6 w-3 rounded-l-none p-0 text-muted-foreground" title="Numbering style">
               <ChevronDown className="h-3 w-3" />
             </Button>
           </DropdownMenuTrigger>
-          <DropdownMenuContent align="start" collisionPadding={8} className="min-w-[150px]">
+          <DropdownMenuContent align="start" collisionPadding={8} className="min-w-[175px]">
             {LIST_REGIMES.map((regime) => (
               <DropdownMenuItem
                 key={regime.id}
@@ -381,6 +355,14 @@ export const EditorToolbar = () => {
                 {currentRegime() === regime.id && <Check className="h-3 w-3" />}
               </DropdownMenuItem>
             ))}
+            <DropdownMenuSeparator />
+            <DropdownMenuItem
+              onSelect={() => handleToggleCompactList("orderedList")}
+              className="justify-between gap-3 text-xs"
+            >
+              <span>Compact spacing (no gap)</span>
+              {editor?.isActive("orderedList") && compactListOn && <Check className="h-3 w-3" />}
+            </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
       </div>
@@ -390,7 +372,7 @@ export const EditorToolbar = () => {
         onMouseDown={(e) => e.preventDefault()}
         onClick={() => editor?.chain().focus().liftListItem('listItem').run()}
         disabled={!editor?.can().liftListItem('listItem')}
-        className="h-6 w-6 p-1"
+        className="h-6 w-[22px] p-1"
         title="Decrease indent (Shift+Tab)"
       >
         <IndentDecrease className="h-3.5 w-3.5" />
@@ -401,13 +383,13 @@ export const EditorToolbar = () => {
         onMouseDown={(e) => e.preventDefault()}
         onClick={() => editor?.chain().focus().sinkListItem('listItem').run()}
         disabled={!editor?.can().sinkListItem('listItem')}
-        className="h-6 w-6 p-1"
+        className="h-6 w-[22px] p-1"
         title="Increase indent (Tab)"
       >
         <IndentIncrease className="h-3.5 w-3.5" />
       </Button>
       <div className="flex items-center">
-        <Button variant="ghost" size="icon" onMouseDown={(e) => e.preventDefault()} onClick={() => editor?.chain().focus().toggleBlockquote().run()} className={cn("h-6 w-6 p-1 rounded-r-none", editor?.isActive('blockquote') ? 'bg-accent' : '')} title="Quote"><Quote /></Button>
+        <Button variant="ghost" size="icon" onMouseDown={(e) => e.preventDefault()} onClick={() => editor?.chain().focus().toggleBlockquote().run()} className={cn("h-6 w-[22px] p-1 rounded-r-none", editor?.isActive('blockquote') ? 'bg-accent' : '')} title="Quote"><Quote /></Button>
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <Button variant="ghost" size="icon" className="h-6 w-3 rounded-l-none p-0 text-muted-foreground" title="Emphasis label — prints outside the quotation marks">
@@ -445,11 +427,52 @@ export const EditorToolbar = () => {
           </DropdownMenuContent>
         </DropdownMenu>
       </div>
-      <Button variant="ghost" size="icon" onMouseDown={(e) => e.preventDefault()} onClick={() => editor?.chain().focus().setTextAlign('left').run()} className={cn("h-6 w-6 p-1", editor?.isActive({ textAlign: 'left' }) ? 'bg-accent' : '')}><AlignLeft /></Button>
-      <Button variant="ghost" size="icon" onMouseDown={(e) => e.preventDefault()} onClick={() => editor?.chain().focus().setTextAlign('center').run()} className={cn("h-6 w-6 p-1", editor?.isActive({ textAlign: 'center' }) ? 'bg-accent' : '')}><AlignCenter /></Button>
-      <Button variant="ghost" size="icon" onMouseDown={(e) => e.preventDefault()} onClick={() => editor?.chain().focus().setTextAlign('right').run()} className={cn("h-6 w-6 p-1", editor?.isActive({ textAlign: 'right' }) ? 'bg-accent' : '')}><AlignRight /></Button>
-      <Button variant="ghost" size="icon" onMouseDown={(e) => e.preventDefault()} onClick={() => editor?.chain().focus().setTextAlign('justify').run()} className={cn("h-6 w-6 p-1", editor?.isActive({ textAlign: 'justify' }) ? 'bg-accent' : '')}><AlignJustify /></Button>
-      <Button variant="ghost" size="icon" onMouseDown={(e) => e.preventDefault()} onClick={() => editor?.chain().focus().unsetAllMarks().clearNodes().run()} className="h-6 w-6 p-1"><Eraser /></Button>
+      {/* Compact Alignment dropdown (saves horizontal width so pills + toolbar share one row) */}
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onMouseDown={(e) => e.preventDefault()}
+            className="h-6 px-1 gap-0.5 text-muted-foreground hover:text-foreground"
+            title="Text alignment"
+            aria-label="Text alignment"
+          >
+            {editor?.isActive({ textAlign: 'center' }) ? (
+              <AlignCenter className="h-3.5 w-3.5 text-foreground" />
+            ) : editor?.isActive({ textAlign: 'right' }) ? (
+              <AlignRight className="h-3.5 w-3.5 text-foreground" />
+            ) : editor?.isActive({ textAlign: 'justify' }) ? (
+              <AlignJustify className="h-3.5 w-3.5 text-foreground" />
+            ) : (
+              <AlignLeft className="h-3.5 w-3.5 text-foreground" />
+            )}
+            <ChevronDown className="h-3 w-3 opacity-70" />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="start" collisionPadding={8} className="min-w-[130px]">
+          {([
+            { id: 'left', label: 'Align Left', Icon: AlignLeft },
+            { id: 'center', label: 'Align Center', Icon: AlignCenter },
+            { id: 'right', label: 'Align Right', Icon: AlignRight },
+            { id: 'justify', label: 'Justify', Icon: AlignJustify },
+          ] as const).map(({ id, label, Icon }) => (
+            <DropdownMenuItem
+              key={id}
+              onSelect={() => editor?.chain().focus().setTextAlign(id).run()}
+              className="justify-between gap-3 text-xs cursor-pointer"
+            >
+              <span className="inline-flex items-center gap-2">
+                <Icon className="h-3.5 w-3.5" />
+                <span>{label}</span>
+              </span>
+              {editor?.isActive({ textAlign: id }) && <Check className="h-3 w-3" />}
+            </DropdownMenuItem>
+          ))}
+        </DropdownMenuContent>
+      </DropdownMenu>
+      <Button variant="ghost" size="icon" onMouseDown={(e) => e.preventDefault()} onClick={() => editor?.chain().focus().unsetAllMarks().clearNodes().run()} className="h-6 w-[22px] p-1" title="Clear formatting"><Eraser /></Button>
       {/* Highlight picker — Radix Popover with align="end" so it never overflows off-screen */}
       <Popover open={showHighlightPicker} onOpenChange={setShowHighlightPicker}>
         <PopoverTrigger asChild>
@@ -457,7 +480,7 @@ export const EditorToolbar = () => {
             variant="ghost"
             size="icon"
             onMouseDown={(e) => e.preventDefault()}
-            className={cn('h-6 w-6 p-1 relative', isHighlightActive ? 'bg-accent' : '')}
+            className={cn('h-6 w-[22px] p-1 relative', isHighlightActive ? 'bg-accent' : '')}
             title="Highlight (Ctrl+Shift+H)"
           >
             <Highlighter className="h-3.5 w-3.5" />
@@ -492,7 +515,7 @@ export const EditorToolbar = () => {
             variant="ghost"
             size="icon"
             onMouseDown={(e) => e.preventDefault()}
-            className={cn('h-6 w-6 p-1', editor?.isActive('table') ? 'bg-accent' : '')}
+            className={cn('h-6 w-[22px] p-1', editor?.isActive('table') ? 'bg-accent' : '')}
             title="Table Tools"
           >
             <TableIcon className="h-3.5 w-3.5" />

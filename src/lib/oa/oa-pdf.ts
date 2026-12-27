@@ -20,9 +20,10 @@ import { getPaperbookFileName } from "@/lib/project-name";
 import { cleanAnnexureTitle } from "@/lib/annexure-details";
 import { shortAnnexureTitle, findLodPageOffset } from "@/lib/short-bookmarks";
 import {
-  b64ToBytes, bytesToB64, docxToPdf, fileBytes, pdfFromBytes,
+  b64ToBytes, bytesToB64, docxToPdf, docxBatchToPdfs, fileBytes, pdfFromBytes,
   applyWpBookmarks, visualFrame, stampVisualText, type WpBookmark,
 } from "@/lib/wp/wp-pdf";
+import { addIndexPageLinks } from "@/lib/pdf-index-links";
 import { wpAnnexureOrder } from "@/lib/wp/wp-annexures";
 import { getOaStampSettings } from "@/lib/oa/oa-settings";
 import { getSettings } from "@/components/dialogs/settings-dialog";
@@ -58,15 +59,19 @@ export async function generateOaPdf(
     const trueCopyPages: number[] = [];
     const uploads = (project.oa.uploads || {}) as any;
     const items: Item[] = [];
+    const pendingDocx: { key: string; label: string; docxB64: string; itemIdx: number }[] = [];
 
     const add = async (docx: string | undefined, key: string, title: string) => {
-      if (docx) items.push({ key, title, pdf: await docxToPdf(docx), paginated: true });
+      if (!docx) return;
+      const itemIdx = items.length;
+      items.push({ key, title, pdf: null, paginated: true });
+      pendingDocx.push({ key: `oa_${itemIdx}_${key}`, label: title, docxB64: docx, itemIdx });
     };
 
     // ── PASS 1: body components (the Index is generated last, once page ranges
     //    are known, so its page column can be filled in). ──
     onProgress?.("Generating Memo of Parties…");
-    await add((await generateOaMemoDoc(project)).docx, "memo", "Memo of Parties");
+    await add((await generateOaMemoDoc(project, true)).docx, "memo", "Memo of Parties");
 
     onProgress?.("Generating Synopsis & List of Dates…");
     await add((await generateOaSynopsisDoc(project)).docx, "synopsis", "Synopsis and List of Dates");
@@ -82,7 +87,7 @@ export async function generateOaPdf(
 
     const addApplication = async (ma: any, key: string, title: string) => {
       const bodyItemIdx = items.length;
-      await add((await generateOaMaDoc(project, ma, { includeAffidavit: false })).docx, key, title);
+      await add((await generateOaMaDoc(project, ma, { includeAffidavit: false, includeSignature: true })).docx, key, title);
       const maAnnexEntries = oaMaAnnexureOrder(ma);
       if (maAnnexEntries.length > 0 && items[bodyItemIdx]) {
         maJobs.push({ ma, key, bodyItemIdx });
@@ -144,10 +149,10 @@ export async function generateOaPdf(
       if (src) items.push({ key: "oa", title: "Last Page (signed)", pdf: src, paginated: true });
     } else if (applicants.length > 1 && sg.separateLastPages) {
       for (let i = 0; i < applicants.length; i++) {
-        await add((await generateOaLastPageDoc(project, i)).docx, "oa", `Last Page — Applicant No. ${i + 1}`);
+        await add((await generateOaLastPageDoc(project, i, true)).docx, "oa", `Last Page — Applicant No. ${i + 1}`);
       }
     } else {
-      await add((await generateOaLastPageDoc(project, null)).docx, "oa", "Last Page");
+      await add((await generateOaLastPageDoc(project, null, true)).docx, "oa", "Last Page");
     }
 
     // ── Annexures (in A-order), each stamped and True-Copy marked ──
@@ -197,14 +202,25 @@ export async function generateOaPdf(
       } else {
         let bytes = await fileBytes(a.file, a.filePath);
         if (!bytes && altAnnex) bytes = await fileBytes(altAnnex.file, altAnnex.filePath);
-        let typedBytes = await fileBytes(a.typedOrTranslatedFile, a.typedOrTranslatedFilePath);
-        if (!typedBytes && altAnnex) typedBytes = await fileBytes(altAnnex.typedOrTranslatedFile, altAnnex.typedOrTranslatedFilePath);
-        const hasTyped = !!typedBytes;
+        const isPairedCopy =
+          a.copyType === "true and typed copy" ||
+          a.copyType === "true and translated copy";
+        let typedBytes = isPairedCopy
+          ? await fileBytes(a.typedOrTranslatedFile, a.typedOrTranslatedFilePath)
+          : null;
+        if (isPairedCopy && !typedBytes && altAnnex) {
+          typedBytes = await fileBytes(altAnnex.typedOrTranslatedFile, altAnnex.typedOrTranslatedFilePath);
+        }
+        const hasTyped = isPairedCopy && !!typedBytes;
         const copyKind =
           a.copyType === "true and translated copy" || a.copyType === "translated copy"
             ? "Translated Copy"
             : "Typed Copy";
         const translatedFirst = !!getSettings().slpTranslatedCopyFirst;
+
+        const rawDesc = cleanAnnexureTitle(a.title, a.date, { stripCopyPrefix: true }) || "[description]";
+        const datedPart = a.date?.trim() ? ` dated ${a.date.trim()}` : "";
+        const cleanDesc = withAnnexureCustomText(`${rawDesc}${datedPart}`, a).replace(/\.\s*$/, "");
 
         if (hasTyped && bytes) {
           let origPdf = await pdfFromBytes(bytes);
@@ -214,7 +230,7 @@ export async function generateOaPdf(
 
           const origItem: Item = {
             key: `annex:${a.id}`,
-            title: baseTitle,
+            title: `${label}: True copy of ${cleanDesc}`,
             pdf: origPdf,
             paginated: true,
             label,
@@ -222,7 +238,7 @@ export async function generateOaPdf(
           };
           const typedItem: Item = {
             key: `annex:${a.id}:typed`,
-            title: `${baseTitle} (${copyKind})`,
+            title: `${copyKind} of ${label}: ${cleanDesc}`,
             pdf: typedPdf,
             paginated: true,
             label: `${copyKind} of ${label}`,
@@ -235,7 +251,7 @@ export async function generateOaPdf(
           if (!src || src.getPageCount() === 0) { src = await PDFDocument.create(); src.addPage(); }
           items.push({
             key: `annex:${a.id}`,
-            title: `${baseTitle} (${copyKind})`,
+            title: `${label}: ${copyKind.toLowerCase().replace(/^./, (c) => c.toUpperCase())} of ${cleanDesc}`,
             pdf: src,
             paginated: true,
             label: `${copyKind} of ${label}`,
@@ -244,9 +260,10 @@ export async function generateOaPdf(
         } else {
           src = bytes ? await pdfFromBytes(bytes) : null;
           if (!src || src.getPageCount() === 0) { src = await PDFDocument.create(); src.addPage(); }
+          const singleCopy = (a.copyType || "true copy").replace(/^./, (c: string) => c.toUpperCase());
           items.push({
             key: `annex:${a.id}`,
-            title: baseTitle,
+            title: `${label}: ${singleCopy} of ${cleanDesc}`,
             pdf: src,
             paginated: true,
             label,
@@ -300,6 +317,16 @@ export async function generateOaPdf(
       else { const blank = await PDFDocument.create(); blank.addPage(); items.push({ key, title, pdf: blank, paginated: true }); } // 1-page blank placeholder
     }
 
+    // Batch-convert ALL generated OA drafts in ONE single Word/LibreOffice session!
+    if (pendingDocx.length > 0) {
+      if (signal?.aborted) throw new DOMException("Cancelled", "AbortError");
+      onProgress?.(`Converting ${pendingDocx.length} drafts to PDF…`);
+      const converted = await docxBatchToPdfs(pendingDocx, onProgress);
+      for (const job of pendingDocx) {
+        items[job.itemIdx].pdf = converted.get(job.key) ?? null;
+      }
+    }
+
     // Compute ranges ahead of merge so MA bodies can receive their annexure page ranges,
     // and the Index receives combined ranges (including :typed copies).
     const computeRanges = () => {
@@ -318,24 +345,39 @@ export async function generateOaPdf(
 
     let rangeByKey = computeRanges();
     if (maJobs.length > 0) {
-      let pageCountChanged = false;
-      for (const job of maJobs) {
+      const regenBatch: { key: string; label: string; docxB64: string; bodyItemIdx: number }[] = [];
+      for (let ji = 0; ji < maJobs.length; ji++) {
+        const job = maJobs[ji];
         if (signal?.aborted) throw new DOMException("Cancelled", "AbortError");
         const annexPageRanges: Record<string, string> = {};
         for (const e of oaMaAnnexureOrder(job.ma)) {
           const r = rangeByKey[`${job.key}:annex:${e.annex.id}`];
           if (r) annexPageRanges[e.annex.id] = r.s === r.e ? String(r.s) : `${r.s}-${r.e}`;
         }
-        const regen = await generateOaMaDoc(project, job.ma, { includeAffidavit: false, annexPageRanges });
+        const regen = await generateOaMaDoc(project, job.ma, { includeAffidavit: false, annexPageRanges, includeSignature: true });
         if (regen.docx) {
-          const newPdf = await docxToPdf(regen.docx);
-          const oldCount = items[job.bodyItemIdx].pdf?.getPageCount() ?? 0;
-          items[job.bodyItemIdx].pdf = newPdf;
-          if (newPdf.getPageCount() !== oldCount) pageCountChanged = true;
+          regenBatch.push({
+            key: `ma_regen_${ji}_${job.key}`,
+            label: items[job.bodyItemIdx]?.title || "Application",
+            docxB64: regen.docx,
+            bodyItemIdx: job.bodyItemIdx,
+          });
         }
       }
-      if (pageCountChanged) {
-        rangeByKey = computeRanges();
+      if (regenBatch.length > 0) {
+        const regenPdfs = await docxBatchToPdfs(regenBatch, onProgress);
+        let pageCountChanged = false;
+        for (const rj of regenBatch) {
+          const newPdf = regenPdfs.get(rj.key);
+          if (newPdf) {
+            const oldCount = items[rj.bodyItemIdx].pdf?.getPageCount() ?? 0;
+            items[rj.bodyItemIdx].pdf = newPdf;
+            if (newPdf.getPageCount() !== oldCount) pageCountChanged = true;
+          }
+        }
+        if (pageCountChanged) {
+          rangeByKey = computeRanges();
+        }
       }
     }
 
@@ -344,6 +386,7 @@ export async function generateOaPdf(
     let printedPage = 1;
     const pageRanges: Record<string, string> = {};
     const mergedRangeByKey: Record<string, { s: number; e: number }> = {};
+    const firstMergedPageByKey: Record<string, { pageIndex: number; title: string; startPage?: number }> = {};
 
     const addToMerged = async (it: Item) => {
       const startIndex = merged.getPageCount();
@@ -353,6 +396,8 @@ export async function generateOaPdf(
       }
       const count = it.pdf ? it.pdf.getPageCount() : (it.phantomPages ?? 0);
       if (count > 0) {
+        const itemStartPage = it.paginated ? printedPage : undefined;
+        const itemEndPage = it.paginated ? printedPage + count - 1 : undefined;
         if (it.paginated) {
           for (let i = 0; i < count; i++) if (it.pdf) stamps.push({ pageIndex: startIndex + i, number: printedPage + i });
           const end = printedPage + count - 1;
@@ -363,11 +408,17 @@ export async function generateOaPdf(
           printedPage += count;
         }
         if (it.pdf) {
+          const baseKey = it.key.endsWith(":typed") ? it.key.slice(0, -":typed".length) : it.key;
+          if (!firstMergedPageByKey[baseKey]) {
+            firstMergedPageByKey[baseKey] = { pageIndex: startIndex, title: it.title, startPage: itemStartPage };
+          }
           if (it.label) annexLabelStamps.push({ pageIndex: startIndex, text: it.label });
           if (it.trueCopy) for (let i = 0; i < count; i++) trueCopyPages.push(startIndex + i);
           bookmarks.push({
             title: it.title,
             pageIndex: startIndex,
+            startPage: itemStartPage,
+            endPage: itemEndPage,
             children: it.colly?.map((c) => ({ title: c.title, pageIndex: startIndex + c.offset })),
           } as WpBookmark);
         }
@@ -412,7 +463,7 @@ export async function generateOaPdf(
     }
 
     onProgress?.("Building the Index…");
-    const indexRes = await generateOaIndexDoc(project, pageRanges);
+    const indexRes = await generateOaIndexDoc(project, pageRanges, true);
     const indexPdf = indexRes.docx ? await docxToPdf(indexRes.docx) : null;
     let indexCount = 0;
     if (indexPdf) {
@@ -494,8 +545,38 @@ export async function generateOaPdf(
       }
     }
 
-    onProgress?.("Adding bookmarks…");
+    onProgress?.("Adding bookmarks & clickable Index…");
     applyWpBookmarks(merged, bookmarks);
+
+    // Add clickable GoTo link annotations onto the OA Index pages
+    if (indexCount > 0) {
+      const idxPages = Array.from({ length: indexCount }, (_, i) => i);
+      // Mirror buildOaIndex row order so S. No. matching is 100% deterministic
+      const oaIndexKeys: string[] = ["memo", "synopsis"];
+      for (const m of project.oa.mas || []) {
+        const mk = `ma:${m.id}`;
+        oaIndexKeys.push(mk);
+        for (const e of oaMaAnnexureOrder(m)) oaIndexKeys.push(`${mk}:annex:${e.annex.id}`);
+      }
+      oaIndexKeys.push("oa");
+      for (const e of wpAnnexureOrder(project)) oaIndexKeys.push(`annex:${e.annex.id}`);
+      oaIndexKeys.push("vakalatnama", "courtFee", "proofOfService");
+
+      const linkTargets = oaIndexKeys
+        .map((key, idx) => {
+          const info = firstMergedPageByKey[key];
+          if (!info) return null;
+          return {
+            label: info.title,
+            pageIndex: shift(info.pageIndex),
+            pageLabel: info.startPage,
+            sNo: idx + 1,
+          };
+        })
+        .filter((t): t is NonNullable<typeof t> => t !== null);
+
+      await addIndexPageLinks(merged, idxPages, linkTargets);
+    }
 
     let oaLodOffset = -1;
     const synItem = items.find((it) => it.key === "synopsis");
@@ -523,10 +604,17 @@ export async function generateOaPdf(
         }
       } else if (b.title.includes("Original Application")) {
         shortBookmarks.push({ title: "OA", pageIndex: b.pageIndex });
-      } else if (b.title.startsWith("Annexure A-") || b.title.startsWith("Annexure-") || b.title.startsWith("Annexure ")) {
-        const isTyped = /\(Typed Copy\)\s*$/i.test(b.title);
-        const isTranslated = /\(Translated Copy\)\s*$/i.test(b.title);
-        const cleanTitle = b.title.replace(/\s*\((Typed|Translated) Copy\)\s*$/i, "");
+      } else if (
+        b.title.startsWith("Annexure A-") ||
+        b.title.startsWith("Annexure-") ||
+        b.title.startsWith("Annexure ") ||
+        /^(?:Typed|Translated) Copy of Annexure/i.test(b.title)
+      ) {
+        const isTyped = /^Typed Copy of |\(Typed Copy\)\s*$/i.test(b.title);
+        const isTranslated = /^Translated Copy of |\(Translated Copy\)\s*$/i.test(b.title);
+        const cleanTitle = b.title
+          .replace(/^(?:Typed|Translated) Copy of /i, "")
+          .replace(/\s*\((Typed|Translated) Copy\)\s*$/i, "");
         const m = cleanTitle.match(/^Annexure[-\s]+[A-Za-z0-9-]+(?:\s*\(Colly\))?:\s*(.+)$/);
         const desc = m ? shortAnnexureTitle(m[1]) : "Annexure";
         const suffix = isTranslated ? " (Translated)" : isTyped ? " (Typed)" : "";
