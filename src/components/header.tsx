@@ -135,21 +135,19 @@ const firstWords = (str: string, n: number) =>
   str.trim().split(/\s+/).slice(0, n).join(' ');
 
 /**
- * On load, the advocate's signing dates (Filed by / Drawn on / Settled on) default
- * to "today" for a fresh draft. A saved project carries the date it was last filed,
- * which is almost always stale by the time it is reopened — so any of these dates
- * that falls before today is bumped forward to today. Mutates `data` in place.
+ * Preserve historical signing dates saved on disk when reopening a project.
+ * Only fills completely missing dates (never silently mutates a lawyer's
+ * previously filed/drawn/settled dates, which also avoids altering limitation
+ * calculations unexpectedly on file open).
  */
 const bumpStaleAdvocateDates = (data: any) => {
   const adv = data?.advocate;
   if (!adv) return;
-  const today = new Date(); today.setHours(0, 0, 0, 0);
-  const next = { ...adv };
-  (['filingDate', 'drawnByDate', 'settledByDate'] as const).forEach((key) => {
-    const d = next[key] ? new Date(next[key]) : null;
-    if (d && d < today) next[key] = today;
-  });
-  data.advocate = next;
+  if (!adv.filingDate) {
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    data.advocate = { ...adv, filingDate: today };
+  }
 };
 
 /**
@@ -1358,42 +1356,44 @@ export function Header({
   };
 
   const handleConvertProject = (targetCourtType: ProjectCourtType) => {
-    try {
-      const currentData = form.getValues();
-      const currentType = currentData.courtType ?? "SLP";
-      const converted = convertProjectCourtType(currentData, targetCourtType);
+    guardUnsaved(() => {
+      try {
+        const currentData = form.getValues();
+        const currentType = currentData.courtType ?? "SLP";
+        const converted = convertProjectCourtType(currentData, targetCourtType);
 
-      const prevExt = projectExtensionFor({ courtType: currentType });
-      const nextExt = projectExtensionFor({ courtType: targetCourtType });
+        const prevExt = projectExtensionFor({ courtType: currentType });
+        const nextExt = projectExtensionFor({ courtType: targetCourtType });
 
-      // If switching file extension (e.g. .drafto <-> .scwp), clear currentFilePath
-      // and delete lock file so the user saves cleanly under the new extension.
-      if (prevExt !== nextExt && currentFilePath) {
-        if (window.electron?.deleteLockFile) {
-          window.electron.deleteLockFile(currentFilePath).catch(() => {});
+        // If switching file extension (e.g. .drafto <-> .scwp), clear currentFilePath
+        // and delete lock file so the user saves cleanly under the new extension.
+        if (prevExt !== nextExt && currentFilePath) {
+          if (window.electron?.deleteLockFile) {
+            window.electron.deleteLockFile(currentFilePath).catch(() => {});
+          }
+          setCurrentFilePath(null);
+          toast({
+            title: `Project converted to ${getDocumentTypeOption(targetCourtType).label}`,
+            description: `Format changed from .${prevExt} to .${nextExt}. Please Save your project to create the new file.`,
+          });
+        } else {
+          toast({
+            title: `Project converted to ${getDocumentTypeOption(targetCourtType).label}`,
+            description: "All entered dates, annexures, and case details have been preserved.",
+          });
         }
-        setCurrentFilePath(null);
+
+        form.reset(converted);
+        window.dispatchEvent(new CustomEvent('drafto-reset-history'));
+      } catch (err) {
+        console.error("Project conversion error:", err);
         toast({
-          title: `Project converted to ${getDocumentTypeOption(targetCourtType).label}`,
-          description: `Format changed from .${prevExt} to .${nextExt}. Please Save your project to create the new file.`,
-        });
-      } else {
-        toast({
-          title: `Project converted to ${getDocumentTypeOption(targetCourtType).label}`,
-          description: "All entered dates, annexures, and case details have been preserved.",
+          variant: "destructive",
+          title: "Conversion Failed",
+          description: String(err),
         });
       }
-
-      form.reset(converted);
-      window.dispatchEvent(new CustomEvent('drafto-reset-history'));
-    } catch (err) {
-      console.error("Project conversion error:", err);
-      toast({
-        variant: "destructive",
-        title: "Conversion Failed",
-        description: String(err),
-      });
-    }
+    });
   };
 
   const handleCreateFilingFromMatter = (filingProject: DraftoProject) => {
@@ -1426,30 +1426,32 @@ export function Header({
   };
 
   const handleForkProject = (targetCourtType: ProjectCourtType) => {
-    try {
-      const currentData = form.getValues();
-      const forked = forkProjectToCourt(currentData, targetCourtType);
-      // Clean up lock file for the original project if any so the user doesn't stay locked to it
-      if (currentFilePath && window.electron?.deleteLockFile) {
-        window.electron.deleteLockFile(currentFilePath).catch(() => {});
+    guardUnsaved(() => {
+      try {
+        const currentData = form.getValues();
+        const forked = forkProjectToCourt(currentData, targetCourtType);
+        // Clean up lock file for the original project if any so the user doesn't stay locked to it
+        if (currentFilePath && window.electron?.deleteLockFile) {
+          window.electron.deleteLockFile(currentFilePath).catch(() => {});
+        }
+        setCurrentFilePath(null);
+        setNameOverride(null);
+        form.reset(forked);
+        window.dispatchEvent(new CustomEvent('drafto-reset-history'));
+        const targetOpt = getDocumentTypeOption(targetCourtType);
+        toast({
+          title: `Forked to ${targetOpt.label}`,
+          description: `Created a fresh draft for ${targetOpt.forumName}. Click 'Save Project' to save this new draft to your chosen path.`,
+        });
+      } catch (err) {
+        console.error("Fork project error:", err);
+        toast({
+          variant: "destructive",
+          title: "Fork Failed",
+          description: String(err),
+        });
       }
-      setCurrentFilePath(null);
-      setNameOverride(null);
-      form.reset(forked);
-      window.dispatchEvent(new CustomEvent('drafto-reset-history'));
-      const targetOpt = getDocumentTypeOption(targetCourtType);
-      toast({
-        title: `Forked to ${targetOpt.label}`,
-        description: `Created a fresh draft for ${targetOpt.forumName}. Click 'Save Project' to save this new draft to your chosen path.`,
-      });
-    } catch (err) {
-      console.error("Fork project error:", err);
-      toast({
-        variant: "destructive",
-        title: "Fork Failed",
-        description: String(err),
-      });
-    }
+    });
   };
 
   const handleImportData = (sourceProject: DraftoProject, options: ImportDataOptions) => {
@@ -1528,34 +1530,26 @@ export function Header({
     if (blockedByEntitlement()) return;
 
     // Try Electron first (with default path)
-    try {
-      if (typeof window !== "undefined" && window.electron?.saveDocx) {
-        const settings = getSettings();
-        
-        // Get case name for subfolder
-        const petitionerName = projectName;
-        
-        const savedPath = await window.electron.saveDocx({
-          fileName,
-          content: docx,
-          // A folder chosen for this batch is used as-is; the default folder
-          // from Settings still gets a subfolder per case.
-          defaultPath: intoFolder || settings.defaultDocxPath || undefined,
-          projectFolder: intoFolder ? undefined : petitionerName,
-        });
-        if (savedPath) {
-          incrementGenerationCount('docx');
-          toast({ title: "DOCX Generated", description: `Saved to ${savedPath}` });
-          const dir = savedPath.replace(/[\\/][^\\/]+$/, '');
-          window.electron.revealFilePath?.(savedPath);
-          return;
-        }
+    if (typeof window !== "undefined" && window.electron?.saveDocx) {
+      const settings = getSettings();
+      const petitionerName = projectName;
+      const savedPath = await window.electron.saveDocx({
+        fileName,
+        content: docx,
+        defaultPath: intoFolder || settings.defaultDocxPath || undefined,
+        projectFolder: intoFolder ? undefined : petitionerName,
+      });
+      if (!savedPath) {
+        // User cancelled native Save dialog — do not fall back to browser download or count usage.
+        return;
       }
-    } catch (err) {
-      console.error("Electron DOCX save failed, falling back to download:", err);
+      incrementGenerationCount('docx');
+      toast({ title: "DOCX Generated", description: `Saved to ${savedPath}` });
+      window.electron.revealFilePath?.(savedPath);
+      return;
     }
-    
-    // Fallback to browser download
+
+    // Fallback to browser download (web mode only)
     const byteCharacters = atob(docx);
     const byteNumbers = new Array(byteCharacters.length);
     for (let i = 0; i < byteCharacters.length; i++) {
@@ -2367,7 +2361,7 @@ export function Header({
               {user?.displayName || user?.email}
             </DropdownMenuLabel>
             <DropdownMenuSeparator />
-            <DropdownMenuItem onClick={() => signOut()}>
+            <DropdownMenuItem onClick={() => guardUnsaved(() => signOut())}>
               <LogOut className="mr-2 h-4 w-4" />
               Sign Out
             </DropdownMenuItem>

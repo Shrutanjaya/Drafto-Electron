@@ -513,11 +513,24 @@ export async function generateFilingPdf(
       stampVisualText(page, font, s.text, st.annexureLabelSizePt, aRight, aUp, st.stampBackground);
     }
 
-    if (st.trueCopy && trueCopyPages.length) {
+    const appSettings = getSettings();
+    const wantTrueCopy = fmt.isSc ? Boolean(appSettings.placeTrueCopyText) : Boolean(st.trueCopy);
+    const wantSignatureOnTrueCopy = fmt.isSc
+      ? Boolean(appSettings.placeSignatureInPaperbook)
+      : Boolean(appSettings.wpPlaceSignatureInPaperbook);
+    const tcPos = fmt.isSc ? appSettings.trueCopyPosition : st.trueCopyPosition;
+    const tcBg = fmt.isSc ? appSettings.trueCopyBackground : st.trueCopyBackground;
+    const tcMarginX = fmt.isSc ? appSettings.trueCopyMarginXPt : st.trueCopyMarginXPt;
+    const tcMarginBottom = fmt.isSc ? appSettings.trueCopyMarginBottomPt : st.trueCopyMarginBottomPt;
+
+    if (wantTrueCopy && trueCopyPages.length) {
       let sigImage = null;
-      const rawSigB64 = fmt.isSc
-        ? ((getSettings() as any)?.aorSignaturePng || "").split(",").pop() || st.signaturePngBase64
-        : st.signaturePngBase64;
+      // Never fall back to Delhi HC signature on SC filings, and never stamp signature when disabled!
+      const rawSigB64 = wantSignatureOnTrueCopy
+        ? (fmt.isSc
+            ? (appSettings.aorSignaturePng || "").split(",").pop() || ""
+            : st.signaturePngBase64 || "")
+        : "";
       if (rawSigB64) {
         try {
           sigImage = await merged.embedPng(b64ToBytes(rawSigB64));
@@ -537,12 +550,12 @@ export async function generateFilingPdf(
       for (const pageIndex of trueCopyPages) {
         const page = merged.getPage(pageIndex);
         const f = visualFrame(page);
-        const isCentre = st.trueCopyPosition === "center";
-        const textRightOff = isCentre ? (f.visualWidth - tcTw) / 2 : st.trueCopyMarginXPt;
-        const imgRightOff = isCentre ? (f.visualWidth - imgW) / 2 : st.trueCopyMarginXPt;
-        const textUpOff = st.trueCopyMarginBottomPt;
-        const imgUpOff = st.trueCopyMarginBottomPt + tcSize + gap;
-        if (st.trueCopyBackground) {
+        const isCentre = tcPos === "center";
+        const textRightOff = isCentre ? (f.visualWidth - tcTw) / 2 : tcMarginX;
+        const imgRightOff = isCentre ? (f.visualWidth - imgW) / 2 : tcMarginX;
+        const textUpOff = tcMarginBottom;
+        const imgUpOff = tcMarginBottom + tcSize + gap;
+        if (tcBg) {
           const pad = 3;
           const rMin = (sigImage ? Math.min(textRightOff, imgRightOff) : textRightOff) - pad;
           const rMax =

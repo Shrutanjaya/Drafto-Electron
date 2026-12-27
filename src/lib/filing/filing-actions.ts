@@ -376,15 +376,17 @@ function createFilingPartiesHeader(
 function getAorSignatureImage(): { data: Uint8Array; widthPx: number; heightPx: number } | null {
   try {
     const s = getSettings();
-    const raw = (s as any)?.aorSignaturePng;
+    // Respect the user's explicit opt-in/opt-out setting before affixing AoR signature!
+    if (!s?.placeSignatureInPaperbook) return null;
+    const raw = s.aorSignaturePng;
     if (!raw || typeof raw !== "string") return null;
     const base64 = raw.includes(",") ? raw.split(",").pop() || "" : raw;
     if (!base64) return null;
     const bin = atob(base64);
     const data = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i++) data[i] = bin.charCodeAt(i);
-    const w = Number((s as any)?.aorSignatureWidth || 120);
-    const h = Number((s as any)?.aorSignatureHeight || 42);
+    const w = Number(s.aorSignatureW || 120);
+    const h = Number(s.aorSignatureH || 42);
     const widthPx = 110;
     const heightPx = w > 0 && h > 0 ? Math.max(16, Math.min(64, Math.round(widthPx * (h / w)))) : 38;
     return { data, widthPx, heightPx };

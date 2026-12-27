@@ -21,6 +21,7 @@ interface AuthContextType {
   deviceLimit: number;
   currentDeviceId: string;
   signOutDevice: (deviceId: string) => Promise<void>;
+  retryDeviceRegistration: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);

@@ -16,10 +16,10 @@ export interface PartyLike {
 export function countParties(parties?: PartyLike[] | null): number {
   if (!parties || parties.length === 0) return 1;
   const named = parties.filter((p) => (p?.name || "").trim() !== "").length;
-  // If the user has added multiple party rows in the table, honour the row count
-  // when at least one row is present or named count is lower only because they
-  // haven't typed the second name yet.
-  return Math.max(named, parties.length, 1);
+  // Once at least one party is named, ignore empty trailing placeholder rows so
+  // an unused blank row never flips the petition from singular to plural.
+  if (named > 0) return named;
+  return Math.max(parties.length, 1);
 }
 
 /**
@@ -105,7 +105,7 @@ export function getPartyGrammar(
     overrideBaseNoun ||
     (isAppeal(project?.courtType)
       ? "Appellant"
-      : project?.courtType === "OriginalApplication"
+      : project?.courtType === "OriginalApplicationCAT" || project?.courtType === "OriginalApplication"
         ? "Applicant"
         : "Petitioner");
 

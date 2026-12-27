@@ -157,13 +157,31 @@ export async function generateOaPdf(
 
     // ── Annexures (in A-order), each stamped and True-Copy marked ──
     onProgress?.("Adding annexures…");
+    // Search BOTH oa.factsRows and listOfDates, prioritizing whichever matching
+    // record actually carries attached PDF file(s) so uploaded files are never
+    // shadowed by a file-less duplicate in the other table.
+    const hasAnyAnnexFile = (x: any) =>
+      Boolean(
+        x?.file ||
+        x?.filePath ||
+        x?.typedOrTranslatedFile ||
+        x?.typedOrTranslatedFilePath ||
+        (Array.isArray(x?.collyDocuments) && x.collyDocuments.some((c: any) => c?.file || c?.filePath))
+      );
     const findMatchingAnnex = (annexId: string) => {
-      const allRows = [...(project.listOfDates || []), ...((project.oa as any)?.factsRows || [])];
-      for (const r of allRows) {
+      const pools = [
+        ...((project.oa as any)?.factsRows || []),
+        ...(project.listOfDates || []),
+      ];
+      let firstMatch: any = null;
+      for (const r of pools) {
         const found = (r.annexures || []).find((a: any) => a.id === annexId);
-        if (found) return found;
+        if (found) {
+          if (hasAnyAnnexFile(found)) return found;
+          if (!firstMatch) firstMatch = found;
+        }
       }
-      return null;
+      return firstMatch;
     };
 
     for (const entry of wpAnnexureOrder(project)) {
@@ -512,36 +530,38 @@ export async function generateOaPdf(
       stampVisualText(page, font, s.text, st.annexureLabelSizePt, aRight, aUp, st.stampBackground);
     }
 
-    if (st.trueCopy && st.signaturePngBase64 && st.signatureAspect > 0 && trueCopyPages.length) {
-      let sigImage;
-      try { sigImage = await merged.embedPng(b64ToBytes(st.signaturePngBase64)); } catch { sigImage = null; }
-      if (sigImage) {
-        const tcSize = 9, gap = 3, tcText = "True Copy";
-        const tcTw = font.widthOfTextAtSize(tcText, tcSize);
-        const imgW = st.signatureHalfWidthPt;
-        const imgH = imgW * st.signatureAspect;
-        for (const pageIndex of trueCopyPages) {
-          const page = merged.getPage(pageIndex);
-          const f = visualFrame(page);
-          const isCentre = st.trueCopyPosition === "center";
-          const textRightOff = isCentre ? (f.visualWidth - tcTw) / 2 : st.trueCopyMarginXPt;
-          const imgRightOff = isCentre ? (f.visualWidth - imgW) / 2 : st.trueCopyMarginXPt;
-          const textUpOff = st.trueCopyMarginBottomPt;
-          const imgUpOff = st.trueCopyMarginBottomPt + tcSize + gap;
-          if (st.trueCopyBackground) {
-            const pad = 3;
-            const rMin = Math.min(textRightOff, imgRightOff) - pad;
-            const rMax = Math.max(textRightOff + tcTw, imgRightOff + imgW) + pad;
-            const upMin = textUpOff - tcSize * 0.25 - pad;
-            const upMax = imgUpOff + imgH + pad;
-            const a = f.toXY(rMin, upMin);
-            page.drawRectangle({ x: a.x, y: a.y, width: rMax - rMin, height: upMax - upMin, color: rgb(1, 1, 1), rotate: degrees(f.rotation) });
-          }
-          const imgA = f.toXY(imgRightOff, imgUpOff);
-          const textA = f.toXY(textRightOff, textUpOff);
-          page.drawImage(sigImage, { x: imgA.x, y: imgA.y, width: imgW, height: imgH, rotate: degrees(f.rotation) });
-          page.drawText(tcText, { x: textA.x, y: textA.y, size: tcSize, font, color: rgb(0, 0, 0), rotate: degrees(f.rotation) });
+    if (st.trueCopy && trueCopyPages.length) {
+      let sigImage = null;
+      if (st.signaturePngBase64 && st.signatureAspect > 0) {
+        try { sigImage = await merged.embedPng(b64ToBytes(st.signaturePngBase64)); } catch { sigImage = null; }
+      }
+      const tcSize = 9, gap = 3, tcText = "True Copy";
+      const tcTw = font.widthOfTextAtSize(tcText, tcSize);
+      const imgW = sigImage ? st.signatureHalfWidthPt : 0;
+      const imgH = sigImage ? imgW * st.signatureAspect : 0;
+      for (const pageIndex of trueCopyPages) {
+        const page = merged.getPage(pageIndex);
+        const f = visualFrame(page);
+        const isCentre = st.trueCopyPosition === "center";
+        const textRightOff = isCentre ? (f.visualWidth - tcTw) / 2 : st.trueCopyMarginXPt;
+        const imgRightOff = isCentre ? (f.visualWidth - imgW) / 2 : st.trueCopyMarginXPt;
+        const textUpOff = st.trueCopyMarginBottomPt;
+        const imgUpOff = st.trueCopyMarginBottomPt + tcSize + gap;
+        if (st.trueCopyBackground) {
+          const pad = 3;
+          const rMin = (sigImage ? Math.min(textRightOff, imgRightOff) : textRightOff) - pad;
+          const rMax = (sigImage ? Math.max(textRightOff + tcTw, imgRightOff + imgW) : textRightOff + tcTw) + pad;
+          const upMin = textUpOff - tcSize * 0.25 - pad;
+          const upMax = (sigImage ? imgUpOff + imgH : textUpOff + tcSize) + pad;
+          const a = f.toXY(rMin, upMin);
+          page.drawRectangle({ x: a.x, y: a.y, width: rMax - rMin, height: upMax - upMin, color: rgb(1, 1, 1), rotate: degrees(f.rotation) });
         }
+        if (sigImage) {
+          const imgA = f.toXY(imgRightOff, imgUpOff);
+          page.drawImage(sigImage, { x: imgA.x, y: imgA.y, width: imgW, height: imgH, rotate: degrees(f.rotation) });
+        }
+        const textA = f.toXY(textRightOff, textUpOff);
+        page.drawText(tcText, { x: textA.x, y: textA.y, size: tcSize, font, color: rgb(0, 0, 0), rotate: degrees(f.rotation) });
       }
     }
 

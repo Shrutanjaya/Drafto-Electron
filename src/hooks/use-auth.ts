@@ -13,6 +13,7 @@ import {
 import { startGoogleAuth } from '@/lib/ipc/auth';
 import { SIM_ENABLED, getSim, subscribeSim, simRemoveOtherDevice } from '@/lib/dev/sim-entitlement';
 import { ENTITLEMENT_ENABLED } from '@/lib/entitlement/entitlement-enabled';
+import { setActiveSignatureUid } from '@/lib/signature-storage';
 import { useNavigate } from 'react-router-dom';
 
 const HEARTBEAT_MS = 10 * 60 * 1000;
@@ -40,6 +41,7 @@ export function useAuth() {
 
   useEffect(() => {
     const unsubscribe = authService.onAuthStateChanged((u) => {
+      setActiveSignatureUid(u?.uid ?? null);
       setUser(u);
       setLoading(false);
     });
@@ -111,23 +113,33 @@ export function useAuth() {
       return true;
     };
 
-    const attempt = async () => {
+    const attempt = async (opts?: { background?: boolean }) => {
       if (applyDeviceSim()) return;
       if (attemptInFlight) return;
       attemptInFlight = true;
-      setDeviceStatus('checking');
+      // Never flip back to 'checking' when reconnecting silently from offline-grace,
+      // because 'checking' unmounts <DraftoClient /> and wipes unsaved offline edits!
+      if (!opts?.background) {
+        setDeviceStatus('checking');
+      }
       try {
-        const res = await registerDevice(uid);
+        const res = await Promise.race([
+          registerDevice(uid),
+          new Promise<never>((_, reject) =>
+            setTimeout(() => reject(new Error('Device registration timed out')), 12000)
+          ),
+        ]);
         if (cancelled) return;
         setDevices(res.devices);
         setDeviceLimit(res.limit);
+        if (opts?.background && res.status === 'limit-reached') {
+          await saveBeforeSignOut();
+        }
         setDeviceStatus(res.status);
         if (res.status === 'registered') startRegisteredLifecycle();
       } catch {
-        // Network/Firestore failure (e.g. offline in court): admit under
-        // 'offline-grace' so a valid user is never stranded. When Firestore
-        // reconnects, the live snapshot listener retries registration rather
-        // than treating a missing seat as a remote revocation.
+        // Network/Firestore failure (e.g. offline in court or captive portal): admit
+        // under 'offline-grace' so a valid user is never stranded.
         if (cancelled) return;
         setDeviceStatus('offline-grace');
         startRegisteredLifecycle();
@@ -173,12 +185,13 @@ export function useAuth() {
 
       const mePresent = list.some((d) => d.deviceId === currentDeviceId());
 
-      // We booted offline and just reconnected: promote if registered, else claim a seat.
+      // We booted offline and just reconnected: promote if registered, else claim a seat silently
+      // in the background so the live workspace is NEVER unmounted.
       if (statusRef.current === 'offline-grace') {
         if (mePresent) {
           setDeviceStatus('registered');
         } else {
-          attempt();
+          attempt({ background: true });
         }
         return;
       }
@@ -300,6 +313,10 @@ export function useAuth() {
     [user],
   );
 
+  const retryDeviceRegistration = useCallback(async () => {
+    await retryRegisterRef.current?.();
+  }, []);
+
   return {
     user,
     loading,
@@ -316,5 +333,6 @@ export function useAuth() {
     deviceLimit,
     currentDeviceId: currentDeviceId(),
     signOutDevice,
+    retryDeviceRegistration,
   };
 }

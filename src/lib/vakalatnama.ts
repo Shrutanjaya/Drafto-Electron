@@ -43,8 +43,7 @@ export function vakalatnamaOpening(opts: {
   const { executants, partyLabel, advocate, multi } = opts;
   const I = multi ? "We" : "I";
   const my = multi ? "our" : "my";
-  const him = multi ? "them" : "him";
-  return `${I}, ${executants}, the ${partyLabel} in the captioned matter, do hereby appoint ${vakalatnamaAppointment(advocate)}, to be ${my} Advocate in the above-noted case and authorise ${him}:`;
+  return `${I}, ${executants}, the ${partyLabel} in the captioned matter, do hereby appoint ${vakalatnamaAppointment(advocate)}, to be ${my} Advocate in the above-noted case and authorise the said Advocate:`;
 }
 
 // The lettered authorities. `forum` is the court/tribunal/forum noun or full

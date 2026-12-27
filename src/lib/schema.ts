@@ -146,12 +146,21 @@ export const lodTableItemSchema = z.object({
   heading: z.string().default(""),
 });
 
+const safeZodDate = (arg: unknown) => {
+  if (arg instanceof Date) return Number.isNaN(arg.getTime()) ? undefined : arg;
+  if (typeof arg === "string") {
+    const cleaned = arg.replace(/<[^>]*>/g, "").trim();
+    if (!cleaned) return undefined;
+    const d = new Date(cleaned);
+    return Number.isNaN(d.getTime()) ? undefined : d;
+  }
+  return undefined;
+};
+
 export const impugnedOrderSchema = z.object({
   id: z.string().default(() => `io_${Math.random()}`),
   type: z.enum(["Final Judgment and Order", "Final Order", "Interim Order"]).default("Final Judgment and Order"),
-  date: z.preprocess((arg) => {
-    if (typeof arg == "string" || arg instanceof Date) return new Date(arg);
-  }, z.date()).default(() => new Date()),
+  date: z.preprocess(safeZodDate, z.date().default(() => new Date())),
   caseNumber: z.string().default(""),
   court: z.string().default(""),
   customCourt: z.string().default(""),
@@ -303,17 +312,17 @@ export const draftoProjectSchema = z.object({
   
   deponent: z.object({
     name: z.string().default(""),
-    relationship: z.enum(["son of", "daughter of", "wife of", "husband of"]).default("son of"),
+    relationship: z.preprocess(
+      (arg) => (typeof arg === "string" && ["son of", "daughter of", "wife of", "husband of"].includes(arg.trim()) ? arg.trim() : "son of"),
+      z.enum(["son of", "daughter of", "wife of", "husband of"])
+    ).default("son of"),
     fatherName: z.string().default(""),
     address: z.string().default(""),
     location: z.string().default(""),
     age: z.string().default(""),
-    role: z.enum([
-      "Petitioner", "Petitioner No. 1", "Pairokar of the Petitioner", "Pairokar of the Petitioner No. 1",
-      "Authorised Representative of the Petitioner", "Authorised Representative of Petitioner No. 1",
-      "Legal Guardian of the Petitioner", "Legal Guardian of Petitioner No. 1",
-       "Power of Attorney Holder of the Petitioner", "Power of Attorney Holder of Petitioner No. 1"
-    ]).default("Petitioner"),
+    // Free-text string so SC Appeal ("Appellant"), SLP ("Authorised Representative of the Petitioner No. 1"),
+    // Custom Court ("Claimant"), and Existing-Matter Filings ("Respondent No. 2" / "Under Secretary") all reopen cleanly!
+    role: z.string().default("Petitioner"),
   }).default({}),
 
 
@@ -398,9 +407,7 @@ export const draftoProjectSchema = z.object({
         hasApplied: z.enum(["yes", "no"]).default("yes"),
         receiptFile: z.any().optional(),
         receiptFilePath: z.string().optional(),
-        receiptDate: z.preprocess((arg) => {
-          if (typeof arg == "string" || arg instanceof Date) return new Date(arg);
-        }, z.date()).optional(),
+        receiptDate: z.preprocess(safeZodDate, z.date().optional()),
         reasonForNotApplying: z.string().default(""),
     }).default({}),
     exemptionOfficialTranslation: z.object({

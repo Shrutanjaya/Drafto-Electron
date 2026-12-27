@@ -12,6 +12,7 @@
  */
 const { exec, spawn } = require("child_process");
 const { promisify } = require("util");
+const { pathToFileURL } = require("url");
 const path = require("path");
 const fs = require("fs");
 const os = require("os");
@@ -90,7 +91,7 @@ async function convertWithSoffice(docxPath, pdfPath, sofficeCommand) {
   // lock (soffice refuses to start headless if another LibreOffice is open) and
   // sidesteps a read-only/locked profile under Program Files on Windows.
   const profileDir = path.join(os.tmpdir(), `drafto_lo_profile_${Date.now()}_${Math.random().toString(36).slice(2)}`);
-  const profileUrl = "file:///" + profileDir.replace(/\\/g, "/");
+  const profileUrl = pathToFileURL(profileDir).href;
   const cmd = `"${sofficeCommand}" -env:UserInstallation=${profileUrl} --headless --norestore --convert-to pdf --outdir "${outDir}" "${docxPath}"`;
 
   try {
@@ -110,10 +111,14 @@ async function convertWithSoffice(docxPath, pdfPath, sofficeCommand) {
 
 async function convertWithDocx2Pdf(docxPath, pdfPath, { pythonCommand, pythonScriptsPath, sofficeCommand }) {
   if (process.platform === "darwin") {
-    // ── 1. LibreOffice soffice (best quality) ─────────────────────────────
+    // ── 1. LibreOffice soffice (best quality; fall back to textutil on failure) ──
     if (sofficeCommand && fs.existsSync(sofficeCommand)) {
-      await convertWithSoffice(docxPath, pdfPath, sofficeCommand);
-      return;
+      try {
+        await convertWithSoffice(docxPath, pdfPath, sofficeCommand);
+        if (fs.existsSync(pdfPath)) return;
+      } catch (e) {
+        console.warn("[PDF] macOS soffice failed, falling back to textutil+printToPDF:", e.message);
+      }
     }
 
     // NOTE: Microsoft Word's exportAsFixedFormat Apple Event silently no-ops
@@ -203,7 +208,7 @@ async function convertBatchWithSoffice(items, sofficeCommand, onItemDone) {
 
   const outDir = path.dirname(items[0].pdfPath);
   const profileDir = path.join(os.tmpdir(), `drafto_lo_batch_${Date.now()}_${Math.random().toString(36).slice(2)}`);
-  const profileUrl = "file:///" + profileDir.replace(/\\/g, "/");
+  const profileUrl = pathToFileURL(profileDir).href;
   const args = [
     `-env:UserInstallation=${profileUrl}`,
     "--headless",

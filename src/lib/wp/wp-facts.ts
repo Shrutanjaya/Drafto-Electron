@@ -315,7 +315,7 @@ export function injectIaAnnexurePageRanges(
 }
 
 // One transposed <li> (inner HTML) for a LoD row, or null when the row is empty.
-function factsItem(project: DraftoProject, lod: DraftoProject["listOfDates"][number], pMap: Map<string, { annex: Annexure; pNumber: number }>, prefix: string = "P"): string | null {
+function factsItem(project: DraftoProject, lod: DraftoProject["listOfDates"][number], pMap: Map<string, { annex: Annexure; pNumber: number }>, prefix: AnnexureSeriesConfig | string = "P"): string | null {
   // Both tools now render the Facts as a real list and emit an item's further
   // paragraphs, lists, quotes and tables as blocks of their own, so an entry
   // can be carried across whole rather than flattened to a single line.
@@ -379,7 +379,7 @@ export function lodFingerprint(project: DraftoProject): string {
 
 // Build the Facts section HTML (an ordered list, one item per LoD row) from the
 // project's List of Dates and the annexures attached to each row.
-export function transposeLodToFacts(project: DraftoProject, prefix: string = "P"): string {
+export function transposeLodToFacts(project: DraftoProject, prefix: AnnexureSeriesConfig | string = "P"): string {
   const pMap = pMapOf(project);
   const items: string[] = [];
   for (const lod of project.listOfDates || []) {
@@ -398,7 +398,7 @@ export function appendNewLodRowsToFacts(
   project: DraftoProject,
   factsHtml: string,
   doneIds: string[],
-  prefix: string = "P",
+  prefix: AnnexureSeriesConfig | string = "P",
 ): { html: string; appendedIds: string[] } {
   const done = new Set(doneIds || []);
   const pMap = pMapOf(project);

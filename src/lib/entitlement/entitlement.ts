@@ -252,9 +252,16 @@ export function hasFreeForumSlot(e: Entitlement): boolean {
 
 /**
  * Resolve a billing record into an entitlement. `nowSec` is epoch seconds
- * (injectable for testing).
+ * (injectable for testing). When `opts.offlineGrace` is true (offline cache
+ * still within OFFLINE_GRACE_DAYS), an auto-renewing active/authenticated
+ * subscription is not downgraded across a renewal boundary while Firestore is
+ * unreachable.
  */
-export function resolveEntitlement(b: UserBilling | null | undefined, nowSec: number): Entitlement {
+export function resolveEntitlement(
+  b: UserBilling | null | undefined,
+  nowSec: number,
+  opts?: { offlineGrace?: boolean },
+): Entitlement {
   const plan = b?.plan;
   const status = b?.subscriptionStatus;
 
@@ -280,6 +287,7 @@ export function resolveEntitlement(b: UserBilling | null | undefined, nowSec: nu
       return readonly(status, plan, 'lapsed', baseForums);
     }
     if (
+      !opts?.offlineGrace &&
       (status === 'active' || status === 'authenticated') &&
       b?.currentPeriodEnd != null &&
       nowSec >= b.currentPeriodEnd + WEBHOOK_LAG_GRACE_SEC

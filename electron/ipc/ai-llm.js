@@ -138,12 +138,17 @@ function mergeWithDefaults(provider, liveModels) {
 
 function getKeysStatus() {
   const cache = readModelsCache();
+  const rawStore = readRawKeyStore();
+  const osEncryptionAvailable = Boolean(safeStorage && safeStorage.isEncryptionAvailable && safeStorage.isEncryptionAvailable());
   const status = {};
   for (const p of PROVIDERS) {
-    const key = getApiKey(p);
+    const raw = rawStore[p] || "";
+    const key = decryptString(raw);
     status[p] = {
       hasKey: !!key,
       masked: maskKey(key),
+      encrypted: typeof raw === "string" && raw.startsWith("enc:"),
+      osEncryptionAvailable,
       models: mergeWithDefaults(p, cache[p]?.models || []),
       updatedAt: cache[p]?.updatedAt || null,
     };
@@ -157,12 +162,15 @@ async function fetchProviderModelsFromApi(provider, apiKey) {
     return { ok: false, error: "No API key configured for this provider.", models: DEFAULT_MODELS[provider] || [] };
   }
 
+  const timeoutController = new AbortController();
+  const timeoutTimer = setTimeout(() => timeoutController.abort(), 30000);
   try {
     if (provider === "gemini") {
       const url = "https://generativelanguage.googleapis.com/v1beta/models?pageSize=100";
       const res = await fetch(url, {
         method: "GET",
         headers: { "x-goog-api-key": key },
+        signal: timeoutController.signal,
       });
       if (!res.ok) {
         const errText = await res.text();
@@ -255,9 +263,11 @@ async function fetchProviderModelsFromApi(provider, apiKey) {
   } catch (e) {
     return {
       ok: false,
-      error: e.message || String(e),
+      error: e.name === "AbortError" ? "Request timed out while fetching models." : (e.message || String(e)),
       models: mergeWithDefaults(provider, readModelsCache()[provider]?.models || []),
     };
+  } finally {
+    clearTimeout(timeoutTimer);
   }
 }
 
@@ -286,13 +296,15 @@ async function saveApiKey({ provider, apiKey }) {
     };
   }
 
-  store[provider] = encryptString(trimmed);
+  const stored = encryptString(trimmed);
+  store[provider] = stored;
   writeRawKeyStore(store);
 
   return {
     ok: true,
     hasKey: true,
     masked: maskKey(trimmed),
+    encrypted: stored.startsWith("enc:"),
     models: modelRes.models,
   };
 }
@@ -365,17 +377,35 @@ function loadContextDirMaterial(contextDir) {
 }
 
 let activeAbortController = null;
+let activeSleepCancel = null;
 let cancelRequested = false;
 
+function cancellableSleep(ms) {
+  if (cancelRequested) return Promise.resolve();
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      activeSleepCancel = null;
+      resolve();
+    }, ms);
+    activeSleepCancel = () => {
+      clearTimeout(timer);
+      activeSleepCancel = null;
+      resolve();
+    };
+  });
+}
+
 function cancelActiveLlm() {
+  cancelRequested = true;
+  if (activeSleepCancel) {
+    try { activeSleepCancel(); } catch {}
+  }
   if (activeAbortController) {
-    cancelRequested = true;
     try {
       activeAbortController.abort();
     } catch {}
-    return { ok: true };
   }
-  return { ok: false };
+  return { ok: true };
 }
 
 function isRetryableError(errMsg) {
@@ -597,7 +627,7 @@ async function runLlm(opts, sendStream) {
       if (genBuf.trim().length === 0) {
         if (attempt < maxAttempts && !cancelRequested) {
           sendStatus(`Empty response from model. Retrying… (attempt ${attempt + 1}/${maxAttempts})`);
-          await new Promise((r) => setTimeout(r, 2000));
+          await cancellableSleep(2000);
           continue;
         }
         return {
@@ -659,7 +689,7 @@ async function runLlm(opts, sendStream) {
         const reason = is429 ? "Rate limit reached" : "Provider busy / High demand";
         sendStatus(`${reason}. Waiting ${Math.ceil(waitMs / 1000)}s before retry… (attempt ${attempt + 1}/${maxAttempts})`);
 
-        await new Promise((resolve) => setTimeout(resolve, waitMs));
+        await cancellableSleep(waitMs);
         if (cancelRequested) {
           cancelRequested = false;
           return {

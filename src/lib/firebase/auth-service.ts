@@ -22,6 +22,7 @@ import {
   onSnapshot,
   Unsubscribe
 } from 'firebase/firestore';
+import { clearSignaturesOnSignOut } from '@/lib/signature-storage';
 import { auth, db } from './config';
 
 // Types
@@ -171,6 +172,10 @@ export class AuthService {
 
     // Note: the current device's seat is released by the auth hook (which knows
     // the device id) before this is called.
+
+    // Clear any locally cached advocate/AoR signatures so they never leak across
+    // accounts on a shared chamber computer.
+    clearSignaturesOnSignOut();
 
     // Sign out from Firebase Auth
     await firebaseSignOut(auth);

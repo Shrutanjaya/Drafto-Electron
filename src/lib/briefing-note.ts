@@ -26,6 +26,7 @@ import { cleanProjectName } from "@/lib/project-name";
 import { annexureDetails } from "@/lib/annexure-details";
 import { annexureNumbering } from "@/lib/annexure-numbering";
 import { getOfficialCourtName } from "@/lib/court-names";
+import { getEffectiveParties } from "@/lib/party-grammar";
 
 // Arial 11, single line spacing, 3pt before/after each paragraph.
 const BRIEFING_SPACING = { before: 60, after: 60, line: 240 };
@@ -85,8 +86,9 @@ export function getCachedPaperbookPages(projectId: string | undefined): Record<s
 
 // Formats the cause title dynamically based on the court type
 export function briefingCauseTitle(project: DraftoProject): string {
-  const pet = getPartyHeader(project.petitioners) || (project.courtType === "OriginalApplicationCAT" ? "[Applicant]" : "[Petitioner]");
-  const res = getPartyHeader(project.respondents) || "[Respondent]";
+  const { petitioners: effPet, respondents: effRes } = getEffectiveParties(project);
+  const pet = getPartyHeader(effPet as any) || (project.courtType === "OriginalApplicationCAT" ? "[Applicant]" : "[Petitioner]");
+  const res = getPartyHeader(effRes as any) || "[Respondent]";
   const year = new Date().getFullYear();
   const isCrl = project.caseType === "Criminal";
   const bracket = isCrl ? "Crl." : "C";
@@ -100,6 +102,12 @@ export function briefingCauseTitle(project: DraftoProject): string {
     caseNumberStr = `W.P.(${bracket}) No. ___/${year}`;
   } else if (project.courtType === "OriginalApplicationCAT") {
     caseNumberStr = `O.A. No. ___/${year}`;
+  } else if (project.courtType === "CustomCourt") {
+    const docType = (project as any).customCourt?.documentType?.trim() || "Petition";
+    caseNumberStr = `${docType} No. ___/${year}`;
+  } else if (project.courtType === "ExistingMatterFiling") {
+    const mainNo = (project as any).filing?.mainCaseNumber?.trim();
+    caseNumberStr = mainNo || `Filing (${year})`;
   } else {
     // Default SLP
     caseNumberStr = `SLP(${bracket}) No. ___/${year}`;
@@ -184,6 +192,13 @@ function buildBriefingTimeline(
   const factsById = new Map(factsRows.map((r) => [r.id, r]));
   const consumedFactIds = new Set<string>();
 
+  // Sentinel timestamps for undated rows (MAX_SAFE_INTEGER range so undated
+  // entries sort AFTER modern 2020s timestamps ~1.7e12, never back in 2001).
+  const UNDATED_EARLY = Number.MIN_SAFE_INTEGER;
+  const UNDATED_FACTS_ANNEX = Number.MAX_SAFE_INTEGER - 300;
+  const UNDATED_IO = Number.MAX_SAFE_INTEGER - 200;
+  const UNDATED_FILING = Number.MAX_SAFE_INTEGER - 100;
+
   for (const lod of validLods) {
     const rowDate = toDisplayDate(lod.date);
     const rowEvent = (lod.event || "").trim();
@@ -194,7 +209,7 @@ function buildBriefingTimeline(
     } else {
       annexes = lod.annexures || [];
     }
-    const rowTs = parseLegalDate(rowDate) ?? -999999999999;
+    const rowTs = parseLegalDate(rowDate) ?? UNDATED_EARLY;
 
     const parsedEvent = parseHtml(rowEvent, BRIEFING_SPACING);
     if (parsedEvent.numbering.length) numberingConfigs.push(...parsedEvent.numbering);
@@ -242,7 +257,7 @@ function buildBriefingTimeline(
             ? [...eventParagraphs, formatAnnexParagraph(annex)]
             : [formatAnnexParagraph(annex)],
           pageText,
-          sortTimestamp: rowTs !== -999999999999 ? rowTs : (annexTs ?? -999999999999),
+          sortTimestamp: rowTs !== UNDATED_EARLY ? rowTs : (annexTs ?? UNDATED_EARLY),
           originalIndex: itemIdx++,
         });
       }
@@ -280,7 +295,7 @@ function buildBriefingTimeline(
       if (consumedFactIds.has(fRow.id)) continue;
       for (const annex of fRow.annexures || []) {
         const annexDate = toDisplayDate(annex.date);
-        const annexTs = parseLegalDate(annexDate) ?? 999999999800;
+        const annexTs = parseLegalDate(annexDate) ?? UNDATED_FACTS_ANNEX;
         const pageText = formatPageValue(pageByAnnexId[annex.id]);
         entries.push({
           date: annexDate,
@@ -320,7 +335,7 @@ function buildBriefingTimeline(
           }),
         ],
         pageText: formatPageValue(orderPage),
-        sortTimestamp: parseLegalDate(rawDate) ?? 999999999900,
+        sortTimestamp: parseLegalDate(rawDate) ?? UNDATED_IO,
         originalIndex: itemIdx++,
       });
     }
@@ -333,6 +348,8 @@ function buildBriefingTimeline(
   else if (project.courtType === "WritPetitionSC" || project.courtType === "WritPetitionDHC") caseDocName = "Writ Petition";
   else if (project.courtType === "WritPetitionPIL") caseDocName = "Writ Petition (PIL)";
   else if (project.courtType === "OriginalApplicationCAT") caseDocName = "Original Application";
+  else if (project.courtType === "CustomCourt") caseDocName = (project as any).customCourt?.documentType?.trim() || "Petition";
+  else if (project.courtType === "ExistingMatterFiling") caseDocName = (project as any).filing?.iaTitle?.trim() || "Filing";
 
   const filingDate = toDisplayDate(project.advocate?.filingDate) || format(new Date(), "dd.MM.yyyy");
   const petitionPage = pageByAnnexId["petition"] ?? pageByAnnexId["slp"] ?? pageByAnnexId["oa"] ?? "";
@@ -349,7 +366,7 @@ function buildBriefingTimeline(
       }),
     ],
     pageText: formatPageValue(petitionPage),
-    sortTimestamp: parseLegalDate(filingDate) ?? 999999999999,
+    sortTimestamp: parseLegalDate(filingDate) ?? UNDATED_FILING,
     originalIndex: itemIdx++,
   });
 

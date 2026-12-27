@@ -2,7 +2,7 @@
 import { Packer } from "docx";
 import { createSlpHeader, createPartiesHeader, createWithTable, getPartyHeader, createAnnexureText, createIaAnnexureText, createFiledByTable, createIaHeader, base64ToBuffer, convertToSmartQuotes, smartTextRun, isLodRowNonEmpty, computeCoverPageSpacing, safeParseDate, safeFormatDate } from "@/lib/docx-helpers";
 import { cleanAnnexureTitle } from "@/lib/annexure-details";
-import { getPartyGrammar, adaptPartyText } from "@/lib/party-grammar";
+import { getPartyGrammar, adaptPartyText, getEffectiveParties } from "@/lib/party-grammar";
 import type { DraftoProject, Annexure } from "@/lib/schema";
 import { Document, AlignmentType, Paragraph, TextRun, PageBreak, Table, TableCell, TableRow, WidthType, VerticalAlign, Header, Footer, PageNumber, SectionType, ISectionOptions, BorderStyle, CheckBox, FrameAnchorType, HorizontalPositionAlign, VerticalPositionAlign, TabStopType } from "docx";
 import { differenceInDays, format } from "date-fns";
@@ -49,7 +49,7 @@ import {
 } from "@/lib/sc-wp/sc-wp-actions";
 import { isScWpFamily, isAppeal, annexurePrefix } from "@/lib/court-family";
 import { appealProvisionText, appealTitle, appealOrderRule, getAppealLimitation } from "@/lib/appeal/appeal-provisions";
-import { formatAnnexureNumbersWithRanges } from "@/lib/ia-list-utils";
+import { formatAnnexureNumbersWithRanges, syncDerivedStandardIas } from "@/lib/ia-list-utils";
 import { calendarDaysBetween } from "@/hooks/use-calculated-values";
 import { resolveFactsHtml, annexureRowsOf } from "@/lib/wp/facts-mode";
 import { transposeLodToFacts, injectAnnexurePageRangesIntoFacts, injectIaAnnexurePageRanges } from "@/lib/wp/wp-facts";
@@ -125,7 +125,8 @@ const calculateIoActionText = (projectData: DraftoProject) => {
     return `${body}.`;
 }
 
-const getIaList = (projectData: DraftoProject) => {
+const getIaList = (rawProjectData: DraftoProject) => {
+    const projectData = syncDerivedStandardIas(rawProjectData);
     const ias = [];
     const year = new Date().getFullYear();
     const iaPrefix = projectData.caseType === 'Civil' ? `IA ____/${year}` : `Crl. MP ___/${year}`;
@@ -560,6 +561,18 @@ const partnerIdOf = (id: string): string | null => {
     return null;
 };
 
+/** True when the very next item in the merge is this item's own affidavit (SLP+Affidavit, IA+Affidavit). */
+function isMainWithAffidavitNext(id: string, metas: { id: string }[]): boolean {
+    const i = metas.findIndex(m => m.id === id);
+    if (i < 0 || i >= metas.length - 1) return false;
+    const nextId = metas[i + 1].id;
+    if (id === 'slp') return nextId === 'slpAffidavit';
+    if (id.startsWith('ia_') && !id.startsWith('ia_affidavit_') && !id.startsWith('ia_annexure_')) {
+        return nextId === `ia_affidavit_${id.substring(3)}`;
+    }
+    return false;
+}
+
 /** True when the very next item in the merge is this item's other copy. */
 function pairedWithNext(id: string, metas: { id: string }[]): boolean {
     if (!id.startsWith('annexure_')) return false;
@@ -793,7 +806,8 @@ interface CiVolumeOptions {
 // IDs that are user-uploaded and optional (Criminal SLPs only)
 const OPTIONAL_CRIMINAL_DOC_IDS = new Set(['custodyCertificate', 'firDetails', 'proofOfService']);
 
-export async function generateCiDocx(projectData: DraftoProject, pageRanges?: Map<number, string>, volumeOptions?: CiVolumeOptions, optionalDocIds?: Set<string>) {
+export async function generateCiDocx(rawProjectData: DraftoProject, pageRanges?: Map<number, string>, volumeOptions?: CiVolumeOptions, optionalDocIds?: Set<string>) {
+  const projectData = syncDerivedStandardIas(rawProjectData);
   const ioText = ` ${calculateIoText(projectData)}`;
   const effectivePetitioners = (projectData.isCommonOrder && (projectData.commonOrderParties?.length ?? 0) > 0)
     ? projectData.commonOrderParties[0].petitioners
@@ -1322,7 +1336,8 @@ export async function generateCiorDocx(projectData: DraftoProject, pageRanges?: 
   return await generateCiDocx(projectData, pageRanges);
 }
 
-export async function generateLpDocx(projectData: DraftoProject, includeSignature = false) {
+export async function generateLpDocx(rawProjectData: DraftoProject, includeSignature = false) {
+    const projectData = syncDerivedStandardIas(rawProjectData);
     // The font family follows Output Text Formatting; size, spacing and margins
     // are the Listing Proforma's own (Settings → SLP/SC WP → Listing Proforma), which
     // default to the rigid 13pt single-spaced form.
@@ -2234,8 +2249,9 @@ export async function generateSlpDocx(
 // it follows the user's output text formatting like every other drafted page.
 export async function generateRefilingDocx(projectData: DraftoProject, includeSignature = false) {
     const ioText = ` ${calculateIoText(projectData)}`;
-    const petHeader = getPartyHeader(projectData.petitioners);
-    const resHeader = getPartyHeader(projectData.respondents);
+    const { petitioners: effPet, respondents: effRes } = getEffectiveParties(projectData);
+    const petHeader = getPartyHeader(effPet as any);
+    const resHeader = getPartyHeader(effRes as any);
     const g = getPartyGrammar(projectData);
 
     const doc = new Document({
@@ -2340,16 +2356,18 @@ export const getShortIaTitle = (iaIdentifier: string, iaTitle: string): string =
     `IA - ${getShortIaLabel(iaIdentifier, iaTitle)}`;
 
 export async function generateIaDocx(
-    projectData: DraftoProject,
+    rawProjectData: DraftoProject,
     iaIdentifier: string,
     customText?: string,
     iaAnnexurePageRanges?: Map<string, {start: number, end: number}>,
     includeSignature = false,
 ) {
+    const projectData = syncDerivedStandardIas(rawProjectData);
     setDocxExportContext(buildDocxExportContext(projectData));
     const ioText = ` ${calculateIoText(projectData)}`;
-    const petHeader = getPartyHeader(projectData.petitioners);
-    const resHeader = getPartyHeader(projectData.respondents);
+    const { petitioners: effPet, respondents: effRes } = getEffectiveParties(projectData);
+    const petHeader = getPartyHeader(effPet as any);
+    const resHeader = getPartyHeader(effRes as any);
     const { advocate } = projectData;
 
     const noBorders = {
@@ -2811,7 +2829,7 @@ export async function generateIaDocx(
 
                 customTextParagraphs = [
                     new Paragraph({
-                        text: `The present application is filed by the ${g.Pet} under S.389 of the Code of Criminal Procedure, 1973 seeking suspension of sentence imposed on ${g.multiPet ? "them" : `the ${g.Pet}`} by${ioText}.`,
+                        text: `The present application is filed by the ${g.Pet} under S.430 of the Bharatiya Nagarik Suraksha Sanhita, 2023 (corresponding to S.389 of the Code of Criminal Procedure, 1973) seeking suspension of sentence imposed on ${g.multiPet ? "them" : `the ${g.Pet}`} by${ioText}.`,
                         numbering: nextNumbering(),
                     }),
                     suspensionGroundsTable
@@ -3084,8 +3102,9 @@ export async function generateIaDocx(
 
 export async function generateFilingMemoDocx(projectData: DraftoProject, includeSignature = false) {
     const g = getPartyGrammar(projectData);
-    const petHeader = getPartyHeader(projectData.petitioners);
-    const resHeader = getPartyHeader(projectData.respondents);
+    const { petitioners: effPet, respondents: effRes } = getEffectiveParties(projectData);
+    const petHeader = getPartyHeader(effPet as any);
+    const resHeader = getPartyHeader(effRes as any);
     const iaList = getIaList(projectData);
     const allAnnexures = annexureRowsOf(projectData).flatMap(lod => lod.annexures || []);
     const lastAnnexureNumber = allAnnexures.length;
@@ -3133,9 +3152,8 @@ export async function generateFilingMemoDocx(projectData: DraftoProject, include
                 ...createSlpHeader(projectData.caseType, ` ${calculateIoText(projectData)}`, getSlpLayout().headerStyle, appealHeaderArg(projectData)),
                 ...createPartiesHeader(petHeader, resHeader, g.baseNoun, { multiPet: g.multiPet, multiRes: g.multiRes }),
                 new Paragraph({
-                    text: "FILING MEMO",
+                    children: [smartTextRun({ text: "FILING MEMO", bold: true })],
                     alignment: AlignmentType.CENTER,
-                    bold: true,
                 }),
                 new Table({
                     width: { size: 100, type: WidthType.PERCENTAGE },
@@ -3143,10 +3161,10 @@ export async function generateFilingMemoDocx(projectData: DraftoProject, include
                     rows: [
                         new TableRow({
                             children: [
-                                new TableCell({ children: [new Paragraph({ text: "S. No.", bold: true, alignment: AlignmentType.CENTER, spacing: tableParagraphSpacing })], verticalAlign: VerticalAlign.CENTER, margins: defaultCellMargins }),
-                                new TableCell({ children: [new Paragraph({ text: "Particulars", bold: true, alignment: AlignmentType.CENTER, spacing: tableParagraphSpacing })], verticalAlign: VerticalAlign.CENTER, margins: defaultCellMargins }),
-                                new TableCell({ children: [new Paragraph({ text: "Copies", bold: true, alignment: AlignmentType.CENTER, spacing: tableParagraphSpacing })], verticalAlign: VerticalAlign.CENTER, margins: defaultCellMargins }),
-                                new TableCell({ children: [new Paragraph({ text: "Court Fee", bold: true, alignment: AlignmentType.CENTER, spacing: tableParagraphSpacing })], verticalAlign: VerticalAlign.CENTER, margins: defaultCellMargins }),
+                                new TableCell({ children: [new Paragraph({ children: [smartTextRun({ text: "S. No.", bold: true })], alignment: AlignmentType.CENTER, spacing: tableParagraphSpacing })], verticalAlign: VerticalAlign.CENTER, margins: defaultCellMargins }),
+                                new TableCell({ children: [new Paragraph({ children: [smartTextRun({ text: "Particulars", bold: true })], alignment: AlignmentType.CENTER, spacing: tableParagraphSpacing })], verticalAlign: VerticalAlign.CENTER, margins: defaultCellMargins }),
+                                new TableCell({ children: [new Paragraph({ children: [smartTextRun({ text: "Copies", bold: true })], alignment: AlignmentType.CENTER, spacing: tableParagraphSpacing })], verticalAlign: VerticalAlign.CENTER, margins: defaultCellMargins }),
+                                new TableCell({ children: [new Paragraph({ children: [smartTextRun({ text: "Court Fee", bold: true })], alignment: AlignmentType.CENTER, spacing: tableParagraphSpacing })], verticalAlign: VerticalAlign.CENTER, margins: defaultCellMargins }),
                             ],
                         }),
                         ...memoRows,
@@ -3164,8 +3182,9 @@ export async function generateFilingMemoDocx(projectData: DraftoProject, include
 
 export async function generateVakalatnamaDocx(projectData: DraftoProject) {
     const g = getPartyGrammar(projectData);
-    const petHeader = getPartyHeader(projectData.petitioners);
-    const resHeader = getPartyHeader(projectData.respondents);
+    const { petitioners: effPet, respondents: effRes } = getEffectiveParties(projectData);
+    const petHeader = getPartyHeader(effPet as any);
+    const resHeader = getPartyHeader(effRes as any);
     const { caseType, advocate } = projectData;
     // The Supreme Court Writ Petition tool shares this generator. It is the same
     // court, so only the jurisdiction line, the petition description and the
@@ -3173,26 +3192,21 @@ export async function generateVakalatnamaDocx(projectData: DraftoProject) {
     const isScWp = isScWpFamily(projectData.courtType);
     const isApp = isAppeal(projectData.courtType);
     const vakalatnamaDocNoun = isScWp ? 'Writ Petition' : isApp ? 'Appeal' : 'Special Leave Petition';
+    const vakalatnamaShortNoun = isApp ? 'appeal' : 'petition';
     const aorName = advocate.aorName || "[AoR Name]";
     const currentDate = format(new Date(), "dd.MM.yyyy");
     const currentYear = new Date().getFullYear();
 
-    const validPetitioners = projectData.petitioners.filter(p => p.name.trim() !== '');
+    const validPetitioners = (effPet as any[]).filter(p => (p?.name || '').trim() !== '');
 
     if (validPetitioners.length === 0) {
         return { success: false, message: "No petitioners found to generate Vakalatnama." };
     }
 
-    // The deponent may execute on behalf of a petitioner in a representative
-    // capacity (Authorised Representative / Pairokar / Legal Guardian / PoA
-    // Holder). deponent.role names the petitioner it attaches to ("… of the
-    // Petitioner" / "… of Petitioner No. 1") — both resolve to the first
-    // petitioner's vakalatnama; the others are executed by the petitioners
-    // themselves. When the role is plainly "Petitioner"/"Petitioner No. 1", the
-    // petitioner signs directly (unchanged behaviour).
-    const depRole = projectData.deponent?.role || '';
+    const depRole = (projectData.deponent?.role || '').trim();
     const depName = projectData.deponent?.name?.trim() || '';
-    const isRepRole = !!depRole && depRole !== 'Petitioner' && depRole !== 'Petitioner No. 1';
+    const isDirectPartyRole = /^(petitioner|appellant|applicant)(\s+no\.?\s*1)?$/i.test(depRole);
+    const isRepRole = !!depRole && !isDirectPartyRole;
     // Executant for a given petitioner index: name + descriptor used both in the
     // opening ("I, <name>, <descriptor> …") and the signature block.
     const executantFor = (index: number, petitionerName: string, petitionerPosition: string) => {
@@ -3231,7 +3245,7 @@ export async function generateVakalatnamaDocx(projectData: DraftoProject) {
         // Authorised Representative of the Petitioner…>, hereby appoint…"; a
         // petitioner reads "I, <name>, Petitioner No. N in this SLP, hereby…".
         const openingIntro = `I, ${executant.name}, ${executant.descriptor}, hereby appoint and retain `;
-        const openingClose = `, Advocate on Record of the Supreme Court, to act and appear for me in this petition and, on my behalf, to conduct and prosecute the same and all proceedings that may be taken in respect of any application connected with the same or any decree/order passed therein, including proceedings in taxation and application for review, to file and obtain return of documents, and to deposit and receive money on my behalf in the said petition and in any application for review, and to represent me and to take all necessary steps on my behalf in the above matter. I agree to ratify all acts done by the aforesaid Advocate in pursuance of this authority.`;
+        const openingClose = `, Advocate on Record of the Supreme Court, to act and appear for me in this ${vakalatnamaShortNoun} and, on my behalf, to conduct and prosecute the same and all proceedings that may be taken in respect of any application connected with the same or any decree/order passed therein, including proceedings in taxation and application for review, to file and obtain return of documents, and to deposit and receive money on my behalf in the said ${vakalatnamaShortNoun} and in any application for review, and to represent me and to take all necessary steps on my behalf in the above matter. I agree to ratify all acts done by the aforesaid Advocate in pursuance of this authority.`;
         // Signature label: representative shows "<rep name> (<capacity>)"; a
         // petitioner shows "<name> (Petitioner No. N)".
         const signatureLabel = executant.onBehalf
@@ -3258,8 +3272,8 @@ export async function generateVakalatnamaDocx(projectData: DraftoProject) {
             }),
             new Paragraph({ text: "", style: "VakaNormal" }),
             ...createPartiesHeader(petHeader, resHeader, g.baseNoun, { multiPet: g.multiPet, multiRes: g.multiRes }).map(p => {
-                if (p instanceof Paragraph) {
-                    p.properties.style = "VakaNormal";
+                if (p instanceof Paragraph && (p as any).properties) {
+                    (p as any).properties.style = "VakaNormal";
                 }
                 return p;
             }),
@@ -3307,7 +3321,7 @@ export async function generateVakalatnamaDocx(projectData: DraftoProject) {
                 style: "VakaNormal" 
             }),
             new Paragraph({ text: "", style: "VakaNormal" }),
-            new Paragraph({ text: "MEMO OF APPEARANCE", bold: true, alignment: AlignmentType.CENTER, style: "VakaNormal" }),
+            new Paragraph({ children: [smartTextRun({ text: "MEMO OF APPEARANCE", bold: true })], alignment: AlignmentType.CENTER, style: "VakaNormal" }),
             new Paragraph({ text: "To,", style: "VakaNormal" }),
             new Paragraph({ text: "    The Registrar,", style: "VakaNormal" }),
             new Paragraph({ text: "    Supreme Court of India", style: "VakaNormal" }),
@@ -3357,13 +3371,16 @@ export async function generateVakalatnamaDocx(projectData: DraftoProject) {
     return { success: true, docx: b64string, fileName: `Vakalatnama.docx` };
 }
 
-export async function generateAffidavitsDocx(projectData: DraftoProject) {
+export async function generateAffidavitsDocx(rawProjectData: DraftoProject) {
+    const projectData = syncDerivedStandardIas(rawProjectData);
     // Same affidavit, named for the document it supports.
     const affidavitDocNoun = isAppeal(projectData.courtType) ? 'Appeal' : 'Special Leave Petition';
     const affidavitBodyNoun = isAppeal(projectData.courtType) ? 'Appeal' : 'petition for Special Leave to Appeal';
-    const { deponent, petitioners, caseType } = projectData;
-    const petHeader = getPartyHeader(projectData.petitioners);
-    const resHeader = getPartyHeader(projectData.respondents);
+    const { deponent, caseType } = projectData;
+    const { petitioners: effPet, respondents: effRes } = getEffectiveParties(projectData);
+    const petitioners = effPet as any[];
+    const petHeader = getPartyHeader(effPet as any);
+    const resHeader = getPartyHeader(effRes as any);
     const ioText = ` ${calculateIoText(projectData)}`;
     const allAnnexures = annexureRowsOf(projectData).flatMap(lod => lod.annexures || []);
     const nonAdAnnexures = allAnnexures.filter(annex => !annex.isAdditionalDocument);
@@ -3734,7 +3751,7 @@ export async function generatePdf(formData: FormData, signal?: AbortSignal, onPr
         return { success: false, message: "File metadata or project data is missing." };
     }
     const fileMetas: {id: string, label: string, useSystem: boolean, fileName?: string}[] = JSON.parse(fileMetasString);
-    const projectData: DraftoProject = JSON.parse(projectDataString);
+    const projectData: DraftoProject = syncDerivedStandardIas(JSON.parse(projectDataString));
     const isScWp = isScWpFamily(projectData.courtType);
 
     // Parse settings (with defaults if not provided)
@@ -4372,7 +4389,7 @@ export async function generatePdf(formData: FormData, signal?: AbortSignal, onPr
                         docPageCounts.set(meta.id, {
                             id: meta.id,
                             pageCount: pdf.getPageCount() + extraVakPages,
-                            shouldCombineWithNext: pairedWithNext(meta.id, fileMetas),
+                            shouldCombineWithNext: pairedWithNext(meta.id, fileMetas) || isMainWithAffidavitNext(meta.id, fileMetas),
                         });
                         continue;
                     }
@@ -4383,7 +4400,7 @@ export async function generatePdf(formData: FormData, signal?: AbortSignal, onPr
                     docPageCounts.set(meta.id, {
                         id: meta.id,
                         pageCount: 1,
-                        shouldCombineWithNext: pairedWithNext(meta.id, fileMetas),
+                        shouldCombineWithNext: pairedWithNext(meta.id, fileMetas) || isMainWithAffidavitNext(meta.id, fileMetas),
                     });
                     continue;
                 }
@@ -4487,10 +4504,8 @@ export async function generatePdf(formData: FormData, signal?: AbortSignal, onPr
                     pass1PdfCache.set(job.meta.id, pdf);
                 }
 
-                let shouldCombine = false;
-                if (job.meta.id === 'slp' || (job.meta.id.startsWith('ia_') && !job.meta.id.startsWith('ia_affidavit_'))) {
-                    shouldCombine = true; // SLP and IA will combine with their affidavits
-                } else if (job.meta.id.startsWith('annexure_')) {
+                let shouldCombine = isMainWithAffidavitNext(job.meta.id, fileMetas);
+                if (!shouldCombine && job.meta.id.startsWith('annexure_')) {
                     shouldCombine = pairedWithNext(job.meta.id, fileMetas);
                 }
 

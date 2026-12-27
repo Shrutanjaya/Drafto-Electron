@@ -1,4 +1,5 @@
-import { ShieldAlert } from 'lucide-react';
+import { useState } from 'react';
+import { RefreshCw, ShieldAlert } from 'lucide-react';
 import { useAuthContext } from '@/providers/auth-provider';
 import { Button } from '@/components/ui/button';
 import { ManageDevices } from '@/components/auth/manage-devices';
@@ -6,10 +7,20 @@ import { ManageDevices } from '@/components/auth/manage-devices';
 /**
  * Shown when the user is authenticated but every device seat is taken. They can
  * free a seat by signing out one of their other devices right here — the
- * real-time listener then auto-admits this device — or sign out entirely.
+ * real-time listener then auto-admits this device — or click Retry / sign out.
  */
 export function DeviceLimitScreen() {
-  const { deviceLimit, signOut } = useAuthContext();
+  const { deviceLimit, signOut, retryDeviceRegistration } = useAuthContext();
+  const [retrying, setRetrying] = useState(false);
+
+  const handleRetry = async () => {
+    setRetrying(true);
+    try {
+      await retryDeviceRegistration();
+    } finally {
+      setRetrying(false);
+    }
+  };
 
   return (
     <div className="min-h-screen flex items-center justify-center bg-background p-4">
@@ -33,9 +44,13 @@ export function DeviceLimitScreen() {
 
         <ManageDevices />
 
-        <div className="flex justify-between pt-2">
+        <div className="flex items-center justify-between pt-2">
           <Button variant="ghost" size="sm" onClick={signOut}>
             Sign out of this account
+          </Button>
+          <Button variant="outline" size="sm" onClick={handleRetry} disabled={retrying}>
+            <RefreshCw className={`h-3.5 w-3.5 mr-1.5 ${retrying ? 'animate-spin' : ''}`} />
+            {retrying ? 'Checking…' : 'Retry'}
           </Button>
         </div>
       </div>

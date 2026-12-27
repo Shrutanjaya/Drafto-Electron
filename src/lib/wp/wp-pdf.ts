@@ -300,14 +300,30 @@ export async function generateWpPdf(
       await genItem(generateWpAffidavit, "affidavit", "Affidavit");
     }
 
-    // Helper to find matching annexure in the alternate table if file not found in current annex
+    // Helper to find matching annexure across both wp.factsRows and listOfDates,
+    // preferring whichever record actually carries attached PDF file(s).
+    const hasAnyAnnexFile = (x: any) =>
+      Boolean(
+        x?.file ||
+        x?.filePath ||
+        x?.typedOrTranslatedFile ||
+        x?.typedOrTranslatedFilePath ||
+        (Array.isArray(x?.collyDocuments) && x.collyDocuments.some((c: any) => c?.file || c?.filePath))
+      );
     const findMatchingAnnex = (annexId: string) => {
-      const allRows = [...(project.listOfDates || []), ...((project.wp as any)?.factsRows || [])];
-      for (const r of allRows) {
+      const pools = [
+        ...((project.wp as any)?.factsRows || []),
+        ...(project.listOfDates || []),
+      ];
+      let firstMatch: any = null;
+      for (const r of pools) {
         const found = (r.annexures || []).find((a: any) => a.id === annexId);
-        if (found) return found;
+        if (found) {
+          if (hasAnyAnnexFile(found)) return found;
+          if (!firstMatch) firstMatch = found;
+        }
       }
-      return null;
+      return firstMatch;
     };
 
     // Annexures (impugned-order first). Colly annexures are assembled from their

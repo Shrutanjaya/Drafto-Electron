@@ -12,8 +12,10 @@ import {
   createWithTable,
   isLodRowNonEmpty,
   computeCoverPageSpacing,
+  safeFormatDate,
   type CoverPageSpacing,
 } from "@/lib/docx-helpers";
+import { syncDerivedStandardIas } from "@/lib/ia-list-utils";
 import { getPartyGrammar } from "@/lib/party-grammar";
 import { parseHtml, setDocxExportContext, buildDocxExportContext, type ListGeom } from "@/lib/html-to-docx";
 import { cascadeFor, enumLabel, type EnumStyle } from "@/lib/wp/wp-numbering";
@@ -211,7 +213,7 @@ export function applyScWpFactsCascade(numbering: any[], style: EnumStyle = "lowe
   }
 }
 
-export const createScWpHeader = (caseType: string, coverSpacing?: CoverPageSpacing) => {
+export const createScWpHeader = (caseType: string, coverSpacing?: CoverPageSpacing, isPilDoc = false) => {
   const currentYear = new Date().getFullYear();
   const f = getScWpOutputFormatting();
   const headerSize = coverSpacing ? coverSpacing.sizeHalfPt : Math.round(f.sizePt * 2);
@@ -240,7 +242,7 @@ export const createScWpHeader = (caseType: string, coverSpacing?: CoverPageSpaci
         spacing: { line: lineSpacing, after: afterNormal },
         children: [
           smartTextRun({
-            text: "[S.C.R., Order XXXVIII Rule 1(1)]",
+            text: isPilDoc ? "[S.C.R., Order XXXVIII Rule 12]" : "[S.C.R., Order XXXVIII Rule 1(1)]",
             size: headerSize,
           }),
         ],
@@ -265,7 +267,9 @@ export const createScWpHeader = (caseType: string, coverSpacing?: CoverPageSpaci
       spacing: { line: lineSpacing, after: afterNormal },
       children: [
         smartTextRun({
-          text: `Writ Petition (${caseType === "Criminal" ? "Crl." : "Civil"}) No. _______ of ${currentYear}`,
+          text: isPilDoc
+            ? `Writ Petition (Civil) (PIL) No. _______ of ${currentYear}`
+            : `Writ Petition (${caseType === "Criminal" ? "Crl." : "Civil"}) No. _______ of ${currentYear}`,
           bold: true,
           size: headerSize,
         }),
@@ -287,7 +291,7 @@ export const createScWpHeader = (caseType: string, coverSpacing?: CoverPageSpaci
   return paragraphs;
 };
 
-export const createScWpIaHeader = (caseType: string) => {
+export const createScWpIaHeader = (caseType: string, isPilDoc = false) => {
   const currentYear = new Date().getFullYear();
   const iaLabel = caseType === "Criminal" ? "Crl. M.P. No." : "I.A. No.";
   const f = getScWpOutputFormatting();
@@ -327,7 +331,9 @@ export const createScWpIaHeader = (caseType: string) => {
       spacing: { line: 240, after: 240 },
       children: [
         smartTextRun({
-          text: `Writ Petition (${caseType === "Criminal" ? "Crl." : "Civil"}) No. _______ of ${currentYear}`,
+          text: isPilDoc
+            ? `Writ Petition (Civil) (PIL) No. _______ of ${currentYear}`
+            : `Writ Petition (${caseType === "Criminal" ? "Crl." : "Civil"}) No. _______ of ${currentYear}`,
           bold: true,
           size: headerSize,
         }),
@@ -336,7 +342,8 @@ export const createScWpIaHeader = (caseType: string) => {
   ];
 };
 
-export function getScWpIaList(projectData: DraftoProject): { id: string; title: string; prefix: string }[] {
+export function getScWpIaList(rawProjectData: DraftoProject): { id: string; title: string; prefix: string }[] {
+  const projectData = syncDerivedStandardIas(rawProjectData);
   const list: { id: string; title: string; prefix: string }[] = [];
   const year = new Date().getFullYear();
   const iaPrefix = projectData.caseType === "Civil" ? `IA ____/${year}` : `Crl. MP ___/${year}`;
@@ -554,11 +561,12 @@ function buildScWpMasterIndexTableRows(
 
 // ─── Cover Page and Index (CI) for SC WP ────────────────────────────────────
 export async function generateScWpCiDocx(
-  projectData: DraftoProject,
+  rawProjectData: DraftoProject,
   pageRanges?: Map<number, string>,
   volumeOptions?: any,
   optionalDocIds?: Set<string>
 ) {
+  const projectData = syncDerivedStandardIas(rawProjectData);
   const petHeader = getPartyHeader(projectData.petitioners);
   const resHeader = getPartyHeader(projectData.respondents);
   const iaList = getScWpIaList(projectData);
@@ -847,7 +855,7 @@ function createRecordOfProceedings(): (Paragraph | Table)[] {
         // 1. Cover Page
         ...sectionBase,
         children: [
-          ...createScWpHeader(projectData.caseType, coverSpacing),
+          ...createScWpHeader(projectData.caseType, coverSpacing, isPil(projectData.courtType)),
           ...createPartiesHeader(petHeader, resHeader, g.baseNoun, { multiPet: g.multiPet, multiRes: g.multiRes, coverSpacing }),
           ...(!vo || vo.volumeNum === 1 ? createWithTable(iaList, false, coverSpacing) : []),
           ...beforePaperbook,
@@ -1013,7 +1021,7 @@ export async function generateScWpPetitionDocx(
   });
 
   // 1. Header
-  const headerParagraphs = createScWpHeader(projectData.caseType);
+  const headerParagraphs = createScWpHeader(projectData.caseType, undefined, isPil(projectData.courtType));
 
   // 2. 3-column Memo of Parties table (identical to High Court WP)
   const partyPosition = (role: "Petitioner" | "Respondent", index: number, total: number, isProforma?: boolean) => {
@@ -1249,7 +1257,17 @@ export async function generateScWpPetitionDocx(
       indent: { size: 720, type: WidthType.DXA },
     });
 
-    const injuryHtml = (projectData.pil?.injuryToPublic || "").replace(/<[^>]+>/g, "").trim();
+    const injuryHtml = (projectData.pil?.injuryToPublic || "")
+      .replace(/<\/(p|div|li|br|h[1-6])>/gi, " ")
+      .replace(/<[^>]+>/g, " ")
+      .replace(/&nbsp;/gi, " ")
+      .replace(/&amp;/gi, "&")
+      .replace(/&lt;/gi, "<")
+      .replace(/&gt;/gi, ">")
+      .replace(/&quot;/gi, '"')
+      .replace(/&#39;|&apos;/gi, "'")
+      .replace(/\s+/g, " ")
+      .trim();
 
     pilParagraphs.push(
       new Paragraph({
@@ -1277,7 +1295,7 @@ export async function generateScWpPetitionDocx(
           smartTextRun({
             text: isMultiple
               ? "The Petitioners declare that they have no personal interest in the present matter, and this petition is geared solely towards public interest."
-              : "The Petitioner declares that he has no personal interest in the present matter, and this petition is geared solely towards public interest.",
+              : "The Petitioner declares that the Petitioner has no personal interest in the present matter, and this petition is geared solely towards public interest.",
             size: pilSize,
           }),
         ],
@@ -1301,7 +1319,7 @@ export async function generateScWpPetitionDocx(
           smartTextRun({
             text: isMultiple
               ? "The Petitioners declare that they have no personal gain, private motive or oblique reasons in filing this PIL."
-              : "The Petitioner declares that he has no personal gain, private motive or oblique reasons in filing this PIL.",
+              : "The Petitioner declares that the Petitioner has no personal gain, private motive or oblique reasons in filing this PIL.",
             size: pilSize,
           }),
         ],
@@ -1440,14 +1458,14 @@ export async function generateScWpPetitionDocx(
           children: [
             new TableCell({
               children: [
-                ...(advocate.wantsSettledBy ? [new Paragraph({ text: `Settled on: ${advocate.settledByDate ? format(new Date(advocate.settledByDate), "dd.MM.yyyy") : ""}`, spacing: paraSpacing })] : []),
+                ...(advocate.wantsSettledBy ? [new Paragraph({ text: `Settled on: ${safeFormatDate(advocate.settledByDate)}`, spacing: paraSpacing })] : []),
                 ...(advocate.wantsSettledBy ? [new Paragraph({ text: `Settled by: ${advocate.settledByName}`, spacing: paraSpacing })] : []),
               ],
               borders: noBorders,
             }),
             new TableCell({
               children: [
-                ...(advocate.wantsDrawnBy ? [new Paragraph({ text: `Drawn on: ${advocate.drawnByDate ? format(new Date(advocate.drawnByDate), "dd.MM.yyyy") : ""}`, alignment: AlignmentType.RIGHT, spacing: paraSpacing })] : []),
+                ...(advocate.wantsDrawnBy ? [new Paragraph({ text: `Drawn on: ${safeFormatDate(advocate.drawnByDate)}`, alignment: AlignmentType.RIGHT, spacing: paraSpacing })] : []),
                 ...(advocate.wantsDrawnBy ? [new Paragraph({ text: `Drawn by: ${advocate.drawnByName}`, alignment: AlignmentType.RIGHT, spacing: paraSpacing })] : []),
               ],
               borders: noBorders,
@@ -1538,8 +1556,9 @@ export async function generateScWpAffidavitsDocx(projectData: DraftoProject) {
   const deponentIntro = `I, ${deponent?.name || "[Name]"}, ${deponent?.relationship || "son of"} ${deponent?.fatherName || "[Father/Husband Name]"}, aged ${deponent?.age || "__"} years, resident of ${deponent?.address || "[Address]"}${presentlyAtPart}, do hereby solemnly state and affirm as under:`;
 
   // 1. Writ Petition Affidavit
+  const isPilAff = isPil(projectData.courtType);
   const wpAffidavitChildren = [
-    ...createScWpHeader(caseType),
+    ...createScWpHeader(caseType, undefined, isPilAff),
     new Paragraph(""),
     ...createPartiesHeader(petHeader, resHeader, g.baseNoun, { multiPet: g.multiPet, multiRes: g.multiRes }),
     new Paragraph({ children: [smartTextRun({ text: "AFFIDAVIT", bold: true })], alignment: AlignmentType.CENTER }),
@@ -1577,7 +1596,7 @@ export async function generateScWpAffidavitsDocx(projectData: DraftoProject) {
   const iaList = getScWpIaList(projectData);
   iaList.forEach((ia) => {
     const iaAffidavitChildren = [
-      ...createScWpIaHeader(caseType),
+      ...createScWpIaHeader(caseType, isPilAff),
       new Paragraph(""),
       ...createPartiesHeader(petHeader, resHeader, g.baseNoun, { multiPet: g.multiPet, multiRes: g.multiRes }),
       new Paragraph({ children: [smartTextRun({ text: "AFFIDAVIT", bold: true })], alignment: AlignmentType.CENTER }),
@@ -1673,7 +1692,7 @@ export async function generateScWpFilingMemoDocx(projectData: DraftoProject, inc
     sections: [{
       properties: { page: { margin: getScWpMargins() } },
       children: [
-        ...createScWpHeader(projectData.caseType),
+        ...createScWpHeader(projectData.caseType, undefined, isPil(projectData.courtType)),
         ...createPartiesHeader(petHeader, resHeader, g.baseNoun, { multiPet: g.multiPet, multiRes: g.multiRes }),
         new Paragraph({ children: [smartTextRun({ text: "FILING MEMO", bold: true })], alignment: AlignmentType.CENTER }),
         new Table({
@@ -1703,12 +1722,13 @@ export async function generateScWpFilingMemoDocx(projectData: DraftoProject, inc
 
 // ─── Individual IA DOCX for SC WP ───────────────────────────────────────────
 export async function generateScWpIaDocx(
-  projectData: DraftoProject,
+  rawProjectData: DraftoProject,
   iaIdentifier: string,
   customText?: string,
   iaAnnexurePageRanges?: Map<string, { start: number; end: number }>,
   includeSignature = false
 ) {
+  const projectData = syncDerivedStandardIas(rawProjectData);
   const qSettings = getScWpQuoteSettings();
   const scWpF = getScWpOutputFormatting();
   setDocxExportContext({
@@ -1757,7 +1777,8 @@ export async function generateScWpIaDocx(
 
   newListSegment();
 
-  let prayerParagraphs: Paragraph[] = [];
+  let prayerItems: (Paragraph | Table)[][] = [];
+  let hasUserResidualPrayer = false;
   let iaTitle = "";
   let customTextParagraphs: (Paragraph | Table)[] = [];
 
@@ -1811,7 +1832,7 @@ export async function generateScWpIaDocx(
     }
 
     const customPrayer = `Grant exemption to the ${g.Pet} from filing official translation of ${translatedListText}; and`;
-    prayerParagraphs.push(new Paragraph({ children: [smartTextRun(customPrayer)], style: "Normal" }));
+    prayerItems.push([new Paragraph({ children: [smartTextRun(customPrayer)], style: "Normal" })]);
 
     const otReason = (projectData.standardIas?.exemptionOfficialTranslation?.reason || "").trim();
     const otReasonClause = otReason ? ` ${otReason}` : ` ${translatedListText}`;
@@ -1883,14 +1904,20 @@ export async function generateScWpIaDocx(
       ];
       newListSegment();
 
-      (customIa.prayers || [])
-        .filter(p => p.particulars && p.particulars.trim() !== "")
-        .forEach(p => {
-          let prayerText = p.particulars.trim();
-          prayerText = prayerText.replace(/[;.\s]+$/, "");
-          prayerText += "; and";
-          prayerParagraphs.push(new Paragraph({ children: [smartTextRun(prayerText)], style: "Normal" }));
-        });
+      const validPrayers = (customIa.prayers || []).filter(
+        p => p.particulars && p.particulars.replace(/<[^>]+>/g, "").trim() !== ""
+      );
+      validPrayers.forEach((p, idx) => {
+        const plain = p.particulars.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+        if (idx === validPrayers.length - 1 && /^pass\s+(any\s+)?(such\s+)?other\b/i.test(plain)) {
+          hasUserResidualPrayer = true;
+        }
+        const { paragraphs, numbering } = parseHtml(p.particulars);
+        if (numbering.length > 0) allNumberingConfigs.push(...numbering);
+        if (paragraphs.length > 0) {
+          prayerItems.push(paragraphs);
+        }
+      });
     }
   }
 
@@ -1899,7 +1926,7 @@ export async function generateScWpIaDocx(
     ...listSegments.map(seg => makeIaListConfig(seg.reference, seg.start)),
   ];
 
-  const prayerTableRows = prayerParagraphs.map((p, index) => new TableRow({
+  const prayerTableRows = prayerItems.map((children, index) => new TableRow({
     children: [
       new TableCell({
         children: [new Paragraph({ text: `${getAlphabeticalLabel(index).toLowerCase()}.`, style: "Normal" })],
@@ -1907,26 +1934,28 @@ export async function generateScWpIaDocx(
         width: { size: 8, type: WidthType.PERCENTAGE },
       }),
       new TableCell({
-        children: [p],
+        children,
         borders: noBorders,
         width: { size: 92, type: WidthType.PERCENTAGE },
       }),
     ],
   }));
 
-  // Residual prayer
-  prayerTableRows.push(new TableRow({
-    children: [
-      new TableCell({
-        children: [new Paragraph({ text: `${getAlphabeticalLabel(prayerTableRows.length).toLowerCase()}.`, style: "Normal" })],
-        borders: noBorders,
-      }),
-      new TableCell({
-        children: [new Paragraph({ children: [smartTextRun("Pass any such other or further order(s) as this Hon'ble Court may deem fit in the facts and circumstances of this case.")], style: "Normal" })],
-        borders: noBorders,
-      }),
-    ],
-  }));
+  // Residual prayer (skip if custom IA already ends with a residuary prayer)
+  if (!hasUserResidualPrayer) {
+    prayerTableRows.push(new TableRow({
+      children: [
+        new TableCell({
+          children: [new Paragraph({ text: `${getAlphabeticalLabel(prayerTableRows.length).toLowerCase()}.`, style: "Normal" })],
+          borders: noBorders,
+        }),
+        new TableCell({
+          children: [new Paragraph({ children: [smartTextRun("Pass any such other or further order(s) as this Hon'ble Court may deem fit in the facts and circumstances of this case.")], style: "Normal" })],
+          borders: noBorders,
+        }),
+      ],
+    }));
+  }
 
   const prayerTable = new Table({
     width: { size: 91.66, type: WidthType.PERCENTAGE },
@@ -1942,7 +1971,7 @@ export async function generateScWpIaDocx(
     sections: [{
       properties: { page: { margin: getScWpMargins() } },
       children: [
-        ...createScWpIaHeader(projectData.caseType),
+        ...createScWpIaHeader(projectData.caseType, isPilDoc),
         ...createPartiesHeader(petHeader, resHeader, g.baseNoun, { multiPet: g.multiPet, multiRes: g.multiRes }),
         new Paragraph({ alignment: AlignmentType.CENTER, children: [smartTextRun({ text: iaTitle.toUpperCase(), bold: true })] }),
         new Paragraph({

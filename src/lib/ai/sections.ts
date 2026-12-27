@@ -509,6 +509,8 @@ const REGISTRY: Record<DraftMode, Section[]> = {
   SLP: SLP_SECTIONS,
   WritPetitionDHC: WP_SECTIONS,
   OriginalApplicationCAT: OA_SECTIONS,
+  CustomCourt: WP_SECTIONS,
+  ExistingMatterFiling: WP_SECTIONS,
 };
 
 export function sectionsFor(mode: DraftMode): Section[] {

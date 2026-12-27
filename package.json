@@ -1,6 +1,6 @@
 {
   "name": "drafto-slp",
-  "version": "3.2.0",
+  "version": "3.2.1",
   "private": true,
   "author": "Quindoph Legal Solutions Pvt. Ltd.",
   "description": "DraftoSLP – Supreme Court petition drafting tool",
@@ -11,7 +11,7 @@
     "typecheck": "tsc -b",
     "electron:dev": "concurrently \"vite\" \"wait-on http://localhost:5173 && electron .\"",
     "electron:build": "npm run build && electron-builder --publish never",
-    "dist:win": "electron-builder --win --publish never",
+    "dist:win": "npm run build && electron-builder --win --publish never",
     "dist:mac": "npm run build && electron-builder --mac --publish never",
     "preview": "vite preview"
   },
@@ -195,6 +195,18 @@
           "name": "Drafto CAT Original Application",
           "description": "Drafto CAT Original Application File",
           "icon": "build/icon.ico"
+        },
+        {
+          "ext": "custom",
+          "name": "Drafto Custom Court Draft",
+          "description": "Drafto Custom Court Document File",
+          "icon": "build/icon.ico"
+        },
+        {
+          "ext": "filing",
+          "name": "Drafto Existing Matter Filing",
+          "description": "Drafto Subsequent Filing File",
+          "icon": "build/icon.ico"
         }
       ]
     },
@@ -266,7 +278,9 @@
               "scwp",
               "scpil",
               "dhcwp",
-              "catoa"
+              "catoa",
+              "custom",
+              "filing"
             ],
             "CFBundleTypeRole": "Editor"
           }

@@ -4541,7 +4541,7 @@ function SettingsDialogModal({
                         </button>
                       </TooltipTrigger>
                       <TooltipContent side="top" align="end" className="max-w-sm text-[11px] leading-relaxed">
-                        By using Mayur AI, you agree that you are fully responsible for all AI-generated content and shall independently verify everything before filing. Neither the developer nor Quindoph Legal Solutions Pvt. Ltd. is liable for AI output. Your API keys and MCP bridge tokens remain encrypted locally on your device and are never transmitted to Drafto or Quindoph.
+                        By using Mayur AI or MCP, you agree that you are solely responsible for all AI-generated content and shall independently verify everything before filing. Neither the developer nor Quindoph Legal Solutions Pvt. Ltd. is liable for AI output. API keys are stored locally using OS keychain encryption when available, and the local MCP bridge uses a localhost-only per-session bearer token on your device — neither is ever transmitted to Drafto or Quindoph.
                       </TooltipContent>
                     </Tooltip>
                   </TooltipProvider>

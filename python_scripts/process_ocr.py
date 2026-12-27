@@ -162,12 +162,31 @@ def process_ocr(input_pdf, output_pdf, compress=False, compress_only=False):
             if links:
                 page_links[pno] = links
 
-        # Classify pages: native vector pages (>= 30 chars of text) vs scanned pages
+        # Classify pages: native vector pages vs scanned pages.
+        # Scanned annexures often carry Drafto's native page number / "TRUE COPY"
+        # stamp (30-150 chars of text) over a full-page raster scan, so check both
+        # bare-text length AND full-page raster coverage with short overlay text.
         scanned_indices = []
+        orig_page_rects = {}
         for pno in range(total_pages):
-            txt = doc[pno].get_text("text").strip()
-            if len(txt) < 30:
+            page = doc[pno]
+            txt = page.get_text("text").strip()
+            is_scanned = len(txt) < 30
+            if not is_scanned and len(txt) < 180:
+                page_area = max(1.0, page.rect.width * page.rect.height)
+                try:
+                    for info in page.get_image_info(xrefs=False):
+                        bbox = info.get("bbox")
+                        if bbox and len(bbox) == 4:
+                            img_area = max(0.0, (bbox[2] - bbox[0]) * (bbox[3] - bbox[1]))
+                            if img_area / page_area >= 0.55:
+                                is_scanned = True
+                                break
+                except Exception:
+                    pass
+            if is_scanned:
                 scanned_indices.append(pno)
+                orig_page_rects[pno] = (page.rect.width, page.rect.height)
 
         skipped_vector = total_pages - len(scanned_indices)
         scanned_count = len(scanned_indices)
@@ -189,11 +208,18 @@ def process_ocr(input_pdf, output_pdf, compress=False, compress_only=False):
 
         # Pre-render PNG bytes for scanned pages on the main thread (PyMuPDF Doc
         # is not thread-safe across threads), then run Tesseract in parallel!
-        mat = fitz.Matrix(200 / 72, 200 / 72)
+        OCR_DPI = 200
+        mat = fitz.Matrix(OCR_DPI / 72, OCR_DPI / 72)
 
         def _ocr_single_page(pno, png_bytes):
             img = Image.open(io.BytesIO(png_bytes))
-            pdf_bytes = pytesseract.image_to_pdf_or_hocr(img, extension="pdf", lang="eng")
+            img.info["dpi"] = (OCR_DPI, OCR_DPI)
+            pdf_bytes = pytesseract.image_to_pdf_or_hocr(
+                img,
+                extension="pdf",
+                lang="eng",
+                config=f"--dpi {OCR_DPI}",
+            )
             return pno, pdf_bytes
 
         ocr_results = {}
@@ -210,6 +236,10 @@ def process_ocr(input_pdf, output_pdf, compress=False, compress_only=False):
             for pno in batch:
                 try:
                     pix = doc[pno].get_pixmap(matrix=mat, colorspace=fitz.csRGB)
+                    # Stamp explicit 200 DPI metadata onto PNG so Tesseract preserves
+                    # exact original A4/Legal page dimensions instead of inflating to A2.
+                    if hasattr(pix, "set_dpi"):
+                        pix.set_dpi(OCR_DPI, OCR_DPI)
                     rendered.append((pno, pix.tobytes("png")))
                 except Exception as render_err:
                     print(f"  Warning: Render failed on page {pno + 1}: {render_err}", flush=True)
@@ -223,6 +253,19 @@ def process_ocr(input_pdf, output_pdf, compress=False, compress_only=False):
                     pno = futures[fut]
                     try:
                         idx, pdf_bytes = fut.result()
+                        # Guard page dimensions against original page MediaBox
+                        orig_w, orig_h = orig_page_rects.get(idx, (0, 0))
+                        if orig_w > 0 and orig_h > 0:
+                            chk = fitz.open(stream=pdf_bytes, filetype="pdf")
+                            if len(chk) > 0:
+                                cw, ch = chk[0].rect.width, chk[0].rect.height
+                                if abs(cw - orig_w) > 3.0 or abs(ch - orig_h) > 3.0:
+                                    norm = fitz.open()
+                                    np = norm.new_page(width=orig_w, height=orig_h)
+                                    np.show_pdf_page(fitz.Rect(0, 0, orig_w, orig_h), chk, 0)
+                                    pdf_bytes = norm.tobytes()
+                                    norm.close()
+                            chk.close()
                         ocr_results[idx] = pdf_bytes
                     except Exception as page_err:
                         print(f"  Warning: OCR failed on page {pno + 1}, keeping original: {page_err}", flush=True)
@@ -254,7 +297,9 @@ def process_ocr(input_pdf, output_pdf, compress=False, compress_only=False):
         if failed_pages:
             print(f"  Note: {len(failed_pages)} page(s) kept without OCR text: {failed_pages[:10]}", flush=True)
 
-        # Restore bookmarks & internal GoTo links via PyMuPDF
+        # Restore bookmarks & internal GoTo links via PyMuPDF.
+        # Unconditionally replace stale pikepdf links on linked pages so Index
+        # GoTo targets pointing to OCR-replaced pages stay clickable.
         if toc or page_links:
             try:
                 out_doc = fitz.open(output_pdf)
@@ -262,13 +307,16 @@ def process_ocr(input_pdf, output_pdf, compress=False, compress_only=False):
                     out_doc.set_toc(toc)
                 for pno, links in page_links.items():
                     if pno < len(out_doc):
-                        # Only re-add if pikepdf stripped links on that page
-                        if not out_doc[pno].get_links():
-                            for lnk in links:
-                                try:
-                                    out_doc[pno].insert_link(lnk)
-                                except Exception:
-                                    pass
+                        for existing in out_doc[pno].get_links():
+                            try:
+                                out_doc[pno].delete_link(existing)
+                            except Exception:
+                                pass
+                        for lnk in links:
+                            try:
+                                out_doc[pno].insert_link(lnk)
+                            except Exception:
+                                pass
                 tmp_output = output_pdf + ".tmp.pdf"
                 out_doc.save(tmp_output, garbage=3, deflate=True)
                 out_doc.close()

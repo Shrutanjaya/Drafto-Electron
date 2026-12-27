@@ -16,27 +16,21 @@ export function createLazyDiskFile(filePath: string, fileName?: string): File {
   Object.defineProperty(file, "path", { value: filePath, writable: false, configurable: true });
   Object.defineProperty(file, "__draftoLazy", { value: true, enumerable: false });
 
-  let pendingBuf: Promise<ArrayBuffer> | null = null;
+  // Always read fresh bytes on demand (no permanent in-RAM caching) so large
+  // paperbooks do not pin hundreds of MB of memory and edits to a PDF on disk
+  // are immediately reflected on export.
   file.arrayBuffer = async () => {
-    if (!pendingBuf) {
-      pendingBuf = (async () => {
-        if (!window.electron?.readFileByPath) {
-          throw new Error("Electron file reader is unavailable.");
-        }
-        const result = await window.electron.readFileByPath(filePath);
-        if (!result?.data) {
-          throw new Error(`Could not read file from disk: ${filePath}`);
-        }
-        const bin = atob(result.data);
-        const bytes = new Uint8Array(bin.length);
-        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-        return bytes.buffer;
-      })().catch((err) => {
-        pendingBuf = null; // allow retry on transient disk/OneDrive hiccup
-        throw err;
-      });
+    if (!window.electron?.readFileByPath) {
+      throw new Error("Electron file reader is unavailable.");
     }
-    return pendingBuf;
+    const result = await window.electron.readFileByPath(filePath);
+    if (!result?.data) {
+      throw new Error(`Could not read file from disk: ${filePath}`);
+    }
+    const bin = atob(result.data);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return bytes.buffer;
   };
 
   return file;
@@ -44,6 +38,40 @@ export function createLazyDiskFile(filePath: string, fileName?: string): File {
 
 export function isLazyDiskFile(file: unknown): file is File {
   return file instanceof File && Boolean((file as any).__draftoLazy);
+}
+
+/**
+ * Deep-clones a DraftoProject (or arbitrary state tree) while preserving
+ * `Date` instances, real `File`/`Blob` handles, AND Drafto's custom lazy disk
+ * `File` handles (whose `.path` and `.arrayBuffer` overrides would otherwise
+ * be stripped by `structuredClone` or wiped to `{}` by `JSON.stringify`).
+ */
+export function cloneProjectPreservingLazyFiles<T>(value: T): T {
+  if (value === null || value === undefined || typeof value !== "object") {
+    return value;
+  }
+  if (value instanceof Date) {
+    return new Date(value.getTime()) as unknown as T;
+  }
+  if (typeof File !== "undefined" && value instanceof File) {
+    if (isLazyDiskFile(value)) {
+      const fp = (value as File & { path?: string }).path;
+      if (fp) return createLazyDiskFile(fp, value.name) as unknown as T;
+    }
+    // Real user-picked File handles are immutable blobs — return the handle intact
+    return value;
+  }
+  if (typeof Blob !== "undefined" && value instanceof Blob) {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => cloneProjectPreservingLazyFiles(item)) as unknown as T;
+  }
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    out[k] = cloneProjectPreservingLazyFiles(v);
+  }
+  return out as T;
 }
 
 /**

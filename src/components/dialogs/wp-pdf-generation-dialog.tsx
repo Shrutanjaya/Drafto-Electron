@@ -601,15 +601,25 @@ export function WpPdfGenerationDialog({
   const annexureItems: PaperbookItem[] = [];
   const annexures = open ? wpAnnexureOrder(project as DraftoProject) : [];
 
-  const annexureRows: any[] = (project as any).wp?.factsRows?.some((r: any) => (r.annexures || []).length)
-    ? (project as any).wp.factsRows
-    : project.listOfDates || [];
-  const annexureBase = annexureRows === (project.listOfDates || []) ? "listOfDates" : "wp.factsRows";
+  // Search active annexureMode table first, falling back to the alternate table
+  // so an annexure added to LoD after Facts population never gets a dead upload button.
+  const isFactsAnnexMode = (project as any).wp?.annexureMode === "facts";
+  const primaryRows: any[] = isFactsAnnexMode ? ((project as any).wp?.factsRows || []) : (project.listOfDates || []);
+  const primaryBase = isFactsAnnexMode ? "wp.factsRows" : "listOfDates";
+  const secondaryRows: any[] = isFactsAnnexMode ? (project.listOfDates || []) : ((project as any).wp?.factsRows || []);
+  const secondaryBase = isFactsAnnexMode ? "listOfDates" : "wp.factsRows";
   const annexurePath = (id: string) => {
-    const rowIdx = annexureRows.findIndex((r: any) => (r.annexures || []).some((a: any) => a.id === id));
-    if (rowIdx < 0) return "";
-    const colIdx = (annexureRows[rowIdx].annexures || []).findIndex((a: any) => a.id === id);
-    return `${annexureBase}.${rowIdx}.annexures.${colIdx}`;
+    const pIdx = primaryRows.findIndex((r: any) => (r.annexures || []).some((a: any) => a.id === id));
+    if (pIdx >= 0) {
+      const colIdx = (primaryRows[pIdx].annexures || []).findIndex((a: any) => a.id === id);
+      return `${primaryBase}.${pIdx}.annexures.${colIdx}`;
+    }
+    const sIdx = secondaryRows.findIndex((r: any) => (r.annexures || []).some((a: any) => a.id === id));
+    if (sIdx >= 0) {
+      const colIdx = (secondaryRows[sIdx].annexures || []).findIndex((a: any) => a.id === id);
+      return `${secondaryBase}.${sIdx}.annexures.${colIdx}`;
+    }
+    return "";
   };
 
   annexures.forEach(({ annex, pNumber }) => {
@@ -1001,25 +1011,19 @@ export function WpPdfGenerationDialog({
       if (cancelledRef.current) return;
 
       const settings = getSettings();
-      let saved = false;
-      try {
-        if (typeof window !== "undefined" && window.electron?.savePdf) {
-          const savedPath = await window.electron.savePdf({
-            fileName: result.fileName,
-            content: finalPdf,
-            defaultPath: (settings as any).defaultPdfPath || undefined,
-          });
-          if (savedPath) {
-            saved = true;
-            toast({ title: "PDF Saved", description: savedPath });
-            window.electron.revealFilePath?.(savedPath);
-          }
+      if (typeof window !== "undefined" && window.electron?.savePdf) {
+        const savedPath = await window.electron.savePdf({
+          fileName: result.fileName,
+          content: finalPdf,
+          defaultPath: (settings as any).defaultPdfPath || undefined,
+        });
+        if (!savedPath) {
+          // User cancelled native Save dialog — do not fall back to browser download or count usage.
+          return;
         }
-      } catch {
-        /* fallback to browser download */
-      }
-
-      if (!saved) {
+        toast({ title: "PDF Saved", description: savedPath });
+        window.electron.revealFilePath?.(savedPath);
+      } else {
         const bytes = Uint8Array.from(atob(finalPdf), (c) => c.charCodeAt(0));
         saveAs(new Blob([bytes], { type: "application/pdf" }), result.fileName);
       }

@@ -53,13 +53,40 @@ export function currentDeviceId(): string {
   return generateDeviceId();
 }
 
+const DEVICE_LIMIT_CACHE_PREFIX = 'drafto-device-limit:';
+
+function readCachedDeviceLimit(uid: string): number | null {
+  try {
+    const raw = localStorage.getItem(DEVICE_LIMIT_CACHE_PREFIX + uid);
+    const n = raw ? Number(raw) : NaN;
+    return Number.isFinite(n) && n > 0 ? n : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedDeviceLimit(uid: string, limit: number): void {
+  try {
+    localStorage.setItem(DEVICE_LIMIT_CACHE_PREFIX + uid, String(limit));
+  } catch {
+    /* storage unavailable — non-fatal */
+  }
+}
+
 async function getDeviceLimit(uid: string): Promise<number> {
   try {
     const snap = await getDoc(doc(db, 'users', uid));
     const n = snap.exists() ? (snap.data().deviceLimit as number | undefined) : undefined;
-    return typeof n === 'number' && n > 0 ? n : DEFAULT_LIMIT;
-  } catch {
-    return DEFAULT_LIMIT;
+    const limit = typeof n === 'number' && n > 0 ? n : DEFAULT_LIMIT;
+    writeCachedDeviceLimit(uid, limit);
+    return limit;
+  } catch (err) {
+    // On transient Firestore failure, use the cached last-known limit instead of
+    // downgrading a 3/5-seat Chamber/Enterprise plan to 1 seat. If no cache
+    // exists, rethrow so the caller enters offline-grace instead of blocking.
+    const cached = readCachedDeviceLimit(uid);
+    if (cached !== null) return cached;
+    throw err;
   }
 }
 

@@ -37,6 +37,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { ToastAction } from "@/components/ui/toast";
 import { useToast } from "@/hooks/use-toast";
+import { cloneProjectPreservingLazyFiles } from "@/lib/utils/pick-file";
 import { getSettings, type AiProvider } from "@/components/dialogs/settings-dialog";
 import {
   executeMayurTask,
@@ -347,8 +348,8 @@ export function MayurProvider({ children }: { children: React.ReactNode }) {
       return;
     }
 
-    // Capture a full deep snapshot of the form for one-click Undo
-    const preRunSnapshot = JSON.parse(JSON.stringify(currentValues)) as DraftoProject;
+    // Capture a full deep snapshot preserving Date instances and lazy/real File handles for safe Undo
+    const preRunSnapshot = cloneProjectPreservingLazyFiles(currentValues) as DraftoProject;
 
     setRunningTask(true);
     setTaskError(null);
@@ -903,7 +904,7 @@ export function MayurProvider({ children }: { children: React.ReactNode }) {
                 {taskError.toLowerCase().includes("api key") && (
                   <div className="space-y-1.5 pt-1">
                     <p className="text-[11px] text-muted-foreground leading-relaxed">
-                      <strong className="text-foreground font-semibold">Tip:</strong> To use Mayur for free, get a free Gemini API key in 10 seconds from{" "}
+                      <strong className="text-foreground font-semibold">Tip:</strong> To test Mayur without upfront billing, you can obtain a Gemini API key from{" "}
                       <button
                         type="button"
                         onClick={() => {
@@ -915,7 +916,7 @@ export function MayurProvider({ children }: { children: React.ReactNode }) {
                       >
                         Google AI Studio (aistudio.google.com)
                       </button>{" "}
-                      using your regular Google/Gmail account — no credit card or billing details required.
+                      — <strong className="text-amber-700 dark:text-amber-400">Confidentiality notice:</strong> Google&apos;s free AI Studio tier may permit model training and human review of prompts. For privileged or confidential client matters, use a paid API tier (paid Gemini / Vertex AI, Anthropic Claude API, or OpenAI API).
                     </p>
                     <Button
                       type="button"

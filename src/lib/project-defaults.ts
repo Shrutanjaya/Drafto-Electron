@@ -206,8 +206,8 @@ export function newFilingFromProject(
     target.wp.petitionerSignatureH = source.wp.petitionerSignatureH || 0;
   }
   // Carry deponent only when filing on the same side (petitioner)
-  if (opts.filingSide === "petitioner" && source.affidavit?.deponentName) {
-    target.affidavit = { ...target.affidavit, ...source.affidavit };
+  if (opts.filingSide === "petitioner" && source.deponent?.name) {
+    target.deponent = { ...target.deponent, ...source.deponent };
   }
 
   const fl = target.filing;

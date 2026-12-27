@@ -428,10 +428,46 @@ export function FilingPdfGenerationDialog({ children }: { children: React.ReactN
     const title = `${label}: ${annexureDetails(annex)}`;
     const hasMain = hasUsableFile(annex);
     const mainName = annex?.file?.name || fileNameOf(annex?.filePath);
+    const collyDocs: any[] = annex.isColly && Array.isArray(annex.collyDocuments) ? annex.collyDocuments : [];
     const needsSecond =
       annex.copyType === "true and typed copy" || annex.copyType === "true and translated copy";
 
-    if (needsSecond) {
+    if (collyDocs.length > 0 && aPath) {
+      const collyMissing = collyDocs.some((d) => !hasUsableFile(d));
+      annexureItems.push({
+        id: `annex:${annex.id}`,
+        label: title,
+        sNo: sNo++,
+        particulars: title,
+        status: collyMissing ? "mandatory_missing" : "user_uploaded",
+        fileName: collyDocs.map((d, i) => d?.file?.name || fileNameOf(d?.filePath) || `Doc ${i + 1}`).join(" | "),
+        customActions: (
+          <div className="inline-flex flex-wrap items-center gap-1 justify-end">
+            {collyDocs.map((d, ci) => {
+              const ok = hasUsableFile(d);
+              const fn = d?.file?.name || fileNameOf(d?.filePath);
+              const short = d?.title?.trim() ? d.title.trim().slice(0, 14) : `Doc ${ci + 1}`;
+              return (
+                <button
+                  key={d?.id || ci}
+                  type="button"
+                  onClick={() => handlePick(`${aPath}.collyDocuments.${ci}`, false)}
+                  title={ok ? `${d?.title || `Doc ${ci + 1}`}: ${fn || "Attached"}` : `Upload PDF for ${d?.title || `Doc ${ci + 1}`}`}
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium border cursor-pointer ${
+                    ok
+                      ? "border-green-500/40 bg-green-500/10 text-green-700 dark:text-green-400"
+                      : "border-amber-500/50 bg-amber-500/10 text-amber-700 dark:text-amber-400"
+                  }`}
+                >
+                  {ok ? <CheckCircle2 className="h-2.5 w-2.5" /> : <Upload className="h-2.5 w-2.5" />}
+                  <span>{short}</span>
+                </button>
+              );
+            })}
+          </div>
+        ),
+      });
+    } else if (needsSecond) {
       const copyLabel = annex.copyType === "true and translated copy" ? "Translated" : "Typed";
       const typedObj = {
         file: annex.typedOrTranslatedFile,
@@ -716,24 +752,19 @@ export function FilingPdfGenerationDialog({ children }: { children: React.ReactN
       if (cancelledRef.current) return;
 
       const settings = getSettings();
-      let saved = false;
-      try {
-        if (typeof window !== "undefined" && window.electron?.savePdf) {
-          const savedPath = await window.electron.savePdf({
-            fileName: result.fileName,
-            content: finalPdf,
-            defaultPath: (settings as any).defaultPdfPath || undefined,
-          });
-          if (savedPath) {
-            saved = true;
-            toast({ title: "PDF Saved", description: savedPath });
-            window.electron.revealFilePath?.(savedPath);
-          }
+      if (typeof window !== "undefined" && window.electron?.savePdf) {
+        const savedPath = await window.electron.savePdf({
+          fileName: result.fileName,
+          content: finalPdf,
+          defaultPath: (settings as any).defaultPdfPath || undefined,
+        });
+        if (!savedPath) {
+          // User cancelled native Save dialog — do not fall back to browser download or count usage.
+          return;
         }
-      } catch {
-        /* fallback */
-      }
-      if (!saved) {
+        toast({ title: "PDF Saved", description: savedPath });
+        window.electron.revealFilePath?.(savedPath);
+      } else {
         const bytes = Uint8Array.from(atob(finalPdf), (c) => c.charCodeAt(0));
         saveAs(new Blob([bytes], { type: "application/pdf" }), result.fileName);
       }

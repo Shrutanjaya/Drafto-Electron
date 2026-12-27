@@ -8,7 +8,21 @@ import { isEqual, cloneDeepWith } from 'lodash-es';
 const MAX_HISTORY = 50;
 const STRUCTURAL_DEBOUNCE_MS = 250;
 const TEXT_DEBOUNCE_MS = 950;
-const DEEP_DIFF_KEYS = new Set(['wp', 'oa', 'standardIas']);
+const DEEP_DIFF_KEYS = new Set(['wp', 'oa', 'standardIas', 'filing']);
+const ALL_TABLE_RELOAD_PATHS = [
+  'listOfDates',
+  'questionsOfLaw',
+  'grounds',
+  'interimReliefGrounds',
+  'interimReliefPrayers',
+  'wp.factsRows',
+  'wp.reliefs',
+  'oa.factsRows',
+  'oa.reliefs',
+  'filing.bodyRows',
+  'filing.paraWiseRows',
+  'filing.prayers',
+];
 
 function isSingleTextEditPath(name?: string): boolean {
   if (!name) return false;
@@ -158,6 +172,9 @@ export function useUndoRedo(form: UseFormReturn<DraftoProject>) {
           }
         } else if (changes === null) {
           reset(cloneProjectState(toSnap), { keepDirty: toIndex > 0 });
+          for (const tablePath of ALL_TABLE_RELOAD_PATHS) {
+            window.dispatchEvent(new CustomEvent('drafto-table-reload', { detail: { path: tablePath } }));
+          }
         }
       } finally {
         // Release guard after synchronous watch() notifications settle

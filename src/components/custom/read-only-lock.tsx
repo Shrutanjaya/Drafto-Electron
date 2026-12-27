@@ -1,10 +1,10 @@
 import { useEffect, useRef, type ReactNode } from 'react';
 
 // Elements that must keep working while locked: tab/section navigation, view
-// toggles, resize handles, disclosure/accordion triggers, links, and anything
-// explicitly opted in. Nav helper components mark themselves with `data-ro-nav`.
+// toggles, resize handles, disclosure/accordion triggers, links, PDF preview
+// buttons, and anything explicitly opted in.
 const NAV_SELECTOR =
-  '[data-ro-nav], [data-ro-allow], [role="tab"], [role="tablist"], [role="separator"], [aria-expanded], a[href]';
+  '[data-ro-nav], [data-ro-allow], [data-ro-preview], button[title^="Preview"], [role="tab"], [role="tablist"], [role="separator"], [aria-expanded], a[href]';
 
 // Interactive controls whose activation mutates the document.
 const MUTATION_CONTROL =

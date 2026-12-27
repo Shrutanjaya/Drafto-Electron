@@ -13,26 +13,26 @@ DO NOT INSTALL OR USE THE SOFTWARE.
 Quindoph Legal Solutions Pvt. Ltd. ("Licensor"), a company incorporated under
 the laws of India with its registered office in New Delhi, grants you a limited,
 non-exclusive, non-transferable, revocable licence to install and use the
-Software on a single device for your personal or internal business purposes,
-subject to payment of applicable subscription fees and compliance with these
-terms.
+Software on the number of active devices permitted under your subscription plan
+for your personal or internal legal-practice purposes, subject to payment of
+applicable subscription fees and compliance with this Agreement.
 
 
 2. SUBSCRIPTION AND FEES
 
-Use of the Software requires payment of subscription fees as published at
-quindoph.com.  Fees are subject to revision from time to time; the then-current
-fees will be reflected on the website.  Continued use of the Software after any
-fee revision constitutes your acceptance of the revised fees.  Subscription fees
-are non-refundable except as required by applicable law.  Access may be
-suspended or terminated for non-payment.
+Use of the Software requires payment of applicable subscription fees as
+published at quindoph.com.  Fees may be revised prospectively from time to time
+and reflected on the website.  Subscription fees are non-refundable except as
+required by applicable Indian law.  Access may be suspended or placed in
+read-only mode upon expiry, non-payment, or breach of this Agreement.
 
 
 3. RESTRICTIONS
 
 You shall not:
   (a) copy, modify, adapt, or create derivative works of the Software;
-  (b) reverse engineer, decompile, or disassemble the Software;
+  (b) reverse engineer, decompile, or disassemble the Software, except to the
+      extent permitted by applicable law;
   (c) sell, sublicence, rent, lease, or transfer the Software to any third party;
   (d) remove or alter any proprietary notices or marks on the Software; or
   (e) use the Software for any unlawful purpose.
@@ -47,12 +47,12 @@ This Agreement does not transfer any intellectual property rights to you.
 
 5. DISCLAIMER OF WARRANTIES
 
-THE SOFTWARE IS PROVIDED "AS IS" WITHOUT WARRANTY OF ANY KIND.  TO THE MAXIMUM
-EXTENT PERMITTED BY APPLICABLE LAW, THE LICENSOR EXPRESSLY DISCLAIMS ALL
-WARRANTIES, EXPRESS OR IMPLIED, INCLUDING ANY IMPLIED WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, OR NON-INFRINGEMENT.  THE
-LICENSOR DOES NOT WARRANT THAT THE SOFTWARE WILL BE ERROR-FREE OR THAT DEFECTS
-WILL BE CORRECTED.
+THE SOFTWARE IS PROVIDED "AS IS" AND "AS AVAILABLE" WITHOUT WARRANTY OF ANY
+KIND.  TO THE MAXIMUM EXTENT PERMITTED BY APPLICABLE LAW, THE LICENSOR
+EXPRESSLY DISCLAIMS ALL WARRANTIES, EXPRESS OR IMPLIED, INCLUDING ANY IMPLIED
+WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, OR
+NON-INFRINGEMENT.  THE LICENSOR DOES NOT WARRANT THAT THE SOFTWARE WILL BE
+ERROR-FREE OR UNINTERRUPTED.
 
 
 6. LIMITATION OF LIABILITY
@@ -63,60 +63,149 @@ DAMAGES, OR ANY LOSS OF PROFITS, REVENUE, DATA, OR BUSINESS OPPORTUNITY,
 ARISING OUT OF OR IN CONNECTION WITH YOUR USE OF OR INABILITY TO USE THE
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGES.
 
-THE LICENSOR'S TOTAL CUMULATIVE LIABILITY ARISING OUT OF OR RELATED TO THIS
-AGREEMENT SHALL NOT EXCEED THE SUBSCRIPTION FEES PAID BY YOU TO THE LICENSOR
-IN THE THREE (3) MONTHS IMMEDIATELY PRECEDING THE CLAIM.
+TO THE MAXIMUM EXTENT PERMITTED BY APPLICABLE LAW, THE LICENSOR'S TOTAL
+CUMULATIVE LIABILITY ARISING OUT OF OR RELATED TO THIS AGREEMENT SHALL NOT
+EXCEED THE SUBSCRIPTION FEES PAID BY YOU TO THE LICENSOR IN THE THREE (3)
+MONTHS IMMEDIATELY PRECEDING THE EVENT GIVING RISE TO THE CLAIM.  NOTHING IN
+THIS AGREEMENT EXCLUDES OR RESTRICTS ANY STATUTORY RIGHT OR REMEDY THAT CANNOT
+LAWFULLY BE EXCLUDED UNDER APPLICABLE INDIAN LAW.
 
 
 7. DOCUMENT OUTPUT - USER VERIFICATION RESPONSIBILITY
 
 THE SOFTWARE IS A DRAFTING AND FORMATTING AID ONLY.  ALL OUTPUT - INCLUDING
-DOCUMENTS, DRAFTS, FORMS, AND SUMMARIES - IS PROVIDED FOR REFERENCE PURPOSES
-ONLY.  YOU ARE SOLELY AND ENTIRELY RESPONSIBLE FOR REVIEWING, VERIFYING, AND
-CONFIRMING THE ACCURACY, COMPLETENESS, AND LEGAL CORRECTNESS OF ALL OUTPUT
-BEFORE ANY USE, RELIANCE, FILING, OR SUBMISSION.  THE LICENSOR ACCEPTS NO
-LIABILITY WHATSOEVER FOR ANY LOSS OR DAMAGE ARISING FROM RELIANCE ON SOFTWARE
-OUTPUT.
+DOCUMENTS, DRAFTS, FORMS, INDEXES, PDF PAPERBOOKS, AND SUMMARIES - IS PROVIDED
+AS A DRAFTING AID ONLY.  YOU ARE SOLELY AND ENTIRELY RESPONSIBLE FOR
+REVIEWING, VERIFYING, AND CONFIRMING THE ACCURACY, COMPLETENESS, PAGINATION,
+SIGNATURES, AND LEGAL CORRECTNESS OF ALL OUTPUT BEFORE ANY USE, RELIANCE,
+FILING, OR SUBMISSION.
 
 
-8. DATA AND PRIVACY
+8. DATA, PRIVACY, AND OPTIONAL AI FEATURES
 
-The Software does not collect, store, or transmit any personal data or document
-contents.  Only aggregate usage statistics (count of paperbooks and DOCX files
-generated) are recorded locally for service monitoring purposes.  No document
-text, personal identifiers, or confidential information is transmitted to the
-Licensor or any third party.
+8.1  Local Document Storage:  Your project files, pleadings, annexures, and
+     generated DOCX/PDF files are stored locally on your device (or in the
+     local/shared folder you select) and are NOT uploaded to or stored on
+     Quindoph Legal Solutions Pvt. Ltd. servers.
+
+8.2  Account, Subscription, and Telemetry Data:  To authenticate your account,
+     verify subscription entitlements, enforce active device-seat limits, and
+     monitor aggregate product usage, the Software transmits limited account
+     and service metadata to Google Firebase / Cloud Firestore — specifically
+     your account email address, display name, subscription status, device
+     identifier and machine hostname (updated periodically while signed in),
+     and aggregate counts/timestamps of paperbooks and DOCX files generated.
+     This data is used solely to operate and maintain the Service and is never
+     sold to third parties.
+
+8.3  Optional User-Initiated AI and MCP Integrations:  If you choose to use
+     optional AI features (such as Mayur AI with your own API key, or local
+     MCP connections to Claude Desktop, Antigravity, or other MCP clients),
+     any case text or files you select are transmitted directly from your
+     device to the third-party AI provider or local client you configured,
+     governed strictly by that provider's terms and privacy policy.  Quindoph
+     does not proxy, log, or store your AI prompts or client documents.  You
+     are solely responsible for choosing an AI provider and billing tier
+     consistent with your statutory and Bar Council confidentiality obligations
+     (for example, avoiding free consumer AI tiers that permit model training
+     or human review when processing privileged client material).
 
 
-9. NO SUPPORT
+9. SUPPORT AND UPDATES
 
-The Software is provided on a self-service basis.  No customer support,
-technical assistance, maintenance, updates, or bug fixes are guaranteed or
-provided under this Agreement.
+The Software is provided primarily on a self-service basis.  Updates, platform
+parity across operating systems (including Windows-only OCR/Word automation
+where applicable), and feature enhancements are provided at the Licensor's
+discretion.
 
 
 10. TERMINATION
 
-This Agreement terminates automatically and without notice upon your breach of
-any term hereof.  Upon termination, you must immediately cease all use of the
-Software and destroy all copies in your possession.
+This Agreement terminates automatically upon your material breach of its terms.
+Upon termination, you must cease using the Software.  Clauses 4, 5, 6, 7, 8,
+11, 12, 13, and 14 survive termination.
 
 
-11. GOVERNING LAW AND JURISDICTION
+11. THIRD-PARTY COMPONENTS AND DEPENDENCIES
+
+The Software incorporates, bundles, or relies upon the following third-party
+open-source and external components ("Third-Party Components"), each governed
+by its own separate licence:
+
+  Runtime & Platform
+  ------------------
+  Electron (MIT Licence) — desktop application framework embedding
+    Chromium and Node.js.
+  Python 3.12 (Python Software Foundation Licence) — scripting runtime
+    used on Windows for document-processing tasks.
+
+  OCR Engine
+  ----------
+  Tesseract OCR 5.x (Apache Licence 2.0) — optical character recognition
+    engine used to extract text from scanned documents.
+
+  Python Libraries (bundled on Windows)
+  -------------------------------------
+  docx2pdf 0.1.8       (MIT)           — DOCX-to-PDF conversion.
+  PyMuPDF (fitz) 1.27  (GNU AGPL 3.0)  — PDF rendering and manipulation.
+  Pillow 12.x          (HPND Licence)  — image processing.
+  pytesseract 0.3.13   (MIT)           — Python wrapper for Tesseract OCR.
+  pikepdf 10.x         (MPL 2.0)       — PDF read/write via libqpdf.
+  lxml 6.x             (BSD)           — XML/HTML processing.
+  pywin32 311          (PSF)           — Windows API bindings.
+  tqdm 4.x             (MIT/MPL 2.0)   — progress reporting.
+  colorama 0.4.6       (BSD)           — terminal colour output.
+
+  JavaScript / UI Libraries
+  -------------------------
+  React 18 (MIT), React DOM (MIT), React Router (MIT)
+  Tiptap editor suite (MIT) — rich-text editing.
+  docx 8.x (MIT) — programmatic DOCX generation.
+  pdf-lib (MIT) — PDF manipulation in JavaScript.
+  Firebase JS SDK (Apache 2.0) — authentication, seat & usage sync.
+  Radix UI primitives (MIT), Tailwind CSS (MIT), Lucide React (ISC)
+  Zod (MIT), React Hook Form (MIT), date-fns (MIT)
+  Various other MIT/BSD/Apache-licenced packages listed in package.json.
+
+Use of Third-Party Components is subject to their respective licence terms.
+The Licensor makes no independent warranties regarding Third-Party Components.
+
+
+12. DISCLAIMER REGARDING THIRD-PARTY AND EXTERNAL COMPONENTS
+
+12.1  Third-Party Components and optional external dependencies (including
+      Microsoft Word, LibreOffice, and user-configured third-party AI APIs) are
+      governed by their respective providers' licences and terms.  To the
+      maximum extent permitted by applicable law, the Licensor disclaims all
+      warranties regarding Third-Party Components and external software and
+      shall not be liable for failures, incompatibilities, or changes caused
+      by third-party software or API providers.
+
+12.2  You shall indemnify and hold harmless Quindoph Legal Solutions Pvt. Ltd.
+      and its directors, officers, and employees from and against third-party
+      claims, damages, and reasonable legal expenses arising directly out of:
+      (i) documents you draft, verify, file, or submit using the Software;
+      (ii) your breach of this Agreement; or (iii) your unauthorised processing
+      of third-party materials.
+
+
+13. GOVERNING LAW AND JURISDICTION
 
 This Agreement is governed by and construed in accordance with the laws of
-India.  All disputes arising out of or relating to this Agreement shall be
-subject to the exclusive jurisdiction of the courts of New Delhi, India.  You
-irrevocably consent to the personal jurisdiction of such courts.
+India.  Subject to applicable law, all disputes arising out of or relating to
+this Agreement shall be subject to the exclusive jurisdiction of the competent
+courts of New Delhi, India.
 
 
-12. ENTIRE AGREEMENT
+14. ENTIRE AGREEMENT
 
-This Agreement constitutes the entire agreement between you and Quindoph Legal
-Solutions Pvt. Ltd. with respect to the Software and supersedes all prior or
-contemporaneous understandings on the same subject matter.  If any provision is
-held unenforceable, it will be enforced to the maximum extent possible and the
-remaining provisions will remain in full force and effect.
+This Agreement, together with the accompanying Terms and Conditions of Use,
+constitutes the entire agreement between you and Quindoph Legal Solutions Pvt.
+Ltd. with respect to the Software and supersedes all prior or contemporaneous
+understandings on the same subject matter.  If any provision is held invalid or
+unenforceable under applicable law, it shall be severed or narrowed to the
+minimum extent necessary and the remaining provisions shall remain in full
+force and effect.
 
 
 -------------------------------------------------------------------------

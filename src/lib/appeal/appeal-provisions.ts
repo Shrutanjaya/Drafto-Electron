@@ -42,7 +42,7 @@ export const APPEAL_PROVISION_OTHER = "other";
 export const CRIMINAL_APPEAL_PROVISIONS: readonly AppealProvision[] = [
   {
     id: "crpc-379-bnss-420",
-    text: "S.379 of the Code of Criminal Procedure, 1973 read with S.420 of the Bharatiya Nagrik Suraksha Sanhita, 2023",
+    text: "S.420 of the Bharatiya Nagarik Suraksha Sanhita, 2023 (corresponding to S.379 of the Code of Criminal Procedure, 1973)",
     limitationDays: 60,
     fromTrigger: "date of judgment / final order",
     basis: "Reversal of acquittal by High Court and sentencing to death or imprisonment for 10+ years / life",

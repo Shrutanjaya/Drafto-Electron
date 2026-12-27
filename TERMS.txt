@@ -1,6 +1,6 @@
 DRAFTO - TERMS AND CONDITIONS OF USE
 
-Effective Date: 16 March 2026
+Effective Date: 28 December 2026
 Issued by:     Quindoph Legal Solutions Pvt. Ltd.
                New Delhi, India
 Website:       quindoph.com
@@ -14,8 +14,8 @@ IF YOU DO NOT AGREE, DO NOT USE THE SOFTWARE.
 
 Drafto is a desktop legal drafting and document formatting application
 developed and owned by Quindoph Legal Solutions Pvt. Ltd. ("Company").
-The Software assists users in preparing draft documents and does not
-constitute legal advice.
+The Software assists legal professionals in preparing draft documents and
+does not constitute legal advice.
 
 
 2. ACCEPTANCE
@@ -27,31 +27,29 @@ License Agreement.  These Terms apply to all users of the Software.
 
 3. SUBSCRIPTION AND FEES
 
-Access to and use of the Software requires a valid, paid subscription.
-Subscription fees are set by the Company and are subject to revision at any
-time; the then-current fees are published at quindoph.com and will be updated
-to reflect any revisions.  By continuing to use the Software after any fee
-revision, you accept the revised fees.  Subscription fees are non-refundable
-except as required by applicable law.  The Company reserves the right to
-suspend or terminate your access for non-payment or breach of these Terms.
+Access to drafting and export features requires a valid, paid subscription
+(or active trial/grant).  Subscription plans, device-seat limits, and current
+fees are published at quindoph.com.  Fees may be revised prospectively; any
+revision applies from your next renewal period.  Subscription fees are
+non-refundable except as required by applicable Indian law.  The Company may
+place an account in read-only mode or suspend access for non-payment or
+material breach of these Terms.
 
 
 4. USER RESPONSIBILITIES
 
-4.1  You are solely responsible for all documents drafted, formatted, or
-     generated using the Software.
+4.1  You are solely responsible for all documents drafted, formatted, signed,
+     or generated using the Software.
 
-4.2  You must independently verify the accuracy, completeness, legal
-     correctness, and appropriateness of all output before use, reliance,
-     filing, submission, or any other purpose.
+4.2  You must independently review and verify the accuracy, completeness,
+     pagination, annexure labelling, signatures, and legal correctness of all
+     output before any use, reliance, filing, or submission.
 
-4.3  The Software is a drafting tool and does not provide legal advice.
-     You should consult a qualified legal professional for advice on any
-     specific legal matter.
+4.3  The Software is a drafting aid and does not provide legal advice.
 
 4.4  You represent and warrant that you have all necessary rights and
-     authorisations to use any source materials (including scanned
-     documents) that you process through the Software.
+     authorisations to process any source documents (including scanned PDFs)
+     through the Software or any optional AI provider you connect.
 
 
 5. ACCEPTABLE USE
@@ -60,68 +58,99 @@ You agree not to use the Software:
   (a) for any unlawful or unauthorised purpose;
   (b) to process materials to which you do not have the right;
   (c) in any manner that could damage, disable, overburden, or impair
-      the Software or its underlying systems; or
-  (d) to attempt to gain unauthorised access to the Software or its data.
+      the Software or its underlying services; or
+  (d) to attempt to bypass subscription controls or gain unauthorised access.
 
 
 6. INTELLECTUAL PROPERTY
 
 All intellectual property rights in the Software, including its design,
-features, branding, and all updates or enhancements, remain exclusively with
-Quindoph Legal Solutions Pvt. Ltd.  These Terms do not grant you any rights
-to the Company's trademarks, trade names, or logos.
+features, branding, and updates, remain exclusively with Quindoph Legal
+Solutions Pvt. Ltd.  These Terms do not grant you any rights to the Company's
+trademarks, trade names, or logos.
 
 
-7. DATA AND PRIVACY
+7. DATA, PRIVACY, AND OPTIONAL AI PROCESSING
 
-The Software does not collect, transmit, or store any documents you create,
-personal data, or confidential information.  The only data recorded is
-aggregate usage metrics - specifically the count of paperbooks and DOCX files
-generated - for service monitoring purposes.  No such data is sold or shared
-with any third party.
+7.1  Local Files:  Your project drafts, pleadings, annexures, and generated
+     DOCX/PDF files remain strictly on your local device (or the folder you
+     choose) and are NOT uploaded to Quindoph servers.
+
+7.2  Account & Service Metadata:  To authenticate users, verify subscription
+     entitlements, enforce active device-seat limits, and monitor aggregate
+     usage, the Software transmits your account email, display name,
+     subscription state, device identifier and machine hostname (refreshed
+     periodically while signed in), and aggregate counts/timestamps of
+     paperbooks and DOCX files generated to Google Firebase / Cloud Firestore.
+     This data is used strictly to operate the Service and is never sold.
+
+7.3  Optional AI & MCP Features:  If you enable optional AI features (Mayur
+     BYOK API keys or local MCP connections to Claude Desktop / Antigravity),
+     content you choose to send is transmitted directly from your device to
+     your selected third-party AI provider under that provider's own terms and
+     privacy policy.  Quindoph does not receive, store, or inspect your AI
+     prompts or case files.  You are responsible for selecting an AI provider
+     and billing tier that satisfies your client confidentiality duties (for
+     example, avoiding free consumer AI tiers that permit model training or
+     human review for privileged material).
 
 
 8. DISCLAIMER OF WARRANTIES
 
-The Software is provided on an "AS IS" and "AS AVAILABLE" basis.  The Company
-makes no warranties, express or implied, as to fitness, accuracy, reliability,
-or suitability of the Software for any purpose.  Document output is generated
-programmatically and may contain errors, omissions, or inaccuracies.  The
-Company does not warrant that the Software will meet your requirements or
-operate without interruption or error.
+The Software is provided on an "AS IS" and "AS AVAILABLE" basis.  To the
+maximum extent permitted by applicable law, the Company makes no warranties,
+express or implied, as to fitness, accuracy, reliability, or suitability of
+the Software for any specific purpose.  Document output is generated
+programmatically and must be verified by you prior to filing.
 
 
 9. LIMITATION OF LIABILITY
 
 To the fullest extent permitted by applicable law, the Company shall not be
 liable for any loss of profits, data, business opportunity, goodwill, or for
-any indirect, incidental, punitive, or consequential loss or damage of any
-kind arising from your use of or reliance on the Software or any of its
-output.  Your exclusive remedy for dissatisfaction with the Software is to
-discontinue use.  The Company's total aggregate liability shall not exceed the
-subscription fees paid by you in the three (3) months preceding the claim.
+any indirect, incidental, punitive, or consequential loss or damage arising
+from your use of or reliance on the Software or its output.  To the maximum
+extent permitted by applicable law, the Company's total aggregate liability
+shall not exceed the subscription fees paid by you in the three (3) months
+preceding the claim.  Nothing in these Terms excludes any statutory right or
+remedy that cannot lawfully be excluded under applicable Indian law.
 
 
-10. NO SUPPORT
+10. THIRD-PARTY COMPONENTS AND EXTERNAL SOFTWARE
 
-The Company does not provide customer support, helpdesk services, or technical
-assistance.  The Software is provided entirely on a self-service basis.
+10.1  The Software bundles or relies upon third-party open-source components
+      listed in Clause 11 of the Software License Agreement (including
+      Electron, React, Tiptap, docx, pdf-lib, Firebase JS SDK, and on Windows:
+      Python 3.12, Tesseract OCR, PyMuPDF/fitz, pikepdf, Pillow, docx2pdf,
+      pytesseract, lxml, and pywin32), each governed by its own licence.
+
+10.2  Certain features (such as DOCX-to-PDF conversion via Microsoft Word or
+      LibreOffice, Windows-specific OCR/compression utilities, or optional BYOK
+      AI integrations) depend on external software or third-party services
+      outside the Company's control.  The Company disclaims warranties
+      regarding third-party components and external services to the maximum
+      extent permitted by applicable law.
+
+10.3  You shall indemnify and hold harmless the Company and its directors,
+      officers, and employees from third-party claims, damages, and reasonable
+      legal fees arising directly from: (i) documents you draft, file, or
+      submit using the Software; (ii) your breach of these Terms; or (iii) your
+      unauthorised processing of third-party materials.
 
 
 11. AMENDMENTS
 
-The Company reserves the right to modify these Terms at any time.  The current
-version of these Terms will be published at quindoph.com.  Your continued use
-of the Software following any modification constitutes your acceptance of the
-revised Terms.
+The Company may update these Terms from time to time; the current version is
+published at quindoph.com and inside the Software.  Continued use after notice
+of revised Terms constitutes acceptance.
 
 
 12. GOVERNING LAW AND JURISDICTION
 
 These Terms shall be governed by and construed in accordance with the laws of
-India.  Any dispute, controversy, or claim arising out of or in connection with
-these Terms or the use of the Software shall be subject to the exclusive
-jurisdiction of the courts of New Delhi, India.
+India.  Subject to applicable law, any dispute arising out of or in connection
+with these Terms or the Software shall be subject to the exclusive jurisdiction
+of the competent courts of New Delhi, India.
 
 
 13. CONTACT

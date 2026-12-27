@@ -962,6 +962,7 @@ function renderCmChildren(project: DraftoProject, cm: CmSpec, petHeader: string,
 }
 
 export async function generateWpCms(project: DraftoProject) {
+  setDocxExportContext(buildDocxExportContext(project));
   const fmt = resolveCourtFormat(project);
   const outName = `Applications (${fmt.appPluralLabel}).docx`;
   const { petHeader, resHeader } = partyHeaders(project);
@@ -980,6 +981,7 @@ export async function generateWpCms(project: DraftoProject) {
 
 // A single CM/IA as its own docx (used by the PDF assembler for per-application bookmarks).
 export async function generateWpSingleCm(project: DraftoProject, cmIndex: number, includeSignature = false, omitAffidavit = false) {
+  setDocxExportContext(buildDocxExportContext(project));
   const fmt = resolveCourtFormat(project);
   const { petHeader, resHeader } = partyHeaders(project);
   const cm = activeCms(project)[cmIndex];

@@ -1,11 +1,11 @@
 
 import type { DraftoProject } from "@/lib/schema";
 import { Paragraph, TextRun, Table, TableRow, TableCell, WidthType, BorderStyle, AlignmentType, TableLayoutType } from "docx";
-import { createFiledByTable } from "./docx-helpers";
+import { createFiledByTable, safeParseDate } from "./docx-helpers";
 import { format } from "date-fns";
 import { isScWpFamily } from "@/lib/court-family";
 import { getOfficialCourtName } from "@/lib/court-names";
-import { getPartyGrammar } from "@/lib/party-grammar";
+import { getPartyGrammar, getEffectiveParties } from "@/lib/party-grammar";
 
 const tick = () => new TextRun({ text: "✓" });
 const empty = () => new TextRun({ text: "□" });
@@ -177,24 +177,39 @@ const getProvisionValues = (
 };
 
 export const createListingProforma = (data: DraftoProject, includeSignature = false) => {
-    const { listingProforma, petitioners, respondents, caseType, advocate } = data;
+    const { listingProforma, caseType, advocate } = data;
+    const { petitioners, respondents } = getEffectiveParties(data);
     const proforma = listingProforma;
+    const isScWp = isScWpFamily(data.courtType);
 
     const centralActInfo = getProvisionValues(proforma.legalProvisions || [], 'Central Act');
     const centralRuleInfo = getProvisionValues(proforma.legalProvisions || [], 'Central Rule');
     const stateActInfo = getProvisionValues(proforma.legalProvisions || [], 'State Act');
     const stateRuleInfo = getProvisionValues(proforma.legalProvisions || [], 'State Rule');
 
-    const isInterim = data.impugnedOrders.some(o => o.type === "Interim Order");
-    const isFinal = data.impugnedOrders.some(o => o.type.includes("Final"));
-    const judgeNames = proforma.general.judgesPassedImpugned || '';
-    
-    const firstIo = data.impugnedOrders[0];
-    const hcName = firstIo?.court ? getOfficialCourtName(firstIo.court, firstIo.customCourt) : '';
+    // Article 32 Writ Petitions / PILs are original proceedings — never tick Impugned Orders or High Court.
+    const activeOrders = isScWp ? [] : (data.impugnedOrders || []);
+    const isInterim = activeOrders.some(o => o.type === "Interim Order");
+    const isFinal = activeOrders.some(o => o.type.includes("Final"));
+    const judgeNames = isScWp ? '' : (proforma.general.judgesPassedImpugned || '');
 
-    const formatDate = (dateStr: string | Date) => { try { const cleaned = typeof dateStr === "string" ? dateStr.replace(/<[^>]*>/g, "").trim() : dateStr; const d = new Date(cleaned); return Number.isNaN(d.getTime()) ? String(cleaned || "") : format(d, "dd.MM.yyyy"); } catch { return String(dateStr); } };
-    const interimOrder = data.impugnedOrders.find(o => o.type === "Interim Order");
-    const finalOrder = data.impugnedOrders.find(o => o.type.includes("Final"));
+    const firstIo = activeOrders[0];
+    const forumName = firstIo?.court ? getOfficialCourtName(firstIo.court, firstIo.customCourt) : '';
+    const isHighCourt = !!forumName && /\bhigh\s+court\b/i.test(forumName);
+    const hcName = isHighCourt ? forumName : '';
+    const tribunalName = forumName && !isHighCourt ? forumName : '';
+
+    const formatDate = (dateStr: string | Date) => {
+        try {
+            const cleaned = typeof dateStr === "string" ? dateStr.replace(/<[^>]*>/g, "").trim() : dateStr;
+            const d = safeParseDate(cleaned);
+            return d ? format(d, "dd.MM.yyyy") : String(cleaned || "");
+        } catch {
+            return String(dateStr);
+        }
+    };
+    const interimOrder = activeOrders.find(o => o.type === "Interim Order");
+    const finalOrder = activeOrders.find(o => o.type.includes("Final"));
     const interimDate = interimOrder?.date ? formatDate(interimOrder.date) : '';
     const finalDate = finalOrder?.date ? formatDate(finalOrder.date) : '';
 
@@ -238,7 +253,7 @@ export const createListingProforma = (data: DraftoProject, includeSignature = fa
                 createCheckboxRow("Impugned Final Order/Decree:", finalDate, isFinal),
                 createCheckboxRow("High Court:", hcName, !!hcName),
                 createCheckboxRow("Names of Judges:", judgeNames, !!judgeNames),
-                createCheckboxRow("Tribunal/Authority:", "", false),
+                createCheckboxRow("Tribunal/Authority:", tribunalName, !!tribunalName),
             ],
         }),
 
@@ -517,7 +532,6 @@ export const createListingProforma = (data: DraftoProject, includeSignature = fa
     ];
 
     // Space before the AoR Table
-    const isScWp = isScWpFamily(data.courtType);
     content.push(
         new Paragraph({
             text: "",

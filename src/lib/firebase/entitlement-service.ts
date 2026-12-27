@@ -134,7 +134,7 @@ export async function fetchEntitlement(): Promise<EntitlementResult> {
         staleOffline: true,
       };
     }
-    return { ...resolveEntitlement(cached.billing, nowSec), fromCache: true, staleOffline: false };
+    return { ...resolveEntitlement(cached.billing, nowSec, { offlineGrace: true }), fromCache: true, staleOffline: false };
   }
 }
 

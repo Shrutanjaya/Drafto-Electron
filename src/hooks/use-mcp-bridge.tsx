@@ -1435,16 +1435,23 @@ export function useMcpBridge({
               return;
             }
             const saved = await new Promise<boolean>((resolve) => {
+              let settled = false;
+              const finish = (ok: boolean) => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                resolve(ok);
+              };
+              const timer = setTimeout(() => finish(false), 8000);
               const detail: { handled?: boolean; force?: boolean; callback?: (ok: boolean) => void } = {
                 handled: false,
                 force: true,
-                callback: (ok: boolean) => resolve(ok),
+                callback: (ok: boolean) => finish(ok),
               };
               window.dispatchEvent(new CustomEvent("drafto-request-save", { detail }));
               if (!detail.handled) {
-                resolve(false);
+                finish(false);
               }
-              setTimeout(() => resolve(true), 8000);
             });
             const projectPath =
               (window as unknown as { __draftoProjectPath?: string | null }).__draftoProjectPath || null;
@@ -1505,6 +1512,10 @@ export function useMcpBridge({
           }
 
           case "drafto_new_petition": {
+            if (stateRef.current.readOnly) {
+              send({ ok: false, error: "Drafto is currently in read-only mode (subscription required to create new petitions)." });
+              return;
+            }
             const rawCt = typeof args.courtType === "string" ? args.courtType : "";
             if (!VALID_COURT_TYPES.has(rawCt)) {
               send({
@@ -1526,6 +1537,10 @@ export function useMcpBridge({
           }
 
           case "drafto_new_filing": {
+            if (stateRef.current.readOnly) {
+              send({ ok: false, error: "Drafto is currently in read-only mode (subscription required to create new filings)." });
+              return;
+            }
             if (currentViewMode !== "workspace") {
               send({
                 ok: false,
@@ -1594,6 +1609,10 @@ export function useMcpBridge({
           }
 
           case "drafto_fork_project": {
+            if (stateRef.current.readOnly) {
+              send({ ok: false, error: "Drafto is currently in read-only mode (subscription required to fork projects)." });
+              return;
+            }
             if (currentViewMode !== "workspace") {
               send({ ok: false, error: "Open a source petition first (`drafto_open_project`) before forking to another court." });
               return;

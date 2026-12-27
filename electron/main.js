@@ -456,12 +456,41 @@ if (!gotSingleInstanceLock) {
   });
 }
 
+function cleanupTempDirectories() {
+  const dirsToScan = [os.tmpdir()];
+  try {
+    const electronTemp = app.getPath("temp");
+    if (electronTemp && !dirsToScan.includes(electronTemp)) dirsToScan.push(electronTemp);
+  } catch {}
+  const prefixes = [
+    "drafto-ai-",
+    "drafto-annexures-",
+    "drafto-pdf-cache",
+    "drafto_lo_profile_",
+    "drafto_lo_batch_",
+    "drafto_html_",
+    "drafto-ocr-",
+  ];
+  for (const base of dirsToScan) {
+    try {
+      for (const entry of fs.readdirSync(base)) {
+        if (prefixes.some((p) => entry.startsWith(p))) {
+          try {
+            fs.rmSync(path.join(base, entry), { recursive: true, force: true });
+          } catch {}
+        }
+      }
+    } catch {}
+  }
+}
+
 app.on("before-quit", () => {
   stopMcpBridge();
   if (activeLockFilePath) {
     try { if (fs.existsSync(activeLockFilePath)) fs.unlinkSync(activeLockFilePath); } catch {}
     activeLockFilePath = null;
   }
+  cleanupTempDirectories();
 });
 
 app.on("activate", () => {
@@ -488,8 +517,18 @@ ipcMain.handle("get-env", () => ({
   resourcesPath: process.resourcesPath,
 }));
 
-// ── IPC: open external link ──────────────────────────────────────────────────
-ipcMain.handle("open-external", (_event, url) => shell.openExternal(url));
+// ── IPC: open external link (restricted to safe URL schemes) ─────────────────
+ipcMain.handle("open-external", (_event, url) => {
+  try {
+    const parsed = new URL(String(url || ""));
+    if (!["https:", "http:", "mailto:"].includes(parsed.protocol)) {
+      throw new Error(`Blocked external URL protocol: ${parsed.protocol}`);
+    }
+    return shell.openExternal(parsed.toString());
+  } catch (err) {
+    return Promise.reject(err instanceof Error ? err : new Error("Invalid external URL"));
+  }
+});
 
 // ── AI Plugin (Beta): prerequisite detection ─────────────────────────────────
 // GUI-launched apps on macOS/Linux do NOT inherit the user's login-shell PATH,
@@ -641,32 +680,33 @@ ipcMain.handle("ai-login", (_event, opts) => {
   const env = aiAugmentedEnv();
   const claude = aiResolveClaude(opts && opts.claudePath, env);
   if (!claude.found) return { ok: false, error: "Claude Code CLI not found. Install it first (see Settings → Mayur)." };
+  // Validate resolved executable path before passing to a terminal launcher.
+  if (!fs.existsSync(claude.path) || /[\r\n\0`$|;&<>]/.test(claude.path)) {
+    return { ok: false, error: "Invalid Claude Code CLI path." };
+  }
 
   try {
     if (process.platform === "darwin") {
-      const shellCmd = `'${claude.path}' auth login --claudeai`;
-      const appleScript = `tell application "Terminal" to do script "${shellCmd}"`;
+      const shEscaped = claude.path.replace(/'/g, "'\\''");
+      const asEscaped = `'${shEscaped}' auth login --claudeai`
+        .replace(/\\/g, "\\\\")
+        .replace(/"/g, '\\"');
+      const appleScript = `tell application "Terminal" to do script "${asEscaped}"`;
       spawn("osascript", ["-e", appleScript, "-e", 'tell application "Terminal" to activate'], { env, detached: true });
     } else if (process.platform === "win32") {
-      // Resolve to an absolute path so the new terminal never relies on PATH —
-      // right after install the CLI is NOT yet on a fresh shell's PATH (the
-      // installer's PATH edit only applies to shells started after a restart),
-      // which previously produced "'claude' is not recognized" and never reached
-      // sign-in. windowsVerbatimArguments lets us control the quoting precisely:
-      // an empty title ("") keeps `start` from treating the quoted exe path as
-      // the window title, and quoting the exe path handles spaces in usernames.
+      const safeWinPath = claude.path.replace(/"/g, "");
       spawn(
         "cmd.exe",
-        ["/c", "start", '""', "cmd.exe", "/k", `"${claude.path}" auth login --claudeai`],
+        ["/c", "start", '""', "cmd.exe", "/k", `"${safeWinPath}" auth login --claudeai`],
         { env, windowsHide: false, detached: true, windowsVerbatimArguments: true }
       );
     } else {
-      // Linux: try the common terminal emulators in order.
-      const cmd = `'${claude.path}' auth login --claudeai`;
+      const shEscaped = claude.path.replace(/'/g, "'\\''");
+      const cmd = `'${shEscaped}' auth login --claudeai`;
       const terminals = ["x-terminal-emulator", "gnome-terminal", "konsole", "xterm"];
       const term = terminals.find((t) => { try { require("child_process").execFileSync("which", [t], { stdio: "pipe", env }); return true; } catch { return false; } });
       if (!term) return { ok: false, error: "No terminal emulator found. Run `claude auth login` manually." };
-      spawn(term, ["-e", `sh -c "${cmd}; exec sh"`], { env, detached: true });
+      spawn(term, ["-e", "sh", "-c", `${cmd}; exec sh`], { env, detached: true });
     }
     return { ok: true };
   } catch (e) {
@@ -886,7 +926,8 @@ ipcMain.handle("ai-split-documents", async (_event, opts) => {
 
 // ── Auto-updater ─────────────────────────────────────────────────────────────
 autoUpdater.autoDownload = true;
-autoUpdater.autoInstallOnAppQuit = true;
+// Never silently install an unverified/unconfirmed update on quit; require explicit user click.
+autoUpdater.autoInstallOnAppQuit = false;
 autoUpdater.logger = {
   info: (...args) => console.log("[autoUpdater]", ...args),
   warn: (...args) => console.warn("[autoUpdater]", ...args),
@@ -1395,11 +1436,18 @@ ipcMain.handle("save-project", (_event, { petitionerName, content, extension }) 
   const dir = projectsDir();
   const allowedExts = ["drafto", "scappeal", "scwp", "scpil", "dhcwp", "catoa", "custom", "filing"];
   const ext = allowedExts.includes(extension) ? extension : "drafto";
+  // Sanitize illegal filename characters (e.g. "M/s ABC Ltd." -> "M-s ABC Ltd")
+  // so Windows/macOS path creation never fails or traverses subdirectories.
+  const sanitized = String(petitionerName || "Untitled")
+    .replace(/[<>:"/\\|?*\x00-\x1f]/g, "-")
+    .replace(/\s+/g, " ")
+    .replace(/[. ]+$/g, "")
+    .trim() || "Untitled";
   // This only ever creates a project — once one exists the app saves to its
   // path instead. So a name already in use belongs to a different matter, and
   // writing over it would lose that matter. Take the next free name instead.
-  const base = String(petitionerName).replace(/ \((\d+)\)$/, "");
-  let filePath = path.join(dir, `${petitionerName}.${ext}`);
+  const base = sanitized.replace(/ \((\d+)\)$/, "");
+  let filePath = path.join(dir, `${sanitized}.${ext}`);
   for (let n = 2; n < 1000 && fs.existsSync(filePath); n++) {
     filePath = path.join(dir, `${base} (${n}).${ext}`);
   }
@@ -1434,7 +1482,12 @@ ipcMain.handle("list-drafto-files", () => {
 });
 
 ipcMain.handle("load-drafto-file", (_event, fileName) => {
-  const fp = path.join(projectsDir(), fileName);
+  if (!fileName || typeof fileName !== "string") throw new Error("Invalid file name");
+  const root = path.resolve(projectsDir());
+  const fp = path.resolve(root, path.basename(fileName));
+  if (!fp.startsWith(root + path.sep) || path.basename(fileName) !== fileName) {
+    throw new Error("Invalid file path");
+  }
   if (!fs.existsSync(fp)) throw new Error("File not found");
   addRecentFile(fp);
   return fs.readFileSync(fp, "utf-8");

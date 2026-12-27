@@ -1,7 +1,125 @@
 import type { DraftoProject, Annexure } from "@/lib/schema";
 import { standardIaList } from "@/lib/ia-list";
-import { annexurePrefix, isAppeal } from "@/lib/court-family";
+import { annexurePrefix, isAppeal, isScWpFamily } from "@/lib/court-family";
 import { annexureRowsOf } from "@/lib/wp/facts-mode";
+import { getAppealLimitation } from "@/lib/appeal/appeal-provisions";
+import { safeParseDate } from "@/lib/docx-helpers";
+
+/**
+ * Exact calendar-day difference (dateA - dateB) using local calendar year/month/day
+ * converted to UTC midnight, so time-of-day / DST never causes off-by-1 drift
+ * between the UI and DOCX generators.
+ */
+export function calendarDaysBetween(later: Date, earlier: Date): number {
+    const utcA = Date.UTC(later.getFullYear(), later.getMonth(), later.getDate());
+    const utcB = Date.UTC(earlier.getFullYear(), earlier.getMonth(), earlier.getDate());
+    return Math.round((utcA - utcB) / 86_400_000);
+}
+
+/**
+ * Shared filing-delay calculator used by both the UI (`useCalculatedValues`)
+ * and DOCX/PDF generators so they never disagree.
+ */
+export function computeFilingDelay(params: {
+    impugnedOrders?: Array<{ date?: unknown }>;
+    filingDate?: unknown;
+    courtType?: string;
+    caseType?: string;
+    appealProvision?: string;
+    appealProvisionCustom?: string;
+}) {
+    const limitation = getAppealLimitation(
+        params.courtType,
+        params.caseType,
+        params.appealProvision,
+        params.appealProvisionCustom
+    );
+
+    const parsedFiling = safeParseDate(params.filingDate);
+    const validOrderDates = (params.impugnedOrders || [])
+        .map((o) => safeParseDate(o?.date))
+        .filter((d): d is Date => d !== null);
+
+    if (!parsedFiling || validOrderDates.length === 0) {
+        return { delay: 0, daysDifference: 0, isBeyondMaxDelay: false, limitation };
+    }
+
+    const earliestOrderDate = validOrderDates.reduce((earliest, cur) =>
+        cur.getTime() < earliest.getTime() ? cur : earliest
+    );
+
+    const diff = calendarDaysBetween(parsedFiling, earliestOrderDate);
+    const actualDelay = Math.max(0, diff - limitation.limitationDays);
+    const isBeyondMaxDelay =
+        limitation.maxCondonableDays != null && actualDelay > limitation.maxCondonableDays;
+
+    return { delay: actualDelay, daysDifference: diff, isBeyondMaxDelay, limitation };
+}
+
+/**
+ * Purely derives mandatory Supreme Court IA flags (`condonationOfDelay`,
+ * `exemptionOfficialTranslation`, `additionalDocuments`) directly from project
+ * data so DOCX/PDF exports and the Paperbook Dialog include them even if the
+ * user never mounted the Applications tab.
+ */
+export function syncDerivedStandardIas(projectData: DraftoProject): DraftoProject {
+    if (!projectData?.standardIas) return projectData;
+    const isScWp = isScWpFamily(projectData.courtType);
+    const allAnnexures: Annexure[] = annexureRowsOf(projectData).flatMap((lod) => lod.annexures || []);
+    const nonAd = allAnnexures.filter((a) => !a.isAdditionalDocument);
+    const ad = allAnnexures.filter((a) => a.isAdditionalDocument);
+
+    const numberingMap = new Map<string, number>();
+    let counter = 1;
+    nonAd.forEach((a) => numberingMap.set(a.id, counter++));
+    ad.forEach((a) => numberingMap.set(a.id, counter++));
+
+    const translatedNums = allAnnexures
+        .filter((a) => a.copyType === "translated copy" || a.copyType === "true and translated copy")
+        .map((a) => numberingMap.get(a.id))
+        .filter((n): n is number => typeof n === "number");
+
+    const hasTranslated = translatedNums.length > 0;
+    const hasAdditional = ad.length > 0;
+    const translatedReason = formatAnnexureNumbersWithRanges(
+        translatedNums,
+        annexurePrefix(projectData.courtType)
+    );
+
+    const { delay } = isScWp
+        ? { delay: 0 }
+        : computeFilingDelay({
+              impugnedOrders: projectData.impugnedOrders,
+              filingDate: projectData.advocate?.filingDate,
+              courtType: projectData.courtType,
+              caseType: projectData.caseType,
+              appealProvision: projectData.appeal?.provision,
+              appealProvisionCustom: projectData.appeal?.provisionCustom,
+          });
+
+    const si = projectData.standardIas;
+    const delayActive = !isScWp && delay > 0;
+
+    return {
+        ...projectData,
+        standardIas: {
+            ...si,
+            additionalDocuments: isScWp ? si.additionalDocuments : hasAdditional,
+            condonationOfDelay: isScWp
+                ? si.condonationOfDelay
+                : {
+                      ...si.condonationOfDelay,
+                      active: delayActive,
+                      delayDays: delayActive ? delay : (si.condonationOfDelay?.delayDays ?? 0),
+                  },
+            exemptionOfficialTranslation: {
+                ...si.exemptionOfficialTranslation,
+                active: hasTranslated,
+                reason: translatedReason || si.exemptionOfficialTranslation?.reason || "",
+            },
+        },
+    };
+}
 
 /**
  * Formats a sorted list of annexure numbers, collapsing runs of 3 or more
@@ -44,7 +162,8 @@ export function formatAnnexureNumbersWithRanges(nums: number[], prefix: string):
     return `Annexures ${parts.join(", ")} and ${last}`;
 }
 
-export const getIaList = (projectData: DraftoProject) => {
+export const getIaList = (rawProjectData: DraftoProject) => {
+    const projectData = syncDerivedStandardIas(rawProjectData);
     const ias: {prefix: string, title: string, id: string}[] = [];
     const year = new Date().getFullYear();
     const iaPrefix = projectData.caseType === 'Civil' ? `IA ____/${year}` : `Crl. MP ___/${year}`;

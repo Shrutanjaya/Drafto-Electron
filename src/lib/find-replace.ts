@@ -372,18 +372,38 @@ function escapeReplacement(s: string): string {
 }
 
 function escapeHtml(s: string): string {
-  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\u00A0/g, '&nbsp;');
+}
+
+function decodeHtmlEntities(s: string): string {
+  return s
+    .replace(/&nbsp;/gi, '\u00A0')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)))
+    .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCharCode(parseInt(h, 16)))
+    .replace(/&amp;/gi, '&');
 }
 
 function makeRegex(query: string, caseSensitive: boolean): RegExp {
   return new RegExp(escapeRegExp(query), caseSensitive ? 'g' : 'gi');
 }
 
-// Split HTML so tags and text alternate; only text segments are searched/replaced
-// so formatting (and tag attributes) are never touched. Matches that span a tag
-// boundary are not handled — acceptable for word-level find/replace.
+// Split HTML so tags and text alternate; decode entities before running `fn`
+// and re-encode only when changed, so replacing `;`, `&`, or `amp` never
+// corrupts `&amp;` / `&nbsp;` entities while literal `&` searches still work.
 function mapHtmlText(html: string, fn: (text: string) => string): string {
-  return html.split(/(<[^>]+>)/).map(seg => (/^<[^>]+>$/.test(seg) ? seg : fn(seg))).join('');
+  return html
+    .split(/(<[^>]+>)/)
+    .map(seg => {
+      if (!seg || /^<[^>]+>$/.test(seg)) return seg;
+      const decoded = decodeHtmlEntities(seg);
+      const next = fn(decoded);
+      return next === decoded ? seg : escapeHtml(next);
+    })
+    .join('');
 }
 
 function countIn(text: string, re: RegExp): number {
@@ -403,23 +423,22 @@ export function countValue(value: string, isHtml: boolean, query: string, opts: 
 
 export function replaceValue(value: string, isHtml: boolean, query: string, replacement: string, opts: FindOptions): string {
   if (!query || !value) return value;
-  if (!isHtml) return value.replace(makeRegex(query, opts.caseSensitive), escapeReplacement(replacement));
-  const repl = escapeReplacement(escapeHtml(replacement));
+  const repl = escapeReplacement(replacement);
+  if (!isHtml) return value.replace(makeRegex(query, opts.caseSensitive), repl);
   return mapHtmlText(value, seg => seg.replace(makeRegex(query, opts.caseSensitive), repl));
 }
 
 // Replace only the n-th (0-based) match within a single value. Used by the
 // "Replace" (current match) button. The replace callback returns literal text,
-// so no `$` escaping is needed; HTML replacements are still tag-escaped.
+// so no `$` escaping is needed; HTML entities are encoded by mapHtmlText.
 export function replaceNth(value: string, isHtml: boolean, query: string, replacement: string, opts: FindOptions, n: number): string {
   if (!query || !value) return value;
   if (!isHtml) {
     let k = 0;
     return value.replace(makeRegex(query, opts.caseSensitive), m => (k++ === n ? replacement : m));
   }
-  const repl = escapeHtml(replacement);
   let k = 0;
-  return mapHtmlText(value, seg => seg.replace(makeRegex(query, opts.caseSensitive), m => (k++ === n ? repl : m)));
+  return mapHtmlText(value, seg => seg.replace(makeRegex(query, opts.caseSensitive), m => (k++ === n ? replacement : m)));
 }
 
 function getByPath(obj: any, path: string): unknown {

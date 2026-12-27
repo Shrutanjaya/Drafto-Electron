@@ -130,8 +130,10 @@ export function computeCoverPageSpacing(opts: {
  * Test whether a List of Dates row has non-blank particulars/event.
  * Used across all document generators to omit empty rows left in the UI.
  */
-export function isLodRowNonEmpty(lod?: { event?: string }): boolean {
-  return !!(lod?.event || "").replace(/<[^>]+>/g, "").replace(/&nbsp;/gi, " ").trim();
+export function isLodRowNonEmpty(lod?: { event?: string; annexures?: any[] }): boolean {
+  const hasEvent = !!(lod?.event || "").replace(/<[^>]+>/g, "").replace(/&nbsp;/gi, " ").trim();
+  const hasAnnexures = Array.isArray(lod?.annexures) && lod!.annexures.length > 0;
+  return hasEvent || hasAnnexures;
 }
 
 /**

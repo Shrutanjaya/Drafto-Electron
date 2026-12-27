@@ -28,13 +28,18 @@ export function computeRelativePath(projectFilePath: string | null | undefined, 
   const to = normSlashes(targetPath);
   if (!fromDir || !to) return null;
 
-  // Check matching Windows drive letter (case-insensitive) or Unix root
-  const fromDrive = fromDir.match(/^([a-zA-Z]:)\//)?.[1]?.toLowerCase() ?? "";
-  const toDrive = to.match(/^([a-zA-Z]:)\//)?.[1]?.toLowerCase() ?? "";
+  // Check matching UNC share (//server/share), Windows drive letter (case-insensitive), or Unix root
+  const fromUnc = fromDir.match(/^(\/\/[^/]+\/[^/]+)/)?.[1]?.toLowerCase() ?? "";
+  const toUnc = to.match(/^(\/\/[^/]+\/[^/]+)/)?.[1]?.toLowerCase() ?? "";
+  if (fromUnc !== toUnc) return null;
+
+  const fromDrive = fromUnc ? "" : (fromDir.match(/^([a-zA-Z]:)\//)?.[1]?.toLowerCase() ?? "");
+  const toDrive = toUnc ? "" : (to.match(/^([a-zA-Z]:)\//)?.[1]?.toLowerCase() ?? "");
   if (fromDrive !== toDrive) return null;
 
-  const fromParts = fromDir.slice(fromDrive.length).split("/").filter(Boolean);
-  const toParts = to.slice(toDrive.length).split("/").filter(Boolean);
+  const rootLen = fromUnc ? fromUnc.length : fromDrive.length;
+  const fromParts = fromDir.slice(rootLen).split("/").filter(Boolean);
+  const toParts = to.slice(rootLen).split("/").filter(Boolean);
 
   let common = 0;
   while (
@@ -60,9 +65,10 @@ export function resolveAgainstProject(projectFilePath: string | null | undefined
   const baseDir = dirOf(projectFilePath);
   if (!baseDir) return null;
 
-  const drive = baseDir.match(/^([a-zA-Z]:)/)?.[1] ?? "";
-  const isRootSlash = !drive && baseDir.startsWith("/");
-  const stack = baseDir.slice(drive.length).split("/").filter(Boolean);
+  const unc = baseDir.match(/^(\/\/[^/]+\/[^/]+)/)?.[1] ?? "";
+  const drive = unc ? "" : (baseDir.match(/^([a-zA-Z]:)/)?.[1] ?? "");
+  const isRootSlash = !unc && !drive && baseDir.startsWith("/");
+  const stack = baseDir.slice(unc ? unc.length : drive.length).split("/").filter(Boolean);
   const relParts = normSlashes(relPath).split("/").filter(Boolean);
 
   for (const part of relParts) {
@@ -74,7 +80,8 @@ export function resolveAgainstProject(projectFilePath: string | null | undefined
     }
   }
 
-  const joined = (drive ? `${drive}/` : isRootSlash ? "/" : "") + stack.join("/");
+  const prefix = unc ? `${unc}/` : drive ? `${drive}/` : isRootSlash ? "/" : "";
+  const joined = prefix + stack.join("/");
   return isWin ? joined.replace(/\//g, "\\") : joined;
 }
 
@@ -168,6 +175,8 @@ export async function exportPortablePack(
         const bytes = await fileObj.arrayBuffer();
         annexFolder.file(zName, bytes);
         cloneNode[relKey] = `annexures/${zName}`;
+        // Strip sender's private local absolute path from the portable archive.
+        delete cloneNode[pathKey];
         fileCount++;
       }
     }

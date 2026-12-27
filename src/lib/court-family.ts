@@ -16,6 +16,7 @@
 
 import type { DraftoProject, LodTableItem, Annexure } from "@/lib/schema";
 import { newBlankProject } from "@/lib/project-defaults";
+import { cloneProjectPreservingLazyFiles } from "@/lib/utils/pick-file";
 import { factsRowsFromLod } from "@/lib/wp/facts-mode";
 import { annexSeriesForProject } from "@/lib/annex-prefix";
 
@@ -200,13 +201,8 @@ export function convertProjectCourtType(
     throw new Error(`Cannot convert project across different courts (${currentForum} to ${targetForum}).`);
   }
 
-  // Preserve File objects and deep structure cleanly
-  let next: DraftoProject;
-  try {
-    next = typeof structuredClone === "function" ? structuredClone(project) : JSON.parse(JSON.stringify(project));
-  } catch {
-    next = { ...project };
-  }
+  // Preserve File objects (including lazy disk handles), Dates, and deep structure cleanly
+  const next: DraftoProject = cloneProjectPreservingLazyFiles(project);
   next.courtType = targetCourtType;
 
   // Case 1: Between WritPetitionSC and WritPetitionPIL
@@ -379,13 +375,8 @@ export function forkProjectToCourt(
   const target = newBlankProject(targetCourtType);
   target.projectId = `proj_${Math.random().toString(36).slice(2, 10)}`;
 
-  // Deeply clone source to avoid mutating any references or File objects
-  let cleanSource: DraftoProject;
-  try {
-    cleanSource = typeof structuredClone === "function" ? structuredClone(source) : JSON.parse(JSON.stringify(source));
-  } catch {
-    cleanSource = { ...source };
-  }
+  // Deeply clone source while preserving Dates and lazy disk File handles
+  const cleanSource: DraftoProject = cloneProjectPreservingLazyFiles(source);
 
   // 1. Parties: Petitioners & Respondents
   if (cleanSource.petitioners && cleanSource.petitioners.length > 0) {
@@ -615,12 +606,7 @@ export function importProjectData(
   source: DraftoProject,
   options: ImportDataOptions
 ): DraftoProject {
-  let next: DraftoProject;
-  try {
-    next = typeof structuredClone === "function" ? structuredClone(target) : JSON.parse(JSON.stringify(target));
-  } catch {
-    next = { ...target };
-  }
+  const next: DraftoProject = cloneProjectPreservingLazyFiles(target);
 
   const targetForum = getForumForCourtType(next.courtType);
   const sourceForum = getForumForCourtType(source.courtType);

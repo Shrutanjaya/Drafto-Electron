@@ -13,6 +13,8 @@ const FORUM_LABEL: Record<CourtType, string> = {
   WritPetitionPIL: 'Writ Petitions (PIL)',
   WritPetitionDHC: 'Writ Petitions',
   OriginalApplicationCAT: 'Original Applications',
+  CustomCourt: 'Custom Court Drafts',
+  ExistingMatterFiling: 'Filings in Existing Matters',
 };
 
 interface EntitlementBannerProps {

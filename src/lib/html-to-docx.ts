@@ -633,7 +633,7 @@ function treeToDocx(nodes: (SimpleNode | string)[], olCounterRef: { value: numbe
                     children: processInline(node.children, baseHStyle, hConverted, 0, exportHighlight).runs,
                     alignment: hAlign,
                     style: "Normal",
-                    keepWithNext: true,
+                    keepNext: true,
                     spacing: {
                         before: 240,
                         after: 120,
@@ -646,20 +646,27 @@ function treeToDocx(nodes: (SimpleNode | string)[], olCounterRef: { value: numbe
                 // A quoted block is rendered as: the entire block wrapped in a
                 // single pair of smart quotes, fully italicised, with an optional
                 // forced single line spacing (+18pt after the last paragraph).
-                // TipTap emits <blockquote><p>…</p><p>…</p></blockquote>; each <p>
-                // becomes one paragraph. Fall back to treating the blockquote's
-                // own children as a single paragraph if there are no <p> wrappers.
-                const quotePNodes = node.children.filter(
-                    (c): c is SimpleNode => typeof c !== 'string' && c.tagName === 'p'
+                // TipTap emits <blockquote><p>…</p><p>…</p></blockquote>, and may also
+                // contain nested lists (<ol>/<ul>), tables (<table>), headings, or
+                // nested <blockquote> elements. Preserve all non-<p> block children in
+                // document order instead of dropping them.
+                const RICH_QUOTE_BLOCKS = ['ul', 'ol', 'table', 'blockquote', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6'];
+                const hasRichBlocks = node.children.some(
+                    (c): c is SimpleNode => typeof c !== 'string' && RICH_QUOTE_BLOCKS.includes(c.tagName)
                 );
+
+                const quotePNodes = !hasRichBlocks
+                    ? node.children.filter((c): c is SimpleNode => typeof c !== 'string' && c.tagName === 'p')
+                    : [];
                 const blockChildSets: (SimpleNode | string)[][] =
                     quotePNodes.length > 0 ? quotePNodes.map(p => p.children) : [node.children];
 
                 // Don't double up quotes the user already typed at a boundary.
                 // Strict check on the trimmed first/last char of the whole block.
-                // Both straight and curly forms count (typed vs. pasted), and a
-                // single quote at a boundary is treated as sufficient too.
-                const blockFullText = blockChildSets.map(cs => extractPlainText(cs)).join('').trim();
+                const blockFullText = (hasRichBlocks
+                    ? extractPlainText(node.children)
+                    : blockChildSets.map(cs => extractPlainText(cs)).join('')
+                ).trim();
                 const leadingQuoteChars = ['"', '“', "'", '‘'];   // " " ' '
                 const trailingQuoteChars = ['"', '”', "'", '’'];  // " " ' '
                 const singleQuoteChars = ["'", '‘', '’'];          // ' ' '
@@ -668,10 +675,6 @@ function treeToDocx(nodes: (SimpleNode | string)[], olCounterRef: { value: numbe
                 const hasLeadingQuote = blockFullText.length > 0 && leadingQuoteChars.includes(firstChar);
                 const hasTrailingQuote = blockFullText.length > 0 && trailingQuoteChars.includes(lastChar);
 
-                // Default to a smart double-quote pair. But if the user has quoted
-                // exactly one end with a single quote, match that style on the
-                // auto-added end (single open ‘ / single close ’) rather than mixing
-                // a single with a double.
                 let wrapOpen = SMART_OPEN_QUOTE;
                 let wrapClose = SMART_CLOSE_QUOTE;
                 if (hasLeadingQuote && !hasTrailingQuote && singleQuoteChars.includes(firstChar)) {
@@ -680,17 +683,6 @@ function treeToDocx(nodes: (SimpleNode | string)[], olCounterRef: { value: numbe
                     wrapOpen = '‘';
                 }
 
-                // Left indent is additive: standalone quote = 0.5"; a quote inside a
-                // list = the current sub-level's indent + 0.25". Right is always a
-                // fixed 0.5". A quote is never numbered and never bears a list marker —
-                // it sits between/under list items, it is not one of them.
-                // A block can be "inside a list" in two ways: a real <ol>/<ul>
-                // wrapper (listLevel > 0), or a numbering reference injected by
-                // the caller (defaultNumbering) — which is how Grounds/Facts
-                // items are numbered, each parsed on its own with no wrapper.
-                // Both must indent the quote relative to that list.
-                // The label the user chose for this quote, carried on the block
-                // itself as data-emphasis (see lib/quote-emphasis.ts).
                 const emphasisLabel = normaliseEmphasisLabel(node.attributes['data-emphasis']);
 
                 const effectiveListLevel = listLevel > 0
@@ -700,26 +692,28 @@ function treeToDocx(nodes: (SimpleNode | string)[], olCounterRef: { value: numbe
                     ? (quoteListGeom.base + effectiveListLevel * quoteListGeom.step + 360)
                     : 720;
 
-                blockChildSets.forEach((childSet, idx) => {
-                    const isFirst = idx === 0;
-                    const isLast = idx === blockChildSets.length - 1;
-
-                    // Preserve per-paragraph alignment from the <p> if present.
+                const emitQuoteParagraph = (
+                    childSet: (SimpleNode | string)[],
+                    styleAttr: string,
+                    isFirst: boolean,
+                    isLast: boolean,
+                    extraInlineStyle?: { bold?: boolean }
+                ) => {
                     let quoteAlignment: AlignmentType = AlignmentType.JUSTIFIED;
-                    const styleStr = quotePNodes[idx]?.attributes.style || '';
-                    if (styleStr.includes('text-align: center')) quoteAlignment = AlignmentType.CENTER;
-                    if (styleStr.includes('text-align: right')) quoteAlignment = AlignmentType.RIGHT;
-                    if (styleStr.includes('text-align: left')) quoteAlignment = AlignmentType.LEFT;
+                    if (styleAttr.includes('text-align: center')) quoteAlignment = AlignmentType.CENTER;
+                    if (styleAttr.includes('text-align: right')) quoteAlignment = AlignmentType.RIGHT;
+                    if (styleAttr.includes('text-align: left')) quoteAlignment = AlignmentType.LEFT;
 
                     const quotePlainText = extractPlainText(childSet);
                     const quoteConvertedText = convertToSmartQuotes(quotePlainText);
-                    // Seed the inline style so every run in the block follows the
-                    // user's choice of italics or roman for quoted text.
-                    const runs = processInline(childSet, { italics: exportQuoteItalics }, quoteConvertedText, 0, exportHighlight).runs;
+                    const runs = processInline(
+                        childSet,
+                        { italics: exportQuoteItalics, ...(extraInlineStyle || {}) },
+                        quoteConvertedText,
+                        0,
+                        exportHighlight
+                    ).runs;
 
-                    // Wrap the whole block (not each paragraph) in one pair of smart
-                    // quotes, skipping an end the user already quoted. An empty block
-                    // has neither boundary quote, so it correctly emits a bare "".
                     if (isFirst && !hasLeadingQuote) runs.unshift(new TextRun({ text: wrapOpen, italics: exportQuoteItalics }));
                     if (isLast && !hasTrailingQuote) runs.push(new TextRun({ text: wrapClose, italics: exportQuoteItalics }));
 
@@ -732,18 +726,58 @@ function treeToDocx(nodes: (SimpleNode | string)[], olCounterRef: { value: numbe
 
                     if (exportQuoteSingleSpacing) {
                         quoteParaProps.spacing = { line: 240, lineRule: LineRuleType.AUTO };
-                        // Last paragraph: trailing space matched to a normal-to-normal gap,
-                        // derived from the user's font size, line spacing and after-spacing.
-                        // When an emphasis label follows, that gap belongs after the
-                        // LABEL — the label is part of the quoted block, not the
-                        // paragraph after it.
                         if (isLast && !emphasisLabel) quoteParaProps.spacing = { ...quoteParaProps.spacing, after: computeQuoteAfterTwips() };
                     } else if (spacing) {
                         quoteParaProps.spacing = spacing;
                     }
 
                     result.paragraphs.push(new Paragraph(quoteParaProps));
-                });
+                };
+
+                if (!hasRichBlocks) {
+                    blockChildSets.forEach((childSet, idx) => {
+                        emitQuoteParagraph(
+                            childSet,
+                            quotePNodes[idx]?.attributes.style || '',
+                            idx === 0,
+                            idx === blockChildSets.length - 1
+                        );
+                    });
+                } else {
+                    const orderedChildren = node.children.filter(
+                        (c) => typeof c !== 'string' || c.trim().length > 0
+                    );
+                    const quoteChildSpacing: ParagraphSpacing | undefined = exportQuoteSingleSpacing
+                        ? { line: 240 }
+                        : spacing;
+
+                    orderedChildren.forEach((child, idx) => {
+                        const isFirst = idx === 0;
+                        const isLast = idx === orderedChildren.length - 1;
+                        if (typeof child === 'string') {
+                            emitQuoteParagraph([child], '', isFirst, isLast);
+                        } else if (child.tagName === 'p') {
+                            emitQuoteParagraph(child.children, child.attributes.style || '', isFirst, isLast);
+                        } else if (/^h[1-6]$/.test(child.tagName)) {
+                            emitQuoteParagraph(child.children, child.attributes.style || '', isFirst, isLast, { bold: true });
+                        } else {
+                            // Preserve <ol>, <ul>, <table>, and nested <blockquote> intact in document order
+                            const nestedResult = treeToDocx(
+                                [child],
+                                olCounterRef,
+                                listLevel,
+                                true,
+                                undefined,
+                                quoteChildSpacing,
+                                undefined,
+                                exportHighlight,
+                                { left: quoteLeftIndent }
+                            );
+                            result.paragraphs.push(...nestedResult.paragraphs);
+                            result.numbering.push(...nestedResult.numbering);
+                        }
+                    });
+                }
 
                 // "(emphasis supplied)" and the like: the user's own note about
                 // emphasis in the extract. It sits OUTSIDE the closing quotation

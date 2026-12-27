@@ -304,14 +304,21 @@ export function OaPdfGenerationDialog({
   const annexureItems: PaperbookItem[] = [];
   const orderedAnnexures = wpAnnexureOrder(project as DraftoProject);
 
-  const annexureRows: any[] = (project as any).oa?.factsRows?.some((r: any) => (r.annexures || []).length)
-    ? (project as any).oa.factsRows
-    : project.listOfDates || [];
-  const annexureBase = annexureRows === (project.listOfDates || []) ? "listOfDates" : "oa.factsRows";
+  // Search active annexureMode table first, falling back to the alternate table
+  // so every listed annexure always resolves to a valid writable form path.
+  const isFactsAnnexMode = (project as any).oa?.annexureMode === "facts";
+  const primaryRows: any[] = isFactsAnnexMode ? ((project as any).oa?.factsRows || []) : (project.listOfDates || []);
+  const primaryBase = isFactsAnnexMode ? "oa.factsRows" : "listOfDates";
+  const secondaryRows: any[] = isFactsAnnexMode ? (project.listOfDates || []) : ((project as any).oa?.factsRows || []);
+  const secondaryBase = isFactsAnnexMode ? "listOfDates" : "oa.factsRows";
   const findAnnexurePath = (annexId: string) => {
-    for (let i = 0; i < annexureRows.length; i++) {
-      const j = (annexureRows[i].annexures || []).findIndex((a: any) => a.id === annexId);
-      if (j >= 0) return `${annexureBase}.${i}.annexures.${j}`;
+    for (let i = 0; i < primaryRows.length; i++) {
+      const j = (primaryRows[i].annexures || []).findIndex((a: any) => a.id === annexId);
+      if (j >= 0) return `${primaryBase}.${i}.annexures.${j}`;
+    }
+    for (let i = 0; i < secondaryRows.length; i++) {
+      const j = (secondaryRows[i].annexures || []).findIndex((a: any) => a.id === annexId);
+      if (j >= 0) return `${secondaryBase}.${i}.annexures.${j}`;
     }
     return null;
   };
@@ -579,25 +586,19 @@ export function OaPdfGenerationDialog({
       if (cancelledRef.current) return;
 
       const settings = getSettings();
-      let saved = false;
-      try {
-        if (typeof window !== "undefined" && window.electron?.savePdf) {
-          const savedPath = await window.electron.savePdf({
-            fileName: result.fileName,
-            content: finalPdf,
-            defaultPath: (settings as any).defaultPdfPath || undefined,
-          });
-          if (savedPath) {
-            saved = true;
-            toast({ title: "PDF Saved", description: savedPath });
-            window.electron.revealFilePath?.(savedPath);
-          }
+      if (typeof window !== "undefined" && window.electron?.savePdf) {
+        const savedPath = await window.electron.savePdf({
+          fileName: result.fileName,
+          content: finalPdf,
+          defaultPath: (settings as any).defaultPdfPath || undefined,
+        });
+        if (!savedPath) {
+          // User cancelled native Save dialog — do not fall back to browser download or count usage.
+          return;
         }
-      } catch {
-        /* fallback to browser download */
-      }
-
-      if (!saved) {
+        toast({ title: "PDF Saved", description: savedPath });
+        window.electron.revealFilePath?.(savedPath);
+      } else {
         const bytes = Uint8Array.from(atob(finalPdf), (c) => c.charCodeAt(0));
         saveAs(new Blob([bytes], { type: "application/pdf" }), result.fileName);
       }

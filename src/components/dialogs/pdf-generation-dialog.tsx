@@ -37,7 +37,7 @@ import {
 } from "@/components/ui/table";
 import { ScrollArea, ScrollBar } from "../ui/scroll-area";
 import type { DraftoProject, Annexure } from "@/lib/schema";
-import { getIaList } from "@/lib/ia-list-utils";
+import { getIaList, syncDerivedStandardIas } from "@/lib/ia-list-utils";
 import { isScWpFamily, isAppeal, annexurePrefix } from "@/lib/court-family";
 import { safeParseDate } from "@/lib/docx-helpers";
 import { withSilentFormUpdate } from "@/lib/dirty-guard";
@@ -459,7 +459,7 @@ function PdfGenerationDialogContent({ onClose, onGeneratingChange }: { onClose: 
     const mainFormValues = useWatch({ control: mainForm.control });
     
     const componentList = useMemo(() => {
-        const projectData = mainFormValues;
+        const projectData = syncDerivedStandardIas(mainFormValues as DraftoProject);
         const list: Omit<MergeItem, 'userFile' | 'useSystem'>[] = [];
 
         const isScWp = isScWpFamily(projectData.courtType);
@@ -531,6 +531,15 @@ function PdfGenerationDialogContent({ onClose, onGeneratingChange }: { onClose: 
                 if (ground.annexures) {
                     ground.annexures.forEach(annex => {
                         allIaAnnexures.push({ ...annex, iaId: 'exemptionFromSurrendering' });
+                    });
+                }
+            });
+        }
+        if (projectData.standardIas?.suspensionOfSentence?.active) {
+            projectData.standardIas.suspensionOfSentence.grounds?.forEach(ground => {
+                if (ground.annexures) {
+                    ground.annexures.forEach(annex => {
+                        allIaAnnexures.push({ ...annex, iaId: 'suspensionOfSentence' });
                     });
                 }
             });
@@ -698,6 +707,18 @@ function PdfGenerationDialogContent({ onClose, onGeneratingChange }: { onClose: 
                 if (!prePopulatedFile) {
                     const surrenderingGrounds = mainForm.getValues('standardIas.exemptionFromSurrendering.grounds') || [];
                     for (const ground of surrenderingGrounds) {
+                        const annex = ground.annexures?.find((a: any) => a.id === annexureId);
+                        if (annex && annex.file instanceof File) {
+                            prePopulatedFile = annex.file;
+                            break;
+                        }
+                    }
+                }
+
+                // Check suspension of sentence grounds (Criminal Appeal)
+                if (!prePopulatedFile) {
+                    const suspensionGrounds = mainForm.getValues('standardIas.suspensionOfSentence.grounds') || [];
+                    for (const ground of suspensionGrounds) {
                         const annex = ground.annexures?.find((a: any) => a.id === annexureId);
                         if (annex && annex.file instanceof File) {
                             prePopulatedFile = annex.file;
@@ -1088,7 +1109,7 @@ function PdfGenerationDialogContent({ onClose, onGeneratingChange }: { onClose: 
         setProgressLabel("Loading attached PDFs…");
         const formData = new FormData();
         const fileMetas: {id: string, label: string, useSystem: boolean, fileName?: string}[] = [];
-        const projectData = mainForm.getValues();
+        const projectData = syncDerivedStandardIas(mainForm.getValues());
 
         // Materialize lazy disk Files in parallel right before FormData append
         // (FormData strips JS method overrides on lazy File wrappers).
@@ -1194,29 +1215,27 @@ function PdfGenerationDialogContent({ onClose, onGeneratingChange }: { onClose: 
                 const caseName = _petPart && _resPart ? `${_petPart} v. ${_resPart}` : _petPart || _resPart || 'Untitled';
                 const settings = getSettings();
 
+                let anyVolumeSaved = false;
                 for (const vol of result.volumes) {
                     const fileName = `${caseName} Paperbook – ${vol.label}.pdf`;
-                    let saved = false;
-                    try {
-                        if (window.electron?.savePdf) {
-                            const savedPath = await window.electron.savePdf({
-                                fileName,
-                                content: vol.pdf,
-                                defaultPath: settings.defaultPdfPath || undefined,
-                            });
-                            if (savedPath) {
-                                saved = true;
-                                toast({ title: `${vol.label} Saved`, description: savedPath });
-                                window.electron.revealFilePath?.(savedPath);
-                            }
+                    if (window.electron?.savePdf) {
+                        const savedPath = await window.electron.savePdf({
+                            fileName,
+                            content: vol.pdf,
+                            defaultPath: settings.defaultPdfPath || undefined,
+                        });
+                        if (savedPath) {
+                            anyVolumeSaved = true;
+                            toast({ title: `${vol.label} Saved`, description: savedPath });
+                            window.electron.revealFilePath?.(savedPath);
                         }
-                    } catch { /* fall through to download */ }
-
-                    if (!saved) {
+                    } else {
                         const bytes = Uint8Array.from(atob(vol.pdf), c => c.charCodeAt(0));
                         saveAs(new Blob([bytes], { type: 'application/pdf' }), fileName);
+                        anyVolumeSaved = true;
                     }
                 }
+                if (!anyVolumeSaved) return;
                 incrementGenerationCount('paperbook');
                 toast({ title: 'PDF Generated', description: `${result.volumes.length} volumes saved.` });
                 const shortVolumes = ((result as any).shortVolumes || []).map((v: { pdf: string; volumeNum: number; label: string }) => ({
@@ -1293,29 +1312,27 @@ function PdfGenerationDialogContent({ onClose, onGeneratingChange }: { onClose: 
                 const baseFileName = `${caseName} Paperbook.pdf`;
                 
                 // Try Electron first (with default path)
-                try {
-                    if (typeof window !== "undefined" && window.electron?.savePdf) {
-                        const settings = getSettings();
-                        const savedPath = await window.electron.savePdf({
-                            fileName: baseFileName,
-                            content: result.pdf,
-                            defaultPath: settings.defaultPdfPath || undefined,
-                        });
-                        if (savedPath) {
-                            setProgress(100);
-                            incrementGenerationCount('paperbook');
-                            toast({ title: "PDF Generated", description: `Saved to ${savedPath}` });
-                            window.electron.revealFilePath?.(savedPath);
-                            offerBriefingNote();
-                            onClose();
-                            return;
-                        }
+                if (typeof window !== "undefined" && window.electron?.savePdf) {
+                    const settings = getSettings();
+                    const savedPath = await window.electron.savePdf({
+                        fileName: baseFileName,
+                        content: result.pdf,
+                        defaultPath: settings.defaultPdfPath || undefined,
+                    });
+                    if (!savedPath) {
+                        // User cancelled Save dialog — do not fall back to browser download or increment usage.
+                        return;
                     }
-                } catch (err) {
-                    console.error("Electron PDF save failed, falling back to download:", err);
+                    setProgress(100);
+                    incrementGenerationCount('paperbook');
+                    toast({ title: "PDF Generated", description: `Saved to ${savedPath}` });
+                    window.electron.revealFilePath?.(savedPath);
+                    offerBriefingNote();
+                    onClose();
+                    return;
                 }
                 
-                // Fallback to browser download
+                // Fallback to browser download (web mode only)
                 const byteCharacters = atob(result.pdf);
                 const byteNumbers = new Array(byteCharacters.length);
                 for (let i = 0; i < byteCharacters.length; i++) {

@@ -468,7 +468,7 @@ export function OaWorkspace() {
                       <Input {...field} placeholder="__" className="h-7 w-20 px-2 text-xs font-medium" />
                     )} />
                     <span>days</span>
-                    <span className="text-[11px] text-muted-foreground">(auto-calculated from the last Impugned Order; editable)</span>
+                    <span className="text-[11px] text-muted-foreground">(enter number of days of delay)</span>
                   </div>
                 )}
               </div>

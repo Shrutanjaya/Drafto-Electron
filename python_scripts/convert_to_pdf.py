@@ -50,20 +50,22 @@ def _get_word_pids() -> set[int]:
 
 
 def _kill_spawned_word(pre_existing_pids: set[int], target_pid: int | None = None) -> None:
-    """Terminate only the WINWORD.EXE instance(s) spawned by our automation."""
-    pids_to_kill = (_get_word_pids() - pre_existing_pids)
-    if target_pid is not None and target_pid not in pre_existing_pids:
-        pids_to_kill.add(target_pid)
-    for pid in pids_to_kill:
-        try:
-            subprocess.run(
-                ["taskkill", "/F", "/PID", str(pid)],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                timeout=10,
-            )
-        except Exception:
-            pass
+    """Terminate ONLY the exact WINWORD.EXE PID spawned by our COM automation.
+    Never kills unrelated Word instances opened by the user while Drafto exports."""
+    if target_pid is None or target_pid in pre_existing_pids:
+        return
+    # Only force-kill if our exact spawned PID is still alive after Quit()
+    if target_pid not in _get_word_pids():
+        return
+    try:
+        subprocess.run(
+            ["taskkill", "/F", "/PID", str(target_pid)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=10,
+        )
+    except Exception:
+        pass
 
 
 def _convert_with_word(docx_path: str, pdf_path: str, pre_existing_pids: set[int]) -> None:
@@ -198,9 +200,10 @@ def convert_docx_to_pdf(docx_path: str, pdf_path: str) -> None:
 
 
 def _launch_word():
-    """Launch a hidden, modal-suppressed Word.Application COM instance."""
+    """Launch a hidden, modal-suppressed Word.Application COM instance and capture its exact PID."""
     import win32com.client
 
+    pids_before = _get_word_pids()
     word = win32com.client.DispatchEx("Word.Application")
     spawned_pid = None
     try:
@@ -209,6 +212,10 @@ def _launch_word():
             _, spawned_pid = win32process.GetWindowThreadProcessId(word.Hwnd)
     except Exception:
         pass
+    if not spawned_pid:
+        new_pids = _get_word_pids() - pids_before
+        if len(new_pids) == 1:
+            spawned_pid = next(iter(new_pids))
     try:
         word.Visible = False
     except Exception:
@@ -233,10 +240,13 @@ def _close_word(word, pre_existing_pids: set[int], spawned_pid: int | None) -> N
     try:
         if word is not None:
             word.Quit(0)  # wdDoNotSaveChanges
+            # Give Word a brief moment to exit cleanly before checking if taskkill is needed
+            time.sleep(0.4)
     except Exception:
         try:
             if word is not None:
                 word.Quit()
+                time.sleep(0.4)
         except Exception:
             _kill_spawned_word(pre_existing_pids, spawned_pid)
 
@@ -262,10 +272,11 @@ def _convert_batch_with_word(items: list[dict], pre_existing_pids: set[int]) -> 
 
     def _reset_word():
         nonlocal word, spawned_pid
-        _close_word(word, pre_existing_pids, spawned_pid)
+        old_pid = spawned_pid
+        _close_word(word, pre_existing_pids, old_pid)
         word = None
         spawned_pid = None
-        _kill_spawned_word(pre_existing_pids)
+        _kill_spawned_word(pre_existing_pids, old_pid)
         time.sleep(0.8)
 
     try:
