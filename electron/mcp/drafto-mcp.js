@@ -19,7 +19,7 @@ const http = require("http");
 const readline = require("readline");
 
 const SERVER_NAME = "drafto";
-const SERVER_VERSION = "3.1.1";
+const SERVER_VERSION = "3.1.2";
 const SUPPORTED_PROTOCOL_VERSIONS = ["2025-03-26", "2024-11-05"];
 const BRIDGE_FILE = path.join(os.homedir(), ".drafto", "mcp-bridge.json");
 
