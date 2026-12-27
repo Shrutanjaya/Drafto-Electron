@@ -59,6 +59,7 @@ export function ScWpIasTab() {
   const { fields: customIaFields, append: appendCustomIa, remove: removeCustomIa } = useFieldArray({
     control: form.control,
     name: "customIas",
+    keyName: "_rhfId",
   });
 
   const watchedCustomIas = useWatch({ control: form.control, name: "customIas" }) || [];

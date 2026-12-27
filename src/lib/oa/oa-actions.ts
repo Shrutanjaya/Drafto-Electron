@@ -315,7 +315,11 @@ function createOaPartiesHeader(project: DraftoProject, o?: { size?: number }): C
 // ── reliefs ──────────────────────────────────────────────────────────────────
 function reliefStrings(project: DraftoProject): string[] {
   const items = (project.oa.reliefs || []).map((r) => r.particulars).filter(htmlHasText);
-  return [...items, `<p>${RESIDUARY}</p>`];
+  const lastPlain = items.length > 0
+    ? items[items.length - 1].replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim()
+    : "";
+  const alreadyHasResiduary = /^pass\s+(?:any\s+)?such\s+other/i.test(lastPlain);
+  return alreadyHasResiduary ? items : [...items, `<p>${RESIDUARY}</p>`];
 }
 function lowercaseLeadInHtml(html: string): string {
   // Lowercase the first visible word's initial capital when spliced mid-sentence
@@ -328,6 +332,28 @@ function oaPrayersInline(project: DraftoProject): string {
   return reliefStrings(project)
     .map((r, i) => `[${enumLabel(i, style)}] ${lowercaseLeadInHtml(inlineHtml(r))}`)
     .join(" ");
+}
+
+/** Plain-text mirror of `oaPrayersInline` for live preview in the CAT Applications tab. */
+export function oaPrayersInlinePlain(project: DraftoProject): string {
+  const style = (project.oa?.numbering?.prayer || "lower-roman") as EnumStyle;
+  const joined = reliefStrings(project)
+    .map((r, i) => {
+      const plain = inlineHtml(r)
+        .replace(/<[^>]+>/g, " ")
+        .replace(/&nbsp;/gi, " ")
+        .replace(/&amp;/gi, "&")
+        .replace(/&lt;/gi, "<")
+        .replace(/&gt;/gi, ">")
+        .replace(/&quot;/gi, '"')
+        .replace(/\s+/g, " ")
+        .trim();
+      const lowered = plain.replace(/^([A-Z])(?=[a-z])/, (ch) => ch.toLowerCase());
+      return `[${enumLabel(i, style)}] ${lowered}`;
+    })
+    .join(" ")
+    .trim();
+  return /[.!?]$/.test(joined) ? joined : `${joined}.`;
 }
 
 // ── deponent / verification ──────────────────────────────────────────────────
@@ -896,7 +922,7 @@ export async function generateOaBody(project: DraftoProject) {
   const mainRef = newRef();
   numbering.push(decimalDef(mainRef));
   const children = [...buildOaBody(project, numbering, mainRef), ...buildLastPage(project, null, numbering)];
-  return pack(oaDoc(children, numbering), "OA.docx");
+  return pack(oaDoc(children, numbering), "Original Application.docx");
 }
 
 // Everything the OA needs, as one document (each component on a fresh page):
@@ -940,7 +966,7 @@ export async function generateOaAll(project: DraftoProject) {
     // No per-person vakalatnama to attach to — the letters follow the combined one.
     if (sg.authorityLetters) for (let i = 1; i < sg.count; i++) add(buildAuthorityLetter(project, i));
   }
-  return pack(oaDoc(children, numbering), "OA-Complete.docx");
+  return pack(oaDoc(children, numbering), "Original Application (Complete).docx");
 }
 
 // ── per-component generators (used by the PDF paper-book assembler) ──────────
@@ -949,16 +975,16 @@ export function oaAnnexLabel(pNumber: number, annex: { isColly?: boolean }): str
 }
 
 export async function generateOaIndexDoc(project: DraftoProject, pageRanges?: Record<string, string>, includeSignature = false) {
-  return pack(oaDoc(buildOaIndex(project, pageRanges, includeSignature)), "OA-Index.docx");
+  return pack(oaDoc(buildOaIndex(project, pageRanges, includeSignature)), "Index.docx");
 }
 export async function generateOaMemoDoc(project: DraftoProject, includeSignature = false) {
-  return pack(oaDoc(buildOaMemo(project, includeSignature)), "OA-MemoOfParties.docx");
+  return pack(oaDoc(buildOaMemo(project, includeSignature)), "Memo of Parties.docx");
 }
 export async function generateOaSynopsisDoc(project: DraftoProject) {
   initOaExportContext(project);
   const numbering: any[] = [];
   const children = buildOaSynopsisAndLod(project, numbering);
-  return pack(oaDoc(children, numbering), "OA-SynopsisAndLoD.docx");
+  return pack(oaDoc(children, numbering), "Synopsis and List of Dates.docx");
 }
 /** Paras 1–9 only (the Last Page is a separate component in the paper-book). */
 export async function generateOaBodyOnly(project: DraftoProject) {
@@ -1002,7 +1028,7 @@ export async function generateOaApplicationsDoc(project: DraftoProject) {
     children.push(...buildMaChildren(project, ma, numbering));
   }
   if (!children.length) children.push(new Paragraph({ children: [smartTextRun("No applications — none are triggered and none have been added.")] }));
-  return pack(oaDoc(children, numbering), "OA-Applications.docx");
+  return pack(oaDoc(children, numbering), "Applications (MAs).docx");
 }
 
 /** Signing Pages: the Last Page(s), the Vakalatnama and every application's
@@ -1052,7 +1078,7 @@ export async function generateOaSigningPagesDoc(project: DraftoProject) {
   } else {
     bundleFor(null);
   }
-  return pack(oaDoc(children, numbering), "OA-SigningPages.docx");
+  return pack(oaDoc(children, numbering), "Signing Pages.docx");
 }
 
 /** A single Applicant's vakalatnama (used when each signs their own). */

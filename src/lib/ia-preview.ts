@@ -94,6 +94,7 @@ export interface IaPreviewOpts {
 // The IA-specific lead-in paragraph that introduces the user's grounds/content.
 export function getIaLeadIn(id: string, o: IaPreviewOpts = {}): string {
   const delay = o.delayDays ?? "__";
+  const delayUnit = String(delay).trim() === "1" ? "day" : "days";
   const io = o.io || IO;
   const docNoun = o.docNoun || "SLP";
   const partyNoun = o.partyNoun || "Petitioner";
@@ -102,9 +103,9 @@ export function getIaLeadIn(id: string, o: IaPreviewOpts = {}): string {
   const undertakes = o.multiPet ? "undertake" : "undertakes";
   switch (id) {
     case "condonationOfDelay":
-      return `This application, seeking condonation of delay of ${delay} days in filing the accompanying ${docNoun}, is preferred on the following grounds:`;
+      return `This application, seeking condonation of delay of ${delay} ${delayUnit} in filing the accompanying ${docNoun}, is preferred on the following grounds:`;
     case "condonationOfDelayInRefiling":
-      return `This application, seeking condonation of delay of ${delay} days in refiling the accompanying ${docNoun}, is preferred on the following grounds:`;
+      return `This application, seeking condonation of delay of ${delay} ${delayUnit} in refiling the accompanying ${docNoun}, is preferred on the following grounds:`;
     case "exemptionCertifiedCopy": {
       let t = `This application seeks exemption from filing certified copy of ${io}. `;
       if (o.ccApplied === "yes") {
@@ -135,6 +136,7 @@ export function getIaLeadIn(id: string, o: IaPreviewOpts = {}): string {
 // The IA-specific prayer (shown before the common "any other order" tail).
 export function getIaPrayer(id: string, o: IaPreviewOpts = {}): string {
   const delay = o.delayDays ?? "__";
+  const delayUnit = String(delay).trim() === "1" ? "day" : "days";
   const io = o.io || IO;
   const docNoun = o.docNoun || "SLP";
   const partyNoun = o.partyNoun || "Petitioner";
@@ -142,9 +144,9 @@ export function getIaPrayer(id: string, o: IaPreviewOpts = {}): string {
   const adDocWord = o.adCount === 1 ? "document" : "documents";
   switch (id) {
     case "condonationOfDelay":
-      return `Condone the delay of ${delay} days in filing the accompanying ${docNoun} against ${io}; and`;
+      return `Condone the delay of ${delay} ${delayUnit} in filing the accompanying ${docNoun} against ${io}; and`;
     case "condonationOfDelayInRefiling":
-      return `Condone the delay of ${delay} days in refiling the accompanying ${docNoun} against ${io}; and`;
+      return `Condone the delay of ${delay} ${delayUnit} in refiling the accompanying ${docNoun} against ${io}; and`;
     case "exemptionCertifiedCopy":
       return `Grant exemption to the ${pet} from filing certified copy of ${io}; and`;
     case "additionalDocuments":

@@ -59,6 +59,23 @@ export function OaPdfGenerationDialog({
     };
   }, []);
 
+  // Stream live OCR & E-Filing optimization progress from Electron main process
+  useEffect(() => {
+    if (!isProcessingOcr || !window.electron?.onOcrProgress) return;
+    const off = window.electron.onOcrProgress((p) => {
+      if (p.phase === "compress") {
+        setProgressLabel(`Optimizing for E-Filing: page ${p.done} of ${p.total}…`);
+      } else if (p.scanned === 0) {
+        setProgressLabel(`All ${p.total} pages already have selectable text — keeping sharp…`);
+      } else {
+        setProgressLabel(
+          `Smart OCR: ${p.done} / ${p.scanned} scanned page${p.scanned === 1 ? "" : "s"} (${p.skippedVector} vector kept sharp)`
+        );
+      }
+    });
+    return () => { if (typeof off === "function") off(); };
+  }, [isProcessingOcr]);
+
   useEffect(() => {
     if (!isGenerating && !isProcessingOcr) return;
     const handler = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = ""; };
@@ -641,12 +658,12 @@ export function OaPdfGenerationDialog({
       ocr={{
         checked: ocr,
         onChange: setOcr,
-        disabled: isGenerating || isProcessingOcr,
+        disabled: isGenerating || isProcessingOcr || (typeof navigator !== "undefined" && /Mac/i.test(navigator.platform)),
       }}
       compress={{
         checked: compress,
         onChange: setCompress,
-        disabled: isGenerating || isProcessingOcr,
+        disabled: isGenerating || isProcessingOcr || (typeof navigator !== "undefined" && /Mac/i.test(navigator.platform)),
       }}
       isGenerating={isGenerating}
       progressPercent={progress}

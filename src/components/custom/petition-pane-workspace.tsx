@@ -308,7 +308,7 @@ function PaneHeader<T extends string>({
           data-pane-title
           className={cn(
             "text-xs font-semibold text-foreground truncate min-w-0",
-            showInlineStats && "shrink-0 max-w-full"
+            statsKind && showInlineStats && "shrink-0"
           )}
         >
           {current?.label || section}

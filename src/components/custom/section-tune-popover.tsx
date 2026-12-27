@@ -4,11 +4,22 @@ import React, { useState } from "react";
 import { useFormContext } from "react-hook-form";
 import { SlidersHorizontal, ArrowUpRight, ChevronDown, RotateCcw } from "lucide-react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { Switch } from "@/components/ui/switch";
 import { Input } from "@/components/ui/input";
 import { getSettings } from "@/components/dialogs/settings-dialog";
+import { useToast } from "@/hooks/use-toast";
 import { OA_BENCHES, DEFAULT_OA_BENCH } from "@/lib/oa/oa-benches";
 import type { DraftoProject } from "@/lib/schema";
 import {
@@ -17,7 +28,13 @@ import {
   getGroundsHeadingStyle,
   type GroundsHeadingStyle,
 } from "@/lib/grounds-headings";
-import { factsRowsOf } from "@/lib/wp/facts-mode";
+import {
+  factsRowsFromLod,
+  lodRowsFromFacts,
+  prepareAnnexureModeSwitch,
+  remapAnnexureIdsInHtml,
+} from "@/lib/wp/facts-mode";
+import { buildSearchableFields } from "@/lib/find-replace";
 import { useCanEdit } from "@/providers/entitlement-provider";
 import { cn } from "@/lib/utils";
 
@@ -103,8 +120,10 @@ export function SectionTunePopover({
   const [open, setOpen] = useState(false);
   const [snap, setSnap] = useState<Record<string, any>>(() => getSettings() as any);
   const [, setFormTick] = useState(0);
+  const [emptyTargetPrompt, setEmptyTargetPrompt] = useState<null | "facts" | "lod">(null);
   const form = useFormContext<DraftoProject>();
   const canEdit = useCanEdit();
+  const { toast } = useToast();
 
   const handleOpenChange = (next: boolean) => {
     if (next) {
@@ -165,26 +184,80 @@ export function SectionTunePopover({
   const factsPath = isOa ? "oa.factsRows" : "wp.factsRows";
   const annexModeVal = (form ? (form.getValues(annexModePath as any) as "lod" | "facts" | undefined) : undefined) || "lod";
 
+  const applyBadgeRemap = (proj: DraftoProject, idRemap: Map<string, string>) => {
+    if (!form || idRemap.size === 0) return;
+    const htmlFields = buildSearchableFields(proj).filter((f) => f.isHtml);
+    const touchedTables = new Set<string>();
+    for (const f of htmlFields) {
+      const cur = form.getValues(f.path as any);
+      if (typeof cur !== "string" || !cur.includes("data-annexure-id")) continue;
+      const next = remapAnnexureIdsInHtml(cur, idRemap);
+      if (next !== cur) {
+        form.setValue(f.path as any, next as any, { shouldDirty: true });
+        const top = f.path.split(".")[0];
+        if (top === "listOfDates" || top === "grounds" || top === "questionsOfLaw") {
+          touchedTables.add(top);
+        } else if (f.path.startsWith("wp.factsRows.")) {
+          touchedTables.add("wp.factsRows");
+        } else if (f.path.startsWith("oa.factsRows.")) {
+          touchedTables.add("oa.factsRows");
+        }
+      }
+    }
+    touchedTables.forEach((p) => {
+      window.dispatchEvent(new CustomEvent("drafto-table-reload", { detail: { path: p } }));
+    });
+  };
+
   const handleAnnexureModeSwitch = (newMode: "lod" | "facts") => {
     if (!canEdit || !form || newMode === annexModeVal) return;
     const proj = form.getValues();
+    const res = prepareAnnexureModeSwitch(proj, newMode);
+
+    if (res.needsPopulateFirst) {
+      setOpen(false);
+      setEmptyTargetPrompt(newMode);
+      return;
+    }
+
+    if (res.hasChanges) {
+      form.setValue(res.targetRowsPath as any, res.updatedTargetRows as any, { shouldDirty: true });
+      applyBadgeRemap(proj, res.idRemap);
+    }
     form.setValue(annexModePath as any, newMode, { shouldDirty: true });
-    if (newMode === "facts") {
-      const currentFacts = factsRowsOf(proj);
-      const factsHasAnnexures = currentFacts.some((r: any) => (r.annexures || []).length > 0);
-      const currentLod = proj.listOfDates || [];
-      const lodHasAnnexures = currentLod.some((r: any) => (r.annexures || []).length > 0);
-      if (!factsHasAnnexures && lodHasAnnexures) {
-        const lodMap = new Map(currentLod.map((l: any) => [l.id, l]));
-        const updatedFacts = currentFacts.map((r: any) => {
-          const matchingLod = lodMap.get(r.id);
-          if (matchingLod && (matchingLod.annexures || []).length > 0) {
-            return { ...r, annexures: [...matchingLod.annexures] };
-          }
-          return r;
-        });
-        form.setValue(factsPath as any, updatedFacts as any, { shouldDirty: true });
-      }
+    window.dispatchEvent(new CustomEvent("drafto-table-reload", { detail: { path: res.targetRowsPath } }));
+    if (res.syncedCount > 0) {
+      toast({
+        title: newMode === "facts" ? "Annexures moved to Facts" : "Annexures moved to List of Dates",
+        description: `${res.syncedCount} annexure${res.syncedCount === 1 ? "" : "s"} and all live Annexure badges kept in sync.`,
+      });
+    }
+    bumpForm();
+  };
+
+  const handleConfirmPopulateAndSwitch = () => {
+    if (!canEdit || !form || !emptyTargetPrompt) return;
+    const target = emptyTargetPrompt;
+    setEmptyTargetPrompt(null);
+    const proj = form.getValues();
+    if (target === "facts") {
+      const populated = factsRowsFromLod(proj, []);
+      form.setValue(factsPath as any, populated as any, { shouldDirty: true });
+      form.setValue(annexModePath as any, "facts", { shouldDirty: true });
+      window.dispatchEvent(new CustomEvent("drafto-table-reload", { detail: { path: factsPath } }));
+      toast({
+        title: "Facts populated & annexures switched",
+        description: "All annexures and live Annexure badges are now linked to Facts.",
+      });
+    } else {
+      const populated = lodRowsFromFacts(proj);
+      form.setValue("listOfDates" as any, populated as any, { shouldDirty: true });
+      form.setValue(annexModePath as any, "lod", { shouldDirty: true });
+      window.dispatchEvent(new CustomEvent("drafto-table-reload", { detail: { path: "listOfDates" } }));
+      toast({
+        title: "List of Dates populated & annexures switched",
+        description: "All annexures and live Annexure badges are now linked to List of Dates.",
+      });
     }
     bumpForm();
   };
@@ -251,6 +324,7 @@ export function SectionTunePopover({
       : "formatting";
 
   return (
+    <>
     <Popover open={open} onOpenChange={handleOpenChange}>
       <PopoverTrigger asChild>
         {buttonLabel ? (
@@ -764,5 +838,27 @@ export function SectionTunePopover({
         </div>
       </PopoverContent>
     </Popover>
+
+    <AlertDialog open={emptyTargetPrompt !== null} onOpenChange={(v) => { if (!v) setEmptyTargetPrompt(null); }}>
+      <AlertDialogContent className="sm:max-w-[440px]">
+        <AlertDialogHeader>
+          <AlertDialogTitle>
+            {emptyTargetPrompt === "facts" ? "Facts table has no rows yet" : "List of Dates has no rows yet"}
+          </AlertDialogTitle>
+          <AlertDialogDescription className="text-xs leading-relaxed">
+            {emptyTargetPrompt === "facts"
+              ? "Your annexures are currently in the List of Dates, and the Facts table is empty. Populate Facts from the List of Dates so every annexure, attached PDF, and live Annexure badge stays intact."
+              : "Your annexures are currently in Facts, and the List of Dates is empty. Copy the Facts rows into the List of Dates so every annexure, attached PDF, and live Annexure badge stays intact."}
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel>Cancel</AlertDialogCancel>
+          <AlertDialogAction onClick={handleConfirmPopulateAndSwitch}>
+            {emptyTargetPrompt === "facts" ? "Populate Facts & Switch" : "Copy to List of Dates & Switch"}
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+    </>
   );
 }

@@ -50,8 +50,8 @@ const tableSpacing = { before: 120, after: 120 };
 
 function partyHeaders(project: DraftoProject) {
   return {
-    petHeader: getPartyHeader(project.petitioners) || "[Petitioner]",
-    resHeader: getPartyHeader(project.respondents) || "[Respondents]",
+    petHeader: getPartyHeader(project.petitioners) || "",
+    resHeader: getPartyHeader(project.respondents) || "",
   };
 }
 
@@ -109,9 +109,10 @@ async function pack(doc: Document, fileName: string) {
 function annexIndexRuns(pNumber: number, annex: Annexure): (TextRun | string)[] {
   const copy = annex.copyType || "true copy";
   const prefixPhrase = annex.isColly ? "True copies of " : `A ${copy} of `;
+  const titleText = cleanAnnexureTitle(annex.title, annex.date, { stripCopyPrefix: true });
   const runs: (TextRun | string)[] = [
     smartTextRun({ text: `${annexLabel(pNumber, annex)}: `, bold: true }),
-    convertToSmartQuotes(`${prefixPhrase}${cleanAnnexureTitle(annex.title, annex.date, { stripCopyPrefix: true }) || "[description]"}`),
+    convertToSmartQuotes(`${prefixPhrase}${titleText}`),
   ];
   // The user's own words for this annexure close the sentence (and carry the
   // full stop), as they do in the Supreme Court tool.
@@ -297,7 +298,7 @@ export async function generateWpNoticeOfMotion(project: DraftoProject, includeSi
     ]}),
     ...createWpFiledBy(project, { includeSignature }),
   ]);
-  return pack(doc, "WP-NoticeOfMotion.docx");
+  return pack(doc, "Notice of Motion.docx");
 }
 
 // ── Urgency Application ─────────────────────────────────────────────────────
@@ -314,7 +315,7 @@ export async function generateWpUrgencyApplication(project: DraftoProject, inclu
     new Paragraph({ children: [smartTextRun("For the reasons stated in the accompanying writ petition, the same may be listed before the Hon’ble Court urgently as per the applicable rules.")] }),
     ...createWpFiledBy(project, { includeSignature }),
   ]);
-  return pack(doc, "WP-UrgencyApplication.docx");
+  return pack(doc, "Urgency Application.docx");
 }
 
 // ── Memo of Parties ─────────────────────────────────────────────────────────
@@ -333,7 +334,7 @@ export async function generateWpMemoOfParties(project: DraftoProject, includeSig
     parties.map((p, i) => new TableRow({ children: [
       new TableCell({ children: [new Paragraph({ text: `${i + 1}.`, spacing: tableSpacing })], verticalAlign: VerticalAlign.TOP, margins: cellMargins }),
       new TableCell({ children: [
-        new Paragraph({ children: [smartTextRun({ text: p.name || "[Name]", bold: true })], spacing: tableSpacing }),
+        new Paragraph({ children: [smartTextRun({ text: p.name || "", bold: true })], spacing: tableSpacing }),
         // Service designation, e.g. "Through its Standing Counsel".
         ...(p.through?.trim() ? [new Paragraph({ children: [smartTextRun({ text: p.through.trim(), italics: true })], spacing: tableSpacing })] : []),
         ...(p.address ? [new Paragraph({ text: p.address, spacing: tableSpacing })] : []),
@@ -359,7 +360,7 @@ export async function generateWpMemoOfParties(project: DraftoProject, includeSig
     table,
     ...createWpFiledBy(project, { includeSignature, showPetitionerBlock: true }),
   ]);
-  return pack(doc, "WP-MemoOfParties.docx");
+  return pack(doc, "Memo of Parties.docx");
 }
 
 function centeredBoldCell(text: string): Paragraph {
@@ -413,7 +414,7 @@ export async function generateWpSynopsisAndLod(project: DraftoProject) {
   children.push(centeredBold("LIST OF DATES"), lodTable);
 
   const doc = wpDoc(children, uniqueNumbering);
-  return pack(doc, "WP-SynopsisAndListOfDates.docx");
+  return pack(doc, "Synopsis and List of Dates.docx");
 }
 
 // ── Reliefs ────────────────────────────────────────────────────────────────
@@ -511,7 +512,7 @@ export async function generateWpPetition(project: DraftoProject, opts?: { includ
     ...para1.paragraphs,
     // 2. Facts
     listItemRuns(factsRef, [smartTextRun({ text: "FACTS", bold: true }), ": The facts and circumstances giving rise to this writ petition are as under:"]),
-    ...(facts.paragraphs.length ? facts.paragraphs : [new Paragraph({ children: [smartTextRun("[Facts — generated from the List of Dates.]")] })]),
+    ...facts.paragraphs,
     // 3. Grounds
     listItemRuns(groundsRef, [smartTextRun({ text: "GROUNDS", bold: true }), ": This writ petition is filed on the following grounds which are taken in addition and without prejudice to each other:"]),
     ...groundsParagraphs,
@@ -534,7 +535,7 @@ export async function generateWpPetition(project: DraftoProject, opts?: { includ
   ];
 
   const uniqueNumbering = numbering.filter((v, i, a) => a.findIndex(t => t.reference === v.reference) === i);
-  return pack(wpDoc(children, uniqueNumbering), "WP-Petition.docx");
+  return pack(wpDoc(children, uniqueNumbering), "Writ Petition.docx");
 }
 
 // Standalone petition affidavit (used by the PDF path so an uploaded signed
@@ -544,14 +545,14 @@ export async function generateWpAffidavit(project: DraftoProject) {
   const { petHeader, resHeader } = partyHeaders(project);
   const nb = numberer();
   const children = buildAffidavitChildren(project, "petition", petHeader, resHeader, nb.defs);
-  return pack(wpDoc(children, nb.defs), "WP-Affidavit.docx");
+  return pack(wpDoc(children, nb.defs), "Affidavit - Writ Petition.docx");
 }
 
 // ── Affidavit (shared by the petition and CMs) ──────────────────────────────
 
 // The deponent defaults to the sole/first petitioner's name when not set.
 function deponentName(project: DraftoProject): string {
-  return project.deponent?.name?.trim() || project.petitioners?.[0]?.name?.trim() || "[Deponent]";
+  return project.deponent?.name?.trim() || project.petitioners?.[0]?.name?.trim() || "";
 }
 
 // Opening affidavit paragraph, phrased for the deponent's capacity (the shared
@@ -634,7 +635,6 @@ export async function generateWpVakalatnama(project: DraftoProject) {
   const g = getPartyGrammar(project);
   const { petHeader, resHeader } = partyHeaders(project);
   const adv = wpAdvocate(project);
-  const advName = [adv.name, adv.firm].filter(Boolean).join(", ") || "[Advocate]";
 
   // All petitioners execute the vakalatnama (each gets a signature slot below);
   // "X and Ors." from the cause title is never used as an executant.
@@ -700,15 +700,64 @@ export async function generateWpVakalatnama(project: DraftoProject) {
       ]})],
     }),
   ], nb.defs, { vak: true });
-  return pack(doc, "WP-Vakalatnama.docx");
+  return pack(doc, "Vakalatnama.docx");
 }
 
 // ── CM Applications ─────────────────────────────────────────────────────────
 
-// Frozen opening/closing paragraphs shared by every CM (like the SLP IAs). The
-// opening para references the writ petition's opening prayer verbatim.
-const CM_PARA1 = "The accompanying writ petition has been filed praying that this Hon’ble Court be pleased to grant the reliefs set out therein. The contents of the writ petition are not being repeated here for the sake of brevity and may kindly be treated as part and parcel of this application.";
-const CM_GOODFAITH = "This application is filed in good faith and in the interest of justice. No prejudice would be caused to the Respondent(s) if this application were allowed.";
+// Shared opening/closing/prayer helpers for Delhi HC CMs so the Applications
+// tab live preview and the generated DOCX/PDF stay 100% identical.
+const CM_PARA1_FALLBACK =
+  "The accompanying writ petition has been filed praying that this Hon’ble Court be pleased to grant the reliefs set out therein. The contents of the writ petition are not being repeated here for the sake of brevity and may kindly be treated as part and parcel of this application.";
+
+export const WP_CM_PRAYER_LEAD =
+  "In view of the foregoing averments, it is most respectfully prayed that this Hon’ble Court may be pleased to:";
+
+export function wpCmGoodFaithClosing(project: DraftoProject): string {
+  const g = getPartyGrammar(project);
+  return `This application is filed in good faith and in the interest of justice. No prejudice would be caused to the ${g.Res} if this application were allowed.`;
+}
+
+/** Splices the Writ Petition's reliefs inline into CM Para 1 (HTML for DOCX). */
+export function wpCmPara1Html(project: DraftoProject): string {
+  const reliefs = reliefItems(project);
+  if (reliefs.length === 0) return `<p>${CM_PARA1_FALLBACK}</p>`;
+  const num = getWpNumbering();
+  const joined = reliefs
+    .map((h, i) => `[${enumLabel(i, num.prayers)}] ${inlineHtml(h)}`)
+    .join(" ")
+    .trim();
+  const end = /[.!?]$/.test(joined.replace(/<[^>]+>/g, "").trim()) ? joined : `${joined}.`;
+  return `<p>The accompanying writ petition has been filed praying that this Hon’ble Court may be pleased to issue an appropriate writ, order or direction and: ${end} The contents of the writ petition are not being repeated here for the sake of brevity and may kindly be treated as part and parcel of this application.</p>`;
+}
+
+/** Plain-text mirror of `wpCmPara1Html` for live preview in the Applications tab. */
+export function wpCmPara1Plain(project: DraftoProject): string {
+  const reliefs = reliefItems(project);
+  if (reliefs.length === 0) return CM_PARA1_FALLBACK;
+  const num = getWpNumbering();
+  const joined = reliefs
+    .map((h, i) => `[${enumLabel(i, num.prayers)}] ${htmlToPlainText(h)}`)
+    .join(" ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const end = /[.!?]$/.test(joined) ? joined : `${joined}.`;
+  return `The accompanying writ petition has been filed praying that this Hon’ble Court may be pleased to issue an appropriate writ, order or direction and: ${end} The contents of the writ petition are not being repeated here for the sake of brevity and may kindly be treated as part and parcel of this application.`;
+}
+
+export function wpStdCmPara2(
+  key: "stay" | "lengthySynopsis" | "exemptionCopies",
+  project: DraftoProject
+): string {
+  const g = getPartyGrammar(project);
+  if (key === "stay") {
+    return "This application is being filed praying that this Hon’ble Court be pleased to stay the operation of the Impugned Order during the pendency of the writ petition.";
+  }
+  if (key === "lengthySynopsis") {
+    return `This application is being filed praying that this Hon’ble Court be pleased to permit the ${g.Pet} to file a lengthy Synopsis and List of Dates.`;
+  }
+  return `This application is being filed praying that this Hon’ble Court be pleased to exempt the ${g.Pet} from filing legible/clear copies, certified copies or true typed copies of the annexures to the writ petition.`;
+}
 
 // Standard titles for the three built-in CMs. The user can override each title
 // in the Applications tab (empty override = these defaults).
@@ -744,7 +793,7 @@ function activeCms(project: DraftoProject): CmSpec[] {
     cms.push({
       key: "stay",
       title: c.stay.title?.trim() || WP_STD_CM_TITLES.stay,
-      para2: "This application is being filed praying that this Hon’ble Court be pleased to stay the operation of the Impugned Order during the pendency of the writ petition.",
+      para2: wpStdCmPara2("stay", project),
       middle: mid(c.stay.body),
       prayers: mid(c.stay.prayers),
       annexures: [],
@@ -754,7 +803,7 @@ function activeCms(project: DraftoProject): CmSpec[] {
     cms.push({
       key: "lengthySynopsis",
       title: c.lengthySynopsis.title?.trim() || WP_STD_CM_TITLES.lengthySynopsis,
-      para2: `This application is being filed praying that this Hon’ble Court be pleased to permit the ${g.Pet} to file a lengthy Synopsis and List of Dates.`,
+      para2: wpStdCmPara2("lengthySynopsis", project),
       middle: mid(c.lengthySynopsis.body),
       prayers: mid(c.lengthySynopsis.prayers),
       annexures: [],
@@ -764,7 +813,7 @@ function activeCms(project: DraftoProject): CmSpec[] {
     cms.push({
       key: "exemptionCopies",
       title: c.exemptionCopies.title?.trim() || WP_STD_CM_TITLES.exemptionCopies,
-      para2: `This application is being filed praying that this Hon’ble Court be pleased to exempt the ${g.Pet} from filing legible/clear copies, certified copies or true typed copies of the annexures to the writ petition.`,
+      para2: wpStdCmPara2("exemptionCopies", project),
       middle: mid(c.exemptionCopies.body),
       prayers: mid(c.exemptionCopies.prayers),
       annexures: [],
@@ -825,16 +874,16 @@ function renderCmChildren(project: DraftoProject, cm: CmSpec, petHeader: string,
     ...createWpPartiesHeader(petHeader, resHeader),
     new Paragraph({ spacing: { before: 240 }, alignment: AlignmentType.JUSTIFIED, indent: { left: 720, right: 720 }, children: [smartTextRun({ text: (cm.title || "").toUpperCase(), bold: true })] }),
     new Paragraph({ children: [smartTextRun(`The ${getPartyGrammar(project).Pet} most respectfully ${getPartyGrammar(project).submits} that:`)] }),
-    // 1. frozen opening (writ-petition reference)
-    listItem(mainRef, CM_PARA1, { before: 60 }),
+    // 1. opening (writ-petition reference with spliced reliefs inline)
+    ...htmlListItems(mainRef, [wpCmPara1Html(project)], numbering),
     // 2. "This application is being filed praying that…"
     ...htmlListItems(mainRef, [adaptPartyText(cm.para2, getPartyGrammar(project))].filter(htmlHasText), numbering),
     // 3..n editable middle paras
     ...htmlListItems(mainRef, cm.middle, numbering),
     // frozen good-faith / no-prejudice closing
-    listItem(mainRef, `This application is filed in good faith and in the interest of justice. No prejudice would be caused to the ${getPartyGrammar(project).Res} if this application were allowed.`, { before: 60 }),
+    listItem(mainRef, wpCmGoodFaithClosing(project), { before: 60 }),
     // PRAYERS lead-in + editable lettered prayers (last = residuary)
-    listItemRuns(mainRef, [smartTextRun({ text: "PRAYERS:", bold: true }), " In view of the foregoing averments, it is most respectfully prayed that this Hon’ble Court may be pleased to:"]),
+    listItemRuns(mainRef, [smartTextRun({ text: "PRAYERS:", bold: true }), ` ${WP_CM_PRAYER_LEAD}`]),
     ...htmlListItems(nb.styled(num.prayers), cm.prayers, numbering),
     ...createWpFiledBy(project, { includeSignature }),
     // CM affidavit — left out when the user has uploaded a signed one, which
@@ -850,7 +899,7 @@ export async function generateWpCms(project: DraftoProject) {
   const g = getPartyGrammar(project);
   const { petHeader, resHeader } = partyHeaders(project);
   const cms = activeCms(project);
-  if (cms.length === 0) return pack(wpDoc([new Paragraph("")]), "WP-CMs.docx");
+  if (cms.length === 0) return pack(wpDoc([new Paragraph("")]), "Applications (CMs).docx");
 
   const nb = numberer();
   const numbering = nb.defs;
@@ -859,7 +908,7 @@ export async function generateWpCms(project: DraftoProject) {
     if (idx > 0) children.push(new Paragraph({ children: [new PageBreak()] }));
     children.push(...renderCmChildren(project, cm, petHeader, resHeader, nb, numbering));
   });
-  return pack(wpDoc(children, numbering), "WP-CMs.docx");
+  return pack(wpDoc(children, numbering), "Applications (CMs).docx");
 }
 
 // A single CM as its own docx (used by the PDF assembler for per-CM bookmarks).
@@ -962,7 +1011,7 @@ export async function generateWpIndex(project: DraftoProject, pageRanges?: Recor
       num: "(i)",
       label: "Main law point involved mentioning the page and paragraph of the petition:",
       text: [
-        d.mainLawPoint?.trim() || "[To be specified]",
+        d.mainLawPoint?.trim() || "",
         d.lawPointPageAndPara?.trim() ? `(Page No. / Paragraph: ${d.lawPointPageAndPara.trim()})` : "",
       ].filter(Boolean).join(" "),
     },
@@ -1004,7 +1053,7 @@ export async function generateWpIndex(project: DraftoProject, pageRanges?: Recor
     {
       num: "(ix)",
       label: "The hard copy and soft copy are the same:",
-      text: d.hardAndSoftCopySame ? "Certified that the hard copy and soft copy are the same." : "Certified that the hard copy and soft copy are the same.",
+      text: d.hardAndSoftCopySame ? "Certified that the hard copy and soft copy are the same." : "",
     },
   ];
 
@@ -1042,5 +1091,5 @@ export async function generateWpIndex(project: DraftoProject, pageRanges?: Recor
     ...noteParagraphs,
     ...createWpFiledBy(project, { includeSignature, showPetitionerBlock: true }),
   ]);
-  return pack(doc, "WP-Index.docx");
+  return pack(doc, "Index.docx");
 }

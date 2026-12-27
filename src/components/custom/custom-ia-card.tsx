@@ -11,6 +11,7 @@ import { cn } from "@/lib/utils";
 import type { DraftoProject } from "@/lib/schema";
 import { FormControl, FormField, FormItem } from "../ui/form";
 import { Input } from "../ui/input";
+import { Textarea } from "../ui/textarea";
 import { IaGroundTable } from "./ia-ground-table";
 import { AamTable } from "./aam-table";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "../ui/alert-dialog";
@@ -82,7 +83,7 @@ export function CustomIaCard({ index, onRemove, basePath, para2Label }: CustomIa
                   control={form.control}
                   name={`${base}.para2` as any}
                   render={({ field }) => (
-                    <FormItem><FormControl><Input {...field} className="text-xs" /></FormControl></FormItem>
+                    <FormItem><FormControl><Textarea {...field} rows={2} className="text-xs" /></FormControl></FormItem>
                   )}
                 />
               </div>

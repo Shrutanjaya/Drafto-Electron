@@ -15,7 +15,7 @@ export interface VakAdvocate {
 // number … and email address …". Details the user has not filled in are simply
 // left out, so the sentence never reads with a gap in it.
 export function vakalatnamaAppointment(adv: VakAdvocate): string {
-  const name = (adv.name || "").trim() || "[Advocate]";
+  const name = (adv.name || "").trim();
   const firm = (adv.firm || "").trim();
 
   const having: string[] = [];
@@ -26,10 +26,11 @@ export function vakalatnamaAppointment(adv: VakAdvocate): string {
     ? having[0] || ""
     : `${having.slice(0, -1).join(", ")} and ${having[having.length - 1]}`;
 
+  if (!name && !firm && !list) return "";
   // "A. N. Advocate of Chambers & Co., having the address …, phone number …
   // and email address …" — the comma belongs before "having", whether or not a
   // firm was named.
-  return `${name}${firm ? ` of ${firm}` : ""}${list ? `, having ${list}` : ""}`;
+  return `${name}${firm ? (name ? ` of ${firm}` : firm) : ""}${list ? `${name || firm ? ", " : ""}having ${list}` : ""}`;
 }
 
 // The whole opening paragraph.

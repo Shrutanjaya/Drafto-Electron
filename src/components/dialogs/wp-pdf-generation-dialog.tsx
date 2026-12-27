@@ -2,13 +2,23 @@
 
 import React, { useEffect, useState, useRef } from "react";
 import { useFormContext } from "react-hook-form";
-import { ArrowUp, ArrowDown, OctagonAlert, AlertTriangle, CheckCircle2, Upload } from "lucide-react";
+import { ArrowUp, ArrowDown, OctagonAlert, AlertTriangle, CheckCircle2, Upload, ChevronRight } from "lucide-react";
 import { pickFile } from "@/lib/utils/pick-file";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { ScrollArea } from "@/components/ui/scroll-area";
 import type { DraftoProject } from "@/lib/schema";
 import { wpPreflight } from "@/lib/wp/wp-preflight";
 import { wpFrontMatterOrder, wpActiveCms, wpCmTitle } from "@/lib/wp/wp-actions";
 import { wpAnnexureOrder, annexLabel, cmAnnexLabel, cmAnnexIndexText } from "@/lib/wp/wp-annexures";
+import { getWpFiledBy } from "@/lib/wp/wp-settings";
 import { hasUsableFile, fileNameOf, refreshFileAvailability } from "@/lib/file-availability";
 import { annexureDetails } from "@/lib/annexure-details";
 import { useEntitlement, useExportPermission } from "@/providers/entitlement-provider";
@@ -20,11 +30,168 @@ import { incrementGenerationCount } from "@/lib/firebase/usage-service";
 import { vakalatnamaIndexTitle } from "@/lib/vakalatnama";
 import { VakalatnamaExtrasControl } from "./vakalatnama-extras-control";
 import { SectionTunePopover } from "@/components/custom/section-tune-popover";
+import { FIND_REVEAL_EVENT, setPendingReveal } from "@/lib/find-reveal";
 import {
   PaperbookGeneratorView,
   type PaperbookItem,
   type PaperbookNote,
 } from "./paperbook-generator-view";
+
+interface WpValidationJumpTarget {
+  tabId: "preliminary" | "petition" | "cms";
+  section?: string;
+  subSection?: string;
+}
+
+interface WpValidationItem extends WpValidationJumpTarget {
+  label: string;
+}
+
+interface WpValidationResult {
+  warnings: Array<{ text: string } & WpValidationJumpTarget>;
+  issues: Array<{ tab: string; tabId: "preliminary" | "petition" | "cms"; items: WpValidationItem[] }>;
+}
+
+const stripHtmlText = (s: unknown) =>
+  String(s ?? "").replace(/<[^>]*>/g, " ").replace(/&nbsp;/g, " ").replace(/\s+/g, " ").trim();
+
+function validateWpProjectForPdf(project: DraftoProject): WpValidationResult {
+  const warnings: WpValidationResult["warnings"] = [];
+  const issues: WpValidationResult["issues"] = [];
+
+  // Filing date check (matches SC pre-check warning)
+  if (project.advocate?.filingDate) {
+    const fd = new Date(project.advocate.filingDate as any);
+    const today = new Date();
+    if (
+      !isNaN(fd.getTime()) &&
+      (fd.getFullYear() !== today.getFullYear() ||
+        fd.getMonth() !== today.getMonth() ||
+        fd.getDate() !== today.getDate())
+    ) {
+      const fdStr = `${String(fd.getDate()).padStart(2, "0")}.${String(fd.getMonth() + 1).padStart(2, "0")}.${fd.getFullYear()}`;
+      warnings.push({
+        text: `Filing Date is set to ${fdStr} (not today). Please confirm before filing.`,
+        tabId: "preliminary",
+        subSection: "advocate",
+      });
+    }
+  }
+
+  // 1. Preliminary
+  const prelimItems: WpValidationItem[] = [];
+  if (!(project.petitioners || []).some((p) => p?.name?.trim())) {
+    prelimItems.push({ label: "Petitioner No. 1 Name", tabId: "preliminary", subSection: "parties" });
+  }
+  if (!(project.respondents || []).some((r) => r?.name?.trim())) {
+    prelimItems.push({ label: "Respondent No. 1 Name", tabId: "preliminary", subSection: "parties" });
+  }
+
+  // Index Disclosures
+  const d = (project.wp as any)?.indexDisclosures || {};
+  if (!String(d.mainLawPoint || "").trim()) {
+    prelimItems.push({ label: "Index Disclosures — Main Law Point", tabId: "preliminary", subSection: "disclosures" });
+  }
+  if (d.caveatReceived && !String(d.caveatDetails || "").trim()) {
+    prelimItems.push({ label: "Index Disclosures — Caveat Details", tabId: "preliminary", subSection: "disclosures" });
+  }
+  if (d.constitutionalValidityChallenged && !String(d.constitutionalValidityDetails || "").trim()) {
+    prelimItems.push({ label: "Index Disclosures — Constitutional Validity Details", tabId: "preliminary", subSection: "disclosures" });
+  }
+  if (d.mpMlaInvolved && !String(d.mpMlaDetails || "").trim()) {
+    prelimItems.push({ label: "Index Disclosures — MP / MLA Details", tabId: "preliminary", subSection: "disclosures" });
+  }
+  if (!d.hardAndSoftCopySame) {
+    warnings.push({
+      text: "Index Disclosure Note (ix) (hard copy & soft copy identity certificate) is not ticked.",
+      tabId: "preliminary",
+      subSection: "disclosures",
+    });
+  }
+
+  // Advocate Details (project value OR Settings default)
+  const settingsFb = getWpFiledBy();
+  const adv = (project.wp as any)?.advocate || {};
+  const effAdvName = String(adv.name || "").trim() || settingsFb.name.trim();
+  const effAdvAddr = String(adv.address || "").trim() || settingsFb.address.trim();
+  if (!effAdvName) {
+    prelimItems.push({ label: "Advocate Details — Advocate Name", tabId: "preliminary", subSection: "advocate" });
+  }
+  if (!effAdvAddr) {
+    prelimItems.push({ label: "Advocate Details — Office Address", tabId: "preliminary", subSection: "advocate" });
+  }
+  if (!String(project.advocate?.filingPlace || "").trim()) {
+    prelimItems.push({ label: "Advocate Details — Filing Place", tabId: "preliminary", subSection: "advocate" });
+  }
+  if (!project.advocate?.filingDate) {
+    prelimItems.push({ label: "Advocate Details — Filing Date", tabId: "preliminary", subSection: "advocate" });
+  }
+
+  // Deponent Details
+  const dep = project.deponent || ({} as any);
+  if (!String(dep.name || "").trim()) {
+    prelimItems.push({ label: "Deponent — Name", tabId: "preliminary", subSection: "deponent" });
+  }
+  if (!String(dep.fatherName || "").trim()) {
+    prelimItems.push({ label: "Deponent — Father's / Spouse's Name", tabId: "preliminary", subSection: "deponent" });
+  }
+  if (!String(dep.age || "").trim()) {
+    prelimItems.push({ label: "Deponent — Age", tabId: "preliminary", subSection: "deponent" });
+  }
+  if (!String(dep.address || "").trim()) {
+    prelimItems.push({ label: "Deponent — Address", tabId: "preliminary", subSection: "deponent" });
+  }
+  if (prelimItems.length > 0) {
+    issues.push({ tab: "Preliminary", tabId: "preliminary", items: prelimItems });
+  }
+
+  // 2. Petition
+  const petItems: WpValidationItem[] = [];
+  if (!stripHtmlText(project.synopsis)) {
+    petItems.push({ label: "Synopsis", tabId: "petition", section: "synopsis" });
+  }
+  if (!(project.listOfDates || []).some((r) => String(r?.date || "").trim() || stripHtmlText(r?.event))) {
+    petItems.push({ label: "List of Dates", tabId: "petition", section: "listOfDates" });
+  }
+  const fRows = (project.wp as any)?.factsRows || [];
+  if (!fRows.some((r: any) => !r?.isHeading && stripHtmlText(r?.event)) && !stripHtmlText((project.wp as any)?.facts)) {
+    petItems.push({ label: "Facts", tabId: "petition", section: "facts" });
+  }
+  if (!(project.grounds || []).some((g: any) => !g?.isHeading && stripHtmlText(g?.particulars))) {
+    petItems.push({ label: "Grounds", tabId: "petition", section: "grounds" });
+  }
+  const substantiveReliefs = ((project.wp as any)?.reliefs || []).filter((r: any) => {
+    const t = stripHtmlText(r?.particulars);
+    return t.length > 0 && !/^pass\s+(any\s+)?such\s+other/i.test(t);
+  });
+  if (substantiveReliefs.length === 0) {
+    petItems.push({ label: "Main Reliefs / Prayers", tabId: "petition", section: "reliefs" });
+  }
+  if (petItems.length > 0) {
+    issues.push({ tab: "Petition", tabId: "petition", items: petItems });
+  }
+
+  // 3. Applications (Custom CMs with missing essentials)
+  const cmItems: WpValidationItem[] = [];
+  ((project.wp as any)?.customCms || []).forEach((cm: any, idx: number) => {
+    const labelPrefix = cm?.title?.trim() || `Custom CM #${idx + 1}`;
+    const targetSub = cm?.id || `custom-${idx}`;
+    if (!String(cm?.title || "").trim()) {
+      cmItems.push({ label: `${labelPrefix} — Application Title`, tabId: "cms", subSection: targetSub });
+    }
+    if (!(cm?.grounds || []).some((g: any) => stripHtmlText(g?.particulars))) {
+      cmItems.push({ label: `${labelPrefix} — Grounds / Body`, tabId: "cms", subSection: targetSub });
+    }
+    if (!(cm?.prayers || []).some((p: any) => stripHtmlText(p?.particulars))) {
+      cmItems.push({ label: `${labelPrefix} — Prayers`, tabId: "cms", subSection: targetSub });
+    }
+  });
+  if (cmItems.length > 0) {
+    issues.push({ tab: "Applications", tabId: "cms", items: cmItems });
+  }
+
+  return { warnings, issues };
+}
 
 const FRONT_LABELS: Record<"notice" | "urgency" | "memo", string> = {
   notice: "Notice of Motion",
@@ -43,6 +210,8 @@ export function WpPdfGenerationDialog({
 }) {
   const form = useFormContext<DraftoProject>();
   const { toast } = useToast();
+  const [preCheckOpen, setPreCheckOpen] = useState(false);
+  const [validation, setValidation] = useState<WpValidationResult>({ warnings: [], issues: [] });
   const [open, setOpen] = useState(false);
   const [ocr, setOcr] = useState(false);
   const [compress, setCompress] = useState(false);
@@ -52,6 +221,37 @@ export function WpPdfGenerationDialog({
   const [isProcessingOcr, setIsProcessingOcr] = useState(false);
   const cancelledRef = useRef(false);
   const abortControllerRef = useRef<AbortController | null>(null);
+
+  const handleTriggerClick = () => {
+    const result = validateWpProjectForPdf(form.getValues());
+    setValidation(result);
+    if (result.warnings.length > 0 || result.issues.length > 0) {
+      setPreCheckOpen(true);
+    } else {
+      setOpen(true);
+    }
+  };
+
+  useEffect(() => {
+    const openFromAssistant = () => handleTriggerClick();
+    window.addEventListener("drafto-open-paperbook", openFromAssistant);
+    return () => window.removeEventListener("drafto-open-paperbook", openFromAssistant);
+  });
+
+  const jumpToIssue = (target: WpValidationJumpTarget) => {
+    setPreCheckOpen(false);
+    setPendingReveal({
+      tab: target.tabId,
+      section: target.section,
+      subSection: target.subSection,
+      path: "",
+      occurrence: 0,
+      isHtml: false,
+      query: "",
+      caseSensitive: false,
+    });
+    window.dispatchEvent(new CustomEvent(FIND_REVEAL_EVENT));
+  };
 
   const { openManageSubscription } = useEntitlement();
   const permission = useExportPermission("WritPetitionDHC");
@@ -141,23 +341,89 @@ export function WpPdfGenerationDialog({
     });
   }, [open, form]);
 
-  useEffect(() => {
-    const openFromAssistant = () => setOpen(true);
-    window.addEventListener("drafto-open-paperbook", openFromAssistant);
-    return () => window.removeEventListener("drafto-open-paperbook", openFromAssistant);
-  }, []);
+  const hasIssues = validation.issues.length > 0;
+  const preCheckModal = (
+    <Dialog open={preCheckOpen} onOpenChange={setPreCheckOpen}>
+      <DialogContent className="max-w-lg">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <AlertTriangle className="h-5 w-5 text-amber-500" />
+            {hasIssues ? "Some mandatory fields appear to be blank" : "Note before generating PDF"}
+          </DialogTitle>
+          {hasIssues && (
+            <DialogDescription className="text-xs">
+              Click any item below to jump straight to that section, or proceed anyway (blank fields will remain blank in the output).
+            </DialogDescription>
+          )}
+        </DialogHeader>
+        <ScrollArea className="max-h-[55vh] pr-2">
+          <div className="space-y-4">
+            {validation.warnings.map((w, i) => (
+              <button
+                key={i}
+                type="button"
+                onClick={() => jumpToIssue(w)}
+                className="w-full text-left rounded-md border border-amber-200 bg-amber-50 hover:bg-amber-100/80 p-3 dark:border-amber-800/50 dark:bg-amber-950/30 dark:hover:bg-amber-950/50 transition-colors cursor-pointer flex items-center justify-between gap-2"
+                title="Click to jump to this section"
+              >
+                <p className="text-xs text-amber-800 dark:text-amber-200">{w.text}</p>
+                <ChevronRight className="h-3.5 w-3.5 shrink-0 text-amber-700/70 dark:text-amber-300/70" />
+              </button>
+            ))}
+            {validation.issues.map(({ tab, tabId, items }) => (
+              <div key={tab} className="space-y-1">
+                <button
+                  type="button"
+                  onClick={() => jumpToIssue({ tabId })}
+                  className="inline-flex items-center gap-1 text-xs font-semibold text-foreground hover:text-primary transition-colors cursor-pointer"
+                >
+                  <span>{tab}</span>
+                  <ChevronRight className="h-3 w-3 text-muted-foreground" />
+                </button>
+                <ul className="space-y-0.5 pl-2">
+                  {items.map((item) => (
+                    <li key={item.label}>
+                      <button
+                        type="button"
+                        onClick={() => jumpToIssue(item)}
+                        className="w-full flex items-center justify-between gap-2 rounded px-2 py-1 text-left text-xs text-muted-foreground hover:text-primary hover:bg-muted/60 transition-colors cursor-pointer group"
+                      >
+                        <span className="flex items-center gap-1.5 min-w-0">
+                          <span className="h-1 w-1 rounded-full bg-muted-foreground/60 group-hover:bg-primary shrink-0" />
+                          <span className="truncate">{item.label}</span>
+                        </span>
+                        <ChevronRight className="h-3 w-3 shrink-0 opacity-0 group-hover:opacity-100 text-primary transition-opacity" />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ))}
+          </div>
+        </ScrollArea>
+        <DialogFooter>
+          <Button variant="secondary" onClick={() => setPreCheckOpen(false)}>
+            Go Back and Fix
+          </Button>
+          <Button
+            onClick={() => {
+              setPreCheckOpen(false);
+              setOpen(true);
+            }}
+          >
+            Proceed Anyway
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
 
   if (!open) {
     return (
-      <PaperbookGeneratorView
-        open={false}
-        onOpenChange={setOpen}
-        title="Paperbook Generator"
-        sections={{ initial: [], annexures: [], tail: [] }}
-        onGo={() => {}}
-      >
-        {children}
-      </PaperbookGeneratorView>
+      <>
+        {React.cloneElement(children as React.ReactElement, { onClick: handleTriggerClick })}
+        {preCheckModal}
+      </>
     );
   }
 
@@ -778,63 +1044,66 @@ export function WpPdfGenerationDialog({
   };
 
   return (
-    <PaperbookGeneratorView
-      open={open}
-      onOpenChange={setOpen}
-      title="Paperbook Generator"
-      description="Assemble the Writ Petition paperbook. Upload filing documents and any signed/executed copies."
-      sections={{
-        initial: initialItems,
-        annexures: annexureItems,
-        tail: tailItems,
-      }}
-      customOptions={customOptions}
-      stampsControl={
-        <SectionTunePopover
-          preset="paperbook"
-          court="wp"
-          buttonLabel="Stamps"
-          title="Adjust page number, annexure label, and True Copy stamps"
-          align="start"
-        />
-      }
-      ocr={{
-        checked: ocr,
-        onChange: setOcr,
-        disabled: isGenerating || isProcessingOcr,
-      }}
-      compress={{
-        checked: compress,
-        onChange: setCompress,
-        disabled: isGenerating || isProcessingOcr,
-      }}
-      isGenerating={isGenerating}
-      progressPercent={progress}
-      progressLabel={progressLabel}
-      isProcessingOcr={isProcessingOcr}
-      canExport={canExport}
-      exportPermissionMessage={
-        !canExport ? (
-          <p>
-            {permission.reason === "court"
-              ? "Writ Petitions are not included in your plan, so this paper-book cannot be generated. "
-              : "Paperbook generation is disabled because your subscription isn’t active. "}
-            <button
-              type="button"
-              className="underline"
-              onClick={openManageSubscription}
-            >
-              {permission.reason === "court" ? "Upgrade" : "Renew"}
-            </button>{" "}
-            to continue.
-          </p>
-        ) : undefined
-      }
-      onBack={handleBack}
-      onGo={handleGo}
-      missingMandatoryLabels={missingMandatoryLabels}
-    >
-      {children}
-    </PaperbookGeneratorView>
+    <>
+      {React.cloneElement(children as React.ReactElement, { onClick: handleTriggerClick })}
+      {preCheckModal}
+
+      <PaperbookGeneratorView
+        open={open}
+        onOpenChange={setOpen}
+        title="Paperbook Generator"
+        description="Assemble the Writ Petition paperbook. Upload filing documents and any signed/executed copies."
+        sections={{
+          initial: initialItems,
+          annexures: annexureItems,
+          tail: tailItems,
+        }}
+        customOptions={customOptions}
+        stampsControl={
+          <SectionTunePopover
+            preset="paperbook"
+            court="wp"
+            buttonLabel="Stamps"
+            title="Adjust page number, annexure label, and True Copy stamps"
+            align="start"
+          />
+        }
+        ocr={{
+          checked: ocr,
+          onChange: setOcr,
+          disabled: isGenerating || isProcessingOcr || (typeof navigator !== "undefined" && /Mac/i.test(navigator.platform)),
+        }}
+        compress={{
+          checked: compress,
+          onChange: setCompress,
+          disabled: isGenerating || isProcessingOcr || (typeof navigator !== "undefined" && /Mac/i.test(navigator.platform)),
+        }}
+        isGenerating={isGenerating}
+        progressPercent={progress}
+        progressLabel={progressLabel}
+        isProcessingOcr={isProcessingOcr}
+        canExport={canExport}
+        exportPermissionMessage={
+          !canExport ? (
+            <p>
+              {permission.reason === "court"
+                ? "Writ Petitions are not included in your plan, so this paper-book cannot be generated. "
+                : "Paperbook generation is disabled because your subscription isn’t active. "}
+              <button
+                type="button"
+                className="underline"
+                onClick={openManageSubscription}
+              >
+                {permission.reason === "court" ? "Upgrade" : "Renew"}
+              </button>{" "}
+              to continue.
+            </p>
+          ) : undefined
+        }
+        onBack={handleBack}
+        onGo={handleGo}
+        missingMandatoryLabels={missingMandatoryLabels}
+      />
+    </>
   );
 }

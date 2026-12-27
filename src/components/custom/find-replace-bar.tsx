@@ -8,6 +8,7 @@ import { useCanEdit } from "@/providers/entitlement-provider";
 import {
   SEARCH_GROUPS,
   buildMatchList,
+  countValue,
   replaceAllInForm,
   replaceNth,
   resolveRevealRoute,
@@ -205,16 +206,19 @@ export function FindReplaceBar({ readOnly = false }: { readOnly?: boolean }) {
     const m = matches[current];
     const v = form.getValues(m.path as any);
     if (typeof v !== 'string') return;
+    const selfMatches = countValue(replacement, false, query, { caseSensitive });
     form.setValue(m.path as any, replaceNth(v, m.isHtml, query, replacement, { caseSensitive }, m.occurrence), { shouldDirty: true });
     window.dispatchEvent(new CustomEvent("drafto-table-reload"));
-    // The list shrank by one; keep the same index so we land on the following match.
     const list = refreshMatches(false);
     if (list.length === 0) {
       setCurrent(-1);
       clearHighlights();
       return;
     }
-    const next = Math.min(current, list.length - 1);
+    // If the replacement itself contains the search query (e.g. "constituency" ->
+    // "Assembly Constituency"), skip past those newly inserted occurrences so
+    // Replace advances cleanly instead of looping forever on the same match.
+    const next = (current + selfMatches) % list.length;
     setCurrent(next);
     revealAt(list, next, true);
   };

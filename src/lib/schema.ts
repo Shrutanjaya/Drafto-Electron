@@ -709,6 +709,11 @@ export const draftoProjectSchema = z.object({
       }).default({}),
     }).default({}),
     customCms: z.array(customIaSchema).default([]),
+    // Per-project Petitioner signature PNG (data URL + intrinsic dimensions),
+    // embedded above "PETITIONER / THROUGH" on Index, Memo of Parties, and Writ Petition.
+    petitionerSignaturePng: z.string().optional().default(""),
+    petitionerSignatureW: z.number().optional().default(0),
+    petitionerSignatureH: z.number().optional().default(0),
     // Upload-only filing documents, merged into the paper-book at PDF time.
     // signedAffidavit / signedVakalatnama, when present, replace the generated
     // clean versions (the client signs/notarises and uploads the PDF).

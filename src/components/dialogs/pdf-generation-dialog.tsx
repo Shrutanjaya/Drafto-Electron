@@ -2224,12 +2224,12 @@ function PdfGenerationDialogContent({ onClose, onGeneratingChange }: { onClose: 
                                 Smart OCR (scanned pages only)
                             </label>
                         </div>
-                        <div className="flex items-center space-x-2">
+                        <div className="flex items-center space-x-2" title={isMac ? "Available on Windows" : undefined}>
                             <Checkbox
                                 id="enable-compress"
                                 checked={enableCompress}
                                 onCheckedChange={(checked) => setEnableCompress(checked as boolean)}
-                                disabled={isGenerating}
+                                disabled={isGenerating || isMac}
                             />
                             <label htmlFor="enable-compress" className="text-xs font-medium cursor-pointer peer-disabled:cursor-not-allowed peer-disabled:opacity-70">
                                 Optimize for E-Filing (shrink bloated scans)

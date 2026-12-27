@@ -375,11 +375,14 @@ export function resolveFactsHtml(project: DraftoProject, prefix: string = "P"): 
 /**
  * Build Facts rows from the List of Dates — "On <date>, <event>", one row each.
  * If annexureMode is "lod", copies annexures from LoD so sentences preview.
- * If annexureMode is "facts", preserves existing annexures on the Facts rows.
+ * If annexureMode is "facts", preserves existing annexures on the Facts rows
+ * (matching by row id first, then date mention, then ordinal fallback so live
+ * Annexure badges are never orphaned by a repopulate).
  */
 export function factsRowsFromLod(project: DraftoProject, existingFactsRows: LodRow[] = []): LodRow[] {
   const mode = annexureModeOf(project);
   const existingMap = new Map(existingFactsRows.map((r) => [r.id, r]));
+  const usedExistingIds = new Set<string>();
   const out: LodRow[] = [];
 
   for (const lod of project.listOfDates || []) {
@@ -388,9 +391,10 @@ export function factsRowsFromLod(project: DraftoProject, existingFactsRows: LodR
     if (!text && !hasAnnex) continue;
 
     const existingRow = existingMap.get(lod.id);
+    if (existingRow?.id) usedExistingIds.add(existingRow.id);
     const annexures = mode === "lod"
-      ? (lod.annexures ? [...lod.annexures] : [])
-      : (existingRow?.annexures ? [...existingRow.annexures] : []);
+      ? (lod.annexures ? lod.annexures.map((a) => ({ ...a })) : [])
+      : (existingRow?.annexures ? existingRow.annexures.map((a) => ({ ...a })) : []);
 
     out.push({
       id: lod.id || `lod_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -399,6 +403,23 @@ export function factsRowsFromLod(project: DraftoProject, existingFactsRows: LodR
       annexures,
     } as LodRow);
   }
+
+  // In "facts" mode, also carry forward any annexures that lived on manually
+  // created Facts rows whose id didn't match an LoD row id.
+  if (mode === "facts" && out.length > 0) {
+    const existingNonHeading = existingFactsRows.filter((r) => !r?.isHeading);
+    existingNonHeading.forEach((er, ordIdx) => {
+      if (!er || usedExistingIds.has(er.id) || !(er.annexures || []).length) return;
+      const targetIdx = Math.min(ordIdx, out.length - 1);
+      const cur = out[targetIdx].annexures || [];
+      const seen = new Set(cur.map((a) => a.id));
+      const extras = (er.annexures || []).filter((a) => !seen.has(a.id)).map((a) => ({ ...a }));
+      if (extras.length > 0) {
+        out[targetIdx] = { ...out[targetIdx], annexures: [...cur, ...extras] };
+      }
+    });
+  }
+
   return out;
 }
 
@@ -560,4 +581,386 @@ export function transposeToSentence(date: string, html: string): string {
     return `${open[0]}${prefix}${lowerFirstLetter(rest)}`;
   }
   return `<p>${prefix}${lowerFirstLetter(t)}</p>`;
+}
+
+// ── Bidirectional Annexure Mode Switch (List of Dates <-> Facts) ─────────────
+
+export interface AnnexureModeSwitchResult {
+  /** True when the destination table has no non-heading rows to receive source annexures */
+  needsPopulateFirst: boolean;
+  /** Form path of the destination rows array ("listOfDates" | "wp.factsRows" | "oa.factsRows") */
+  targetRowsPath: string;
+  /** Destination rows with all source annexures carried/reconciled and IDs preserved */
+  updatedTargetRows: LodRow[];
+  /** Number of annexures kept in sync */
+  syncedCount: number;
+  /** True when updatedTargetRows should be written back (synced annexures or pruned stale leftovers) */
+  hasChanges: boolean;
+  /** Any old target annexure IDs that were unified into canonical source IDs (for HTML badge remap) */
+  idRemap: Map<string, string>;
+}
+
+const normAnnexMatchKey = (a: any): string => {
+  const title = String(a?.title || a?.particulars || "")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+  const date = String(a?.date || "").trim().toLowerCase();
+  if (!title && !date) return "";
+  return `${title}|${date}`;
+};
+
+const stripHtmlPlain = (html: unknown): string =>
+  String(html ?? "")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+/**
+ * Merges authoritative annexure data from `src` into `tgt`, preserving `src.id`
+ * so every live `data-annexure-id` badge across Synopsis/Grounds/Facts/LoD stays
+ * linked and blue, while never dropping an attached PDF from either side.
+ */
+function mergeAuthoritativeAnnexure(src: any, tgt: any): any {
+  return {
+    ...tgt,
+    ...src,
+    id: src.id,
+    file: src.file instanceof File ? src.file : (tgt.file instanceof File ? tgt.file : undefined),
+    filePath: src.filePath || tgt.filePath || undefined,
+    typedOrTranslatedFile:
+      src.typedOrTranslatedFile instanceof File
+        ? src.typedOrTranslatedFile
+        : (tgt.typedOrTranslatedFile instanceof File ? tgt.typedOrTranslatedFile : undefined),
+    typedOrTranslatedFilePath: src.typedOrTranslatedFilePath || tgt.typedOrTranslatedFilePath || undefined,
+  };
+}
+
+/**
+ * Rewrites `data-annexure-id="oldId"` attributes inside rich-text HTML when
+ * reconciling duplicate annexure IDs across List of Dates and Facts.
+ */
+export function remapAnnexureIdsInHtml(html: string, idRemap: Map<string, string>): string {
+  if (!html || idRemap.size === 0 || !html.includes("data-annexure-id")) return html;
+  return html.replace(/data-annexure-id="([^"]+)"/g, (full, id: string) => {
+    const mapped = idRemap.get(id);
+    return mapped ? `data-annexure-id="${mapped}"` : full;
+  });
+}
+
+/**
+ * Reconciles annexures and preserves live badge IDs when switching
+ * "Mark Annexures in" between List of Dates ("lod") and Facts ("facts").
+ *
+ * Works identically in both directions:
+ *   1. Exact annexure `id` match -> merges authoritative files/metadata in place.
+ *   2. Regenerated-ID match (same title + date, e.g. from AI/MCP/older edits) ->
+ *      unifies the destination annexure's `id` to the source's authoritative `id`
+ *      and records `oldTargetId -> srcId` in `idRemap` so badges pointing to EITHER
+ *      id remain live and never turn red.
+ *   3. Uncarried source annexures -> placed onto the best matching destination row
+ *      (exact row.id -> date match -> non-heading ordinal -> last row fallback)
+ *      with their original `id` and attached PDFs intact.
+ */
+export function prepareAnnexureModeSwitch(
+  project: DraftoProject,
+  targetMode: "lod" | "facts"
+): AnnexureModeSwitchResult {
+  const sourceMode: "lod" | "facts" = targetMode === "facts" ? "lod" : "facts";
+  const sourceRows: LodRow[] =
+    sourceMode === "lod" ? (project.listOfDates || []) : factsRowsOf(project);
+  const targetRows: LodRow[] =
+    targetMode === "lod" ? (project.listOfDates || []) : factsRowsOf(project);
+  const targetRowsPath =
+    targetMode === "lod" ? "listOfDates" : factsRowsPath(project.courtType);
+
+  const sourceAnnexEntries: Array<{ rowIdx: number; rowOrdinal: number; row: LodRow; annex: Annexure }> = [];
+  let srcOrd = 0;
+  sourceRows.forEach((row, rowIdx) => {
+    if (row?.isHeading) return;
+    const ord = srcOrd++;
+    for (const annex of row?.annexures || []) {
+      if (annex?.id) {
+        sourceAnnexEntries.push({ rowIdx, rowOrdinal: ord, row, annex });
+      }
+    }
+  });
+
+  const idRemap = new Map<string, string>();
+  if (sourceAnnexEntries.length === 0) {
+    const hasStaleTargetAnnexes = targetRows.some((r) => (r?.annexures || []).length > 0);
+    return {
+      needsPopulateFirst: false,
+      targetRowsPath,
+      updatedTargetRows: hasStaleTargetAnnexes
+        ? targetRows.map((r) => ({ ...r, annexures: [] }))
+        : targetRows,
+      syncedCount: 0,
+      hasChanges: hasStaleTargetAnnexes,
+      idRemap,
+    };
+  }
+
+  const nonHeadingTargetIndices: number[] = [];
+  targetRows.forEach((r, i) => {
+    if (!r?.isHeading) nonHeadingTargetIndices.push(i);
+  });
+
+  const hasSubstantiveTargetRow = nonHeadingTargetIndices.some((idx) => {
+    const r = targetRows[idx];
+    return (
+      stripHtmlPlain(r?.event).length > 0 ||
+      String(r?.date || "").trim().length > 0 ||
+      (r?.annexures || []).length > 0
+    );
+  });
+
+  if (nonHeadingTargetIndices.length === 0 || !hasSubstantiveTargetRow) {
+    return {
+      needsPopulateFirst: true,
+      targetRowsPath,
+      updatedTargetRows: targetRows,
+      syncedCount: 0,
+      hasChanges: false,
+      idRemap,
+    };
+  }
+
+  // Clone destination rows so we never mutate form values in place
+  const updatedTargetRows: LodRow[] = targetRows.map((r) => ({
+    ...r,
+    annexures: Array.isArray(r?.annexures) ? r.annexures.map((a) => ({ ...a })) : [],
+  }));
+
+  // Index existing destination annexures for reconciliation
+  interface TargetSlot {
+    rowIdx: number;
+    rowOrdinal: number;
+    annexIdx: number;
+    rowId: string;
+    key: string;
+    claimed: boolean;
+  }
+  const targetSlots: TargetSlot[] = [];
+  const targetRowOrdByIdx = new Map<number, number>();
+  nonHeadingTargetIndices.forEach((rowIdx, ord) => targetRowOrdByIdx.set(rowIdx, ord));
+
+  updatedTargetRows.forEach((row, rowIdx) => {
+    if (row?.isHeading) return;
+    const ord = targetRowOrdByIdx.get(rowIdx) ?? 0;
+    (row.annexures || []).forEach((a, annexIdx) => {
+      targetSlots.push({
+        rowIdx,
+        rowOrdinal: ord,
+        annexIdx,
+        rowId: row.id || "",
+        key: normAnnexMatchKey(a),
+        claimed: false,
+      });
+    });
+  });
+
+  const handledSourceIds = new Set<string>();
+  let syncedCount = 0;
+
+  // Pass 1: Exact annexure `id` match in destination
+  for (const entry of sourceAnnexEntries) {
+    const slot = targetSlots.find(
+      (s) => !s.claimed && updatedTargetRows[s.rowIdx].annexures[s.annexIdx]?.id === entry.annex.id
+    );
+    if (slot) {
+      const existing = updatedTargetRows[slot.rowIdx].annexures[slot.annexIdx];
+      updatedTargetRows[slot.rowIdx].annexures[slot.annexIdx] = mergeAuthoritativeAnnexure(
+        entry.annex,
+        existing
+      );
+      slot.claimed = true;
+      handledSourceIds.add(entry.annex.id);
+      syncedCount++;
+    }
+  }
+
+  // Pass 2: Regenerated-ID match (same normalized title + date) — preserve source ID
+  // and record oldTargetId -> sourceId so badges pointing to either ID stay blue!
+  for (const entry of sourceAnnexEntries) {
+    if (handledSourceIds.has(entry.annex.id)) continue;
+    const srcKey = normAnnexMatchKey(entry.annex);
+    if (!srcKey) continue;
+    const candidates = targetSlots.filter((s) => !s.claimed && s.key === srcKey);
+    if (candidates.length === 0) continue;
+    candidates.sort((a, b) => {
+      const sameRowA = a.rowId && a.rowId === entry.row.id ? 0 : 1;
+      const sameRowB = b.rowId && b.rowId === entry.row.id ? 0 : 1;
+      if (sameRowA !== sameRowB) return sameRowA - sameRowB;
+      return Math.abs(a.rowOrdinal - entry.rowOrdinal) - Math.abs(b.rowOrdinal - entry.rowOrdinal);
+    });
+    const best = candidates[0];
+    const existing = updatedTargetRows[best.rowIdx].annexures[best.annexIdx];
+    if (existing?.id && existing.id !== entry.annex.id) {
+      idRemap.set(existing.id, entry.annex.id);
+    }
+    updatedTargetRows[best.rowIdx].annexures[best.annexIdx] = mergeAuthoritativeAnnexure(
+      entry.annex,
+      existing
+    );
+    best.claimed = true;
+    handledSourceIds.add(entry.annex.id);
+    syncedCount++;
+  }
+
+  // Pass 2.5: Same row.id fallback (handles slightly edited titles on the same row
+  // while rescuing any PDF attached on the target side and remapping its old ID).
+  for (const entry of sourceAnnexEntries) {
+    if (handledSourceIds.has(entry.annex.id) || !entry.row.id) continue;
+    const sameRowSlots = targetSlots.filter((s) => !s.claimed && s.rowId === entry.row.id);
+    if (sameRowSlots.length === 0) continue;
+    const srcDate = String(entry.annex.date || "").trim().toLowerCase();
+    const dateMatched = srcDate
+      ? sameRowSlots.find(
+          (s) =>
+            String(updatedTargetRows[s.rowIdx].annexures[s.annexIdx]?.date || "")
+              .trim()
+              .toLowerCase() === srcDate
+        )
+      : undefined;
+    const chosen = dateMatched || (sameRowSlots.length === 1 ? sameRowSlots[0] : undefined);
+    if (!chosen) continue;
+    const existing = updatedTargetRows[chosen.rowIdx].annexures[chosen.annexIdx];
+    if (existing?.id && existing.id !== entry.annex.id) {
+      idRemap.set(existing.id, entry.annex.id);
+    }
+    updatedTargetRows[chosen.rowIdx].annexures[chosen.annexIdx] = mergeAuthoritativeAnnexure(
+      entry.annex,
+      existing
+    );
+    chosen.claimed = true;
+    handledSourceIds.add(entry.annex.id);
+    syncedCount++;
+  }
+
+  // Prune any unclaimed stale annexures from the non-authoritative destination so
+  // switching never resurrects deleted annexures or creates duplicates.
+  const claimedByRow = new Map<number, Set<number>>();
+  for (const s of targetSlots) {
+    if (!s.claimed) continue;
+    let set = claimedByRow.get(s.rowIdx);
+    if (!set) {
+      set = new Set<number>();
+      claimedByRow.set(s.rowIdx, set);
+    }
+    set.add(s.annexIdx);
+  }
+  updatedTargetRows.forEach((row, rowIdx) => {
+    if (row?.isHeading || !(row.annexures || []).length) return;
+    const keep = claimedByRow.get(rowIdx);
+    row.annexures = keep
+      ? row.annexures.filter((_a, idx) => keep.has(idx))
+      : [];
+  });
+
+  // Pass 3: Place any remaining uncarried source annexures onto their best matching destination row
+  const remaining = sourceAnnexEntries.filter((e) => !handledSourceIds.has(e.annex.id));
+  if (remaining.length > 0) {
+    // When going LoD -> Facts, reuse resolveFactsRowAnnexuresMap's battle-tested row matcher
+    const lodToFactRowIdx = new Map<string, number>();
+    if (targetMode === "facts") {
+      const tempProj: DraftoProject = {
+        ...project,
+        ...(project.courtType === "OriginalApplicationCAT"
+          ? { oa: { ...(project as any).oa, annexureMode: "lod" } }
+          : { wp: { ...(project as any).wp, annexureMode: "lod" } }),
+      };
+      const resolvedMap = resolveFactsRowAnnexuresMap(tempProj);
+      resolvedMap.forEach((annList, factIdx) => {
+        for (const a of annList) {
+          if (a?.id && !lodToFactRowIdx.has(a.id)) lodToFactRowIdx.set(a.id, factIdx);
+        }
+      });
+    }
+
+    const targetIdxByRowId = new Map<string, number>();
+    const targetPlainByIdx = new Map<number, string>();
+    const targetDateByIdx = new Map<number, string>();
+    for (const idx of nonHeadingTargetIndices) {
+      const r = updatedTargetRows[idx];
+      if (r?.id) targetIdxByRowId.set(r.id, idx);
+      targetPlainByIdx.set(idx, stripHtmlPlain(r?.event));
+      targetDateByIdx.set(idx, String(r?.date || "").trim());
+    }
+
+    const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+    for (const entry of remaining) {
+      let destIdx: number | undefined;
+
+      // 1. Direct mapping from resolveFactsRowAnnexuresMap (LoD -> Facts)
+      if (targetMode === "facts" && lodToFactRowIdx.has(entry.annex.id)) {
+        destIdx = lodToFactRowIdx.get(entry.annex.id);
+      }
+
+      // 2. Exact row.id match
+      if (destIdx === undefined && entry.row.id && targetIdxByRowId.has(entry.row.id)) {
+        destIdx = targetIdxByRowId.get(entry.row.id);
+      }
+
+      // 3. Date match (Facts -> LoD: check whether Facts text mentions an LoD row's date)
+      if (destIdx === undefined && targetMode === "lod") {
+        const srcPlain = stripHtmlPlain(entry.row.event);
+        const annDate = String(entry.annex.date || "").trim();
+        let bestDateMatch: { idx: number; dist: number } | null = null;
+        for (const idx of nonHeadingTargetIndices) {
+          const lodDate = targetDateByIdx.get(idx) || "";
+          if (!lodDate || lodDate.length < 4) continue;
+          const re = new RegExp(`(?<![\\dA-Za-z])${escapeRegex(lodDate)}(?![\\dA-Za-z])`, "i");
+          if (re.test(srcPlain) || (annDate && annDate.toLowerCase() === lodDate.toLowerCase())) {
+            const ord = targetRowOrdByIdx.get(idx) ?? 0;
+            const dist = Math.abs(ord - entry.rowOrdinal);
+            if (!bestDateMatch || dist < bestDateMatch.dist) {
+              bestDateMatch = { idx, dist };
+            }
+          }
+        }
+        if (bestDateMatch) destIdx = bestDateMatch.idx;
+      }
+
+      // 4. Same non-heading ordinal fallback, clamped to the last non-heading row
+      if (destIdx === undefined) {
+        const clampedOrd = Math.min(entry.rowOrdinal, nonHeadingTargetIndices.length - 1);
+        destIdx = nonHeadingTargetIndices[clampedOrd];
+      }
+
+      if (destIdx !== undefined) {
+        updatedTargetRows[destIdx].annexures.push({ ...entry.annex });
+        handledSourceIds.add(entry.annex.id);
+        syncedCount++;
+      }
+    }
+  }
+
+  return {
+    needsPopulateFirst: false,
+    targetRowsPath,
+    updatedTargetRows,
+    syncedCount,
+    hasChanges: true,
+    idRemap,
+  };
+}
+
+/**
+ * Builds List-of-Dates rows from existing Facts rows (used only when switching
+ * Facts -> List of Dates while List of Dates is completely empty).
+ */
+export function lodRowsFromFacts(project: DraftoProject): LodRow[] {
+  const rows = factsRowsOf(project);
+  return rows
+    .filter((r) => !r?.isHeading)
+    .map((r) => ({
+      id: r.id || `lod_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      date: String(r.date || "").trim(),
+      event: r.event || "",
+      annexures: (r.annexures || []).map((a) => ({ ...a })),
+    })) as LodRow[];
 }

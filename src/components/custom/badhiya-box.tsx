@@ -13,7 +13,7 @@ import { EditorContext } from './editor-provider'
 import { useFieldReveal } from './field-reveal-provider'
 import { useCanEdit } from '@/providers/entitlement-provider'
 import { escapeRegExp } from '@/lib/find-replace'
-import { FIND_CLEAR_EVENT, FIND_REVEAL_EVENT, getPendingReveal } from '@/lib/find-reveal'
+import { FIND_CLEAR_EVENT, FIND_REVEAL_EVENT, getPendingReveal, scrollElementIntoCenter } from '@/lib/find-reveal'
 import { cn } from '@/lib/utils'
 import TextAlign from '@tiptap/extension-text-align'
 import { Paragraph } from '@tiptap/extension-paragraph'
@@ -809,8 +809,13 @@ const BadhiyaBoxInner = ({
     window.addEventListener(FIND_CLEAR_EVENT, clearHighlight);
     window.addEventListener(FIND_REVEAL_EVENT, onRevealEvent);
 
-    const revealFn = (query: string, caseSensitive: boolean, occurrence: number, preserveFocus = false) => {
-      if (editor.isDestroyed) return;
+    const revealFn = (query: string, caseSensitive: boolean, occurrence: number, preserveFocus = false): boolean => {
+      if (editor.isDestroyed) return false;
+      const dom = editor.view.dom as HTMLElement;
+      const rect = dom.getBoundingClientRect();
+      if (dom.offsetParent === null || (rect.width === 0 && rect.height === 0)) {
+        return false;
+      }
       const { doc } = editor.state;
       let text = '';
       const posMap: number[] = [];
@@ -829,27 +834,37 @@ const BadhiyaBoxInner = ({
           const from = posMap[m.index];
           const to = (posMap[m.index + m[0].length - 1] ?? from) + 1;
           editor.view.dispatch(editor.state.tr.setMeta(findHighlightPluginKey, { from, to }));
-          if (!preserveFocus) {
-            editor.chain().focus().setTextSelection({ from, to }).scrollIntoView().run();
-          } else {
-            // Scroll the highlighted range into view without stealing focus from Find input
-            try {
-              const domPos = editor.view.domAtPos(from);
-              const el = domPos.node.nodeType === 1
-                ? (domPos.node as HTMLElement)
-                : domPos.node.parentElement;
-              el?.scrollIntoView({ block: 'center', behavior: 'smooth' });
-            } catch {
-              editor.view.dom.scrollIntoView({ block: 'center', behavior: 'smooth' });
+          const scrollHighlightToCenter = () => {
+            if (editor.isDestroyed) return;
+            const hlEl = editor.view.dom.querySelector('[data-find-highlight="true"]') as HTMLElement | null;
+            let targetEl: HTMLElement | null = hlEl;
+            if (!targetEl) {
+              try {
+                const domPos = editor.view.domAtPos(from);
+                targetEl = domPos.node.nodeType === 1
+                  ? (domPos.node as HTMLElement)
+                  : domPos.node.parentElement;
+              } catch {
+                targetEl = editor.view.dom as HTMLElement;
+              }
             }
+            if (!targetEl) return;
+            scrollElementIntoCenter(targetEl);
+          };
+          if (!preserveFocus) {
+            editor.chain().focus().setTextSelection({ from, to }).run();
           }
-          return;
+          scrollHighlightToCenter();
+          // Re-center on next frames so newly activated lazy cells finish measuring layout
+          requestAnimationFrame(() => requestAnimationFrame(scrollHighlightToCenter));
+          return true;
         }
         k++;
         if (m.index === re.lastIndex) re.lastIndex++;
       }
       // Occurrence not found in live text (rare drift): at least scroll the field in.
-      editor.view.dom.scrollIntoView({ block: 'center' });
+      scrollElementIntoCenter(editor.view.dom as HTMLElement);
+      return true;
     };
 
     fieldReveal.register(path, revealFn);
@@ -1097,6 +1112,7 @@ const BadhiyaBoxShell = (props: BadhiyaBoxProps) => {
   const { byId } = useAnnexureNumbering();
 
   const [activated, setActivated] = useState<boolean>(() => !lazy || Boolean(autoFocus));
+  const lazyContainerRef = useRef<HTMLDivElement | null>(null);
   const clickCoordsRef = useRef<{ left: number; top: number } | null>(null);
   const focusOnMountRef = useRef<boolean>(false);
   const pendingRevealRef = useRef<PendingRevealCall | null>(null);
@@ -1114,8 +1130,11 @@ const BadhiyaBoxShell = (props: BadhiyaBoxProps) => {
   useEffect(() => {
     if (activated || !path || !fieldReveal) return;
     fieldReveal.register(path, (query, caseSensitive, occurrence, preserveFocus = false) => {
+      const box = lazyContainerRef.current;
+      if (box && box.offsetParent === null) return false;
       pendingRevealRef.current = { query, caseSensitive, occurrence, preserveFocus };
       setActivated(true);
+      return true;
     });
     return () => {
       fieldReveal.unregister(path);
@@ -1139,7 +1158,7 @@ const BadhiyaBoxShell = (props: BadhiyaBoxProps) => {
   }
 
   return (
-    <div className="relative w-full" data-badhiya-lazy="true">
+    <div ref={lazyContainerRef} className="relative w-full" data-badhiya-lazy="true">
       <div
         role="textbox"
         aria-multiline="true"

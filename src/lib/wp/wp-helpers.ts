@@ -288,13 +288,66 @@ export function createWpFiledBy(
   const petCount = (project.petitioners || []).filter((p) => p?.name?.trim()).length;
   const petSignLabel = petCount > 1 ? "PETITIONERS" : "PETITIONER";
 
+  // Petitioner signature (uploaded per-project in Preliminary → Deponent) sits
+  // directly above "PETITIONER / THROUGH" on Index, Memo of Parties, and Writ Petition.
+  const petSig = (() => {
+    if (!opts?.showPetitionerBlock || !opts?.includeSignature) return null;
+    const raw = (project.wp as any)?.petitionerSignaturePng;
+    if (!raw || typeof raw !== "string") return null;
+    try {
+      const base64 = raw.includes(",") ? raw.split(",").pop() || "" : raw;
+      if (!base64) return null;
+      const bin = atob(base64);
+      const data = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) data[i] = bin.charCodeAt(i);
+      let w = Number((project.wp as any)?.petitionerSignatureW || 0);
+      let h = Number((project.wp as any)?.petitionerSignatureH || 0);
+      // Fallback: parse PNG IHDR dimensions if width/height not explicitly stored
+      if ((!w || !h) && data.length >= 24 && data[0] === 0x89 && data[1] === 0x50 && data[2] === 0x4e && data[3] === 0x47) {
+        w = (data[16] << 24) | (data[17] << 16) | (data[18] << 8) | data[19];
+        h = (data[20] << 24) | (data[21] << 16) | (data[22] << 8) | data[23];
+      }
+      const widthPx = 120;
+      const heightPx = w > 0 && h > 0 ? Math.max(16, Math.min(72, Math.round(widthPx * (h / w)))) : 42;
+      return { data, widthPx, heightPx };
+    } catch {
+      return null;
+    }
+  })();
+
+  const petitionerBlock: Paragraph[] = opts?.showPetitionerBlock
+    ? [
+        ...(petSig
+          ? [
+              new Paragraph({
+                spacing: { before: 180, after: 20, line: 240 },
+                alignment: AlignmentType.RIGHT,
+                keepNext: true,
+                children: [
+                  new ImageRun({
+                    data: petSig.data,
+                    transformation: { width: petSig.widthPx, height: petSig.heightPx },
+                  }),
+                ],
+              }),
+            ]
+          : []),
+        new Paragraph({
+          spacing: { before: petSig ? 0 : 360, after: 120, line: 240 },
+          alignment: AlignmentType.RIGHT,
+          keepNext: true,
+          children: [smartTextRun({ text: petSignLabel, bold: true })],
+        }),
+        new Paragraph({
+          spacing: { before: 0, after: 120, line: 240 },
+          alignment: AlignmentType.RIGHT,
+          children: [smartTextRun({ text: "THROUGH", bold: true })],
+        }),
+      ]
+    : [new Paragraph({ spacing: { before: 240 }, children: [] })];
+
   return [
-    ...(opts?.showPetitionerBlock
-      ? [
-          new Paragraph({ spacing: { before: 360, after: 120, line: 240 }, alignment: AlignmentType.RIGHT, children: [smartTextRun({ text: petSignLabel, bold: true })] }),
-          new Paragraph({ spacing: { before: 0, after: 120, line: 240 }, alignment: AlignmentType.RIGHT, children: [smartTextRun({ text: "THROUGH", bold: true })] }),
-        ]
-      : [new Paragraph({ spacing: { before: 240 }, children: [] })]),
+    ...petitionerBlock,
     new Table({
       width: { size: 100, type: WidthType.PERCENTAGE },
       columnWidths: [Math.round(leftPct * 100), Math.round((100 - leftPct) * 100)],

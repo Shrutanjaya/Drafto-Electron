@@ -2,6 +2,7 @@
 
 import React from "react";
 import { cn } from "@/lib/utils";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 
 /**
  * Centered pleading-sheet container for Interlocutory / Misc. Applications.
@@ -33,12 +34,26 @@ export function ApplicationHeader({
   subtitle,
   right,
   badge,
+  badgeTooltip,
 }: {
   title: string;
   subtitle?: string;
   right?: React.ReactNode;
   badge?: string;
+  /** Optional tooltip shown on hover over `badge` (keeps auto-included details clean). */
+  badgeTooltip?: string;
 }) {
+  const badgePill = badge ? (
+    <span
+      className={cn(
+        "inline-flex items-center rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-medium text-primary",
+        badgeTooltip && "cursor-help underline decoration-dotted decoration-primary/50 underline-offset-2"
+      )}
+    >
+      {badge}
+    </span>
+  ) : null;
+
   return (
     <div className="flex flex-wrap items-start justify-between gap-2 pb-2 border-b border-border/70">
       <div className="min-w-0 flex-1 space-y-0.5">
@@ -46,10 +61,17 @@ export function ApplicationHeader({
           <h3 className="text-[13px] font-semibold tracking-tight text-foreground leading-snug">
             {title}
           </h3>
-          {badge && (
-            <span className="inline-flex items-center rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-medium text-primary">
-              {badge}
-            </span>
+          {badgePill && badgeTooltip ? (
+            <TooltipProvider delayDuration={150}>
+              <Tooltip>
+                <TooltipTrigger asChild>{badgePill}</TooltipTrigger>
+                <TooltipContent side="bottom" align="start" className="max-w-xs text-xs">
+                  {badgeTooltip}
+                </TooltipContent>
+              </Tooltip>
+            </TooltipProvider>
+          ) : (
+            badgePill
           )}
         </div>
         {subtitle && (

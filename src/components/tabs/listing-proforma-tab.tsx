@@ -263,21 +263,25 @@ export function ListingProformaTab() {
                   key={item.id}
                   className="rounded-md border border-border/75 bg-card p-2 space-y-1.5 shadow-2xs"
                 >
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-start justify-between gap-1.5">
                     <FormField control={form.control} name={`listingProforma.legalProvisions.${index}.type`} render={({ field }) => (
-                      <Select onValueChange={field.onChange} value={field.value}>
+                      <FormItem className="space-y-0 min-w-0 flex-1">
                         <FormControl>
-                          <SelectTrigger className="h-6 w-[124px] text-[11px] px-2">
-                            <SelectValue />
-                          </SelectTrigger>
+                          <SegmentedControl
+                            size="xs"
+                            wrap
+                            ariaLabel="Legal provision type"
+                            value={field.value || "Central Act"}
+                            onChange={field.onChange}
+                            options={[
+                              { value: "Central Act", label: "Central Act" },
+                              { value: "Central Rule", label: "Central Rules" },
+                              { value: "State Act", label: "State Act" },
+                              { value: "State Rule", label: "State Rules" },
+                            ]}
+                          />
                         </FormControl>
-                        <SelectContent>
-                          <SelectItem value="Central Act" className="text-xs">Central Act</SelectItem>
-                          <SelectItem value="Central Rule" className="text-xs">Central Rule</SelectItem>
-                          <SelectItem value="State Act" className="text-xs">State Act</SelectItem>
-                          <SelectItem value="State Rule" className="text-xs">State Rule</SelectItem>
-                        </SelectContent>
-                      </Select>
+                      </FormItem>
                     )} />
                     <Button
                       type="button"
@@ -339,35 +343,37 @@ export function ListingProformaTab() {
     }
 
     return (
-      <div className="space-y-5 p-2">
-        <div className="space-y-2">
+      <div className="space-y-5 p-2 min-w-0">
+        <div className="space-y-2.5 min-w-0">
           <h4 className="text-xs font-semibold text-muted-foreground dark:text-slate-300 uppercase tracking-wide">Criminal Matters</h4>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
-            <FormField control={form.control} name="listingProforma.specialCategories.surrenderStatus" render={({ field }) => (
-              <FormItem className="sm:col-span-2">
-                <FormLabel className="text-xs block">Surrender Status</FormLabel>
-                <FormControl>
-                  <SegmentedControl
-                    value={field.value || "N.A."}
-                    onChange={field.onChange}
-                    options={[
-                      { value: "N.A.", label: "N.A." },
-                      { value: "Has Surrendered", label: "Surrendered" },
-                      { value: "Has Not Surrendered", label: "Not Surrendered" },
-                    ]}
-                  />
-                </FormControl>
-              </FormItem>
-            )} />
+          <FormField control={form.control} name="listingProforma.specialCategories.surrenderStatus" render={({ field }) => (
+            <FormItem className="space-y-1 min-w-0">
+              <FormLabel className="text-xs block">Surrender Status</FormLabel>
+              <FormControl>
+                <SegmentedControl
+                  wrap
+                  ariaLabel="Surrender Status"
+                  value={field.value || "N.A."}
+                  onChange={field.onChange}
+                  options={[
+                    { value: "N.A.", label: "N.A." },
+                    { value: "Has Surrendered", label: "Surrendered" },
+                    { value: "Has Not Surrendered", label: "Not Surrendered" },
+                  ]}
+                />
+              </FormControl>
+            </FormItem>
+          )} />
+          <div className="grid grid-cols-[repeat(auto-fit,minmax(130px,1fr))] gap-2">
             <FormField control={form.control} name="listingProforma.specialCategories.firNoAndDate" render={({ field }) => (<FormItem><FormLabel className="text-xs">FIR No. and Date</FormLabel><FormControl><Input {...field} /></FormControl></FormItem>)} />
             <FormField control={form.control} name="listingProforma.specialCategories.policeStation" render={({ field }) => (<FormItem><FormLabel className="text-xs">Police Station</FormLabel><FormControl><Input {...field} /></FormControl></FormItem>)} />
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          <div className="grid grid-cols-[repeat(auto-fit,minmax(130px,1fr))] gap-2">
             <FormField control={form.control} name="listingProforma.specialCategories.sentenceAwarded" render={({ field }) => (<FormItem><FormLabel className="text-xs">Sentence Awarded</FormLabel><FormControl><Input {...field} /></FormControl></FormItem>)} />
             <FormField control={form.control} name="listingProforma.specialCategories.sentenceUndergone" render={({ field }) => (<FormItem><FormLabel className="text-xs">Sentence Undergone</FormLabel><FormControl><Input {...field} /></FormControl></FormItem>)} />
           </div>
           <FormField control={form.control} name="listingProforma.specialCategories.earlierCaseSameParties" render={({ field }) => (
-            <FormItem className="flex flex-wrap items-center gap-3 space-y-0">
+            <FormItem className="flex flex-wrap items-center gap-2 space-y-0">
               <FormLabel className="text-xs">Earlier case between same parties?</FormLabel>
               <FormControl>
                 <SegmentedControl
@@ -388,7 +394,7 @@ export function ListingProformaTab() {
 
         <div className="space-y-2">
           <h4 className="text-xs font-semibold text-muted-foreground dark:text-slate-300 uppercase tracking-wide">Tax &amp; MACT</h4>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          <div className="grid grid-cols-[repeat(auto-fit,minmax(130px,1fr))] gap-2">
             <FormField control={form.control} name="listingProforma.specialCategories.taxEffect" render={({ field }) => (<FormItem><FormLabel className="text-xs">Tax Effect</FormLabel><FormControl><Input {...field} /></FormControl></FormItem>)} />
             <FormField control={form.control} name="listingProforma.specialCategories.vehicleNo" render={({ field }) => (<FormItem><FormLabel className="text-xs">Vehicle No.</FormLabel><FormControl><Input {...field} /></FormControl></FormItem>)} />
           </div>
@@ -396,7 +402,7 @@ export function ListingProformaTab() {
 
         <div className="space-y-2">
           <h4 className="text-xs font-semibold text-muted-foreground dark:text-slate-300 uppercase tracking-wide">Land Acquisition</h4>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+          <div className="grid grid-cols-[repeat(auto-fit,minmax(100px,1fr))] gap-2">
             <FormField control={form.control} name="listingProforma.specialCategories.landAcqS4" render={({ field }) => (<FormItem><FormLabel className="text-xs">Section 4</FormLabel><FormControl><Input {...field} /></FormControl></FormItem>)} />
             <FormField control={form.control} name="listingProforma.specialCategories.landAcqS6" render={({ field }) => (<FormItem><FormLabel className="text-xs">Section 6</FormLabel><FormControl><Input {...field} /></FormControl></FormItem>)} />
             <FormField control={form.control} name="listingProforma.specialCategories.landAcqS17" render={({ field }) => (<FormItem><FormLabel className="text-xs">Section 17</FormLabel><FormControl><Input {...field} /></FormControl></FormItem>)} />

@@ -199,10 +199,17 @@ export function IasTab() {
   const { fields: customIaFields, append: appendCustomIa, remove: removeCustomIa } = useFieldArray({
     control: form.control,
     name: "customIas",
+    keyName: "_rhfId",
   });
 
   const caseType = useWatch({ control: form.control, name: "caseType" });
   const listOfDates = useWatch({ control: form.control, name: 'listOfDates' });
+  const wpFactsRows = useWatch({ control: form.control, name: 'wp.factsRows' as any });
+  const wpAnnexureMode = useWatch({ control: form.control, name: 'wp.annexureMode' as any });
+  const activeAnnexureRows = useMemo(
+    () => (wpAnnexureMode === "facts" && Array.isArray(wpFactsRows) && wpFactsRows.length > 0 ? wpFactsRows : listOfDates || []),
+    [wpAnnexureMode, wpFactsRows, listOfDates]
+  );
   const impugnedOrders = useWatch({ control: form.control, name: 'impugnedOrders' });
   // Previews here must show the same annexure letter the documents will carry:
   // A-series for a statutory appeal, P-series everywhere else.
@@ -287,36 +294,36 @@ export function IasTab() {
   }, [delay, form]);
 
   useEffect(() => {
-    const hasTranslated = (listOfDates || []).some(lod =>
-      (lod.annexures || []).some(a => a.copyType === 'translated copy' || a.copyType === 'true and translated copy')
+    const hasTranslated = (activeAnnexureRows || []).some((lod: any) =>
+      (lod.annexures || []).some((a: any) => a.copyType === 'translated copy' || a.copyType === 'true and translated copy')
     );
     if (hasTranslated !== form.getValues("standardIas.exemptionOfficialTranslation.active")) {
       withSilentFormUpdate(() => form.setValue("standardIas.exemptionOfficialTranslation.active", hasTranslated, { shouldDirty: false }));
     }
-  }, [listOfDates, form]);
+  }, [activeAnnexureRows, form]);
 
   useEffect(() => {
-    const hasAdditional = (listOfDates || []).some(lod =>
-      (lod.annexures || []).some(a => a.isAdditionalDocument)
+    const hasAdditional = (activeAnnexureRows || []).some((lod: any) =>
+      (lod.annexures || []).some((a: any) => a.isAdditionalDocument)
     );
     if (hasAdditional !== form.getValues("standardIas.additionalDocuments")) {
       withSilentFormUpdate(() => form.setValue("standardIas.additionalDocuments", hasAdditional, { shouldDirty: false }));
     }
-  }, [listOfDates, form]);
+  }, [activeAnnexureRows, form]);
 
   const annexureNumberingMap = useMemo(() => {
     const map = new Map<string, number>();
-    const allAnnexures: Annexure[] = (listOfDates || []).flatMap(lod => lod.annexures || []);
+    const allAnnexures: Annexure[] = (activeAnnexureRows || []).flatMap((lod: any) => lod.annexures || []);
     const nonAd = allAnnexures.filter(a => !a.isAdditionalDocument);
     const ad = allAnnexures.filter(a => a.isAdditionalDocument);
     let counter = 1;
     nonAd.forEach(a => map.set(a.id, counter++));
     ad.forEach(a => map.set(a.id, counter++));
     return map;
-  }, [listOfDates]);
+  }, [activeAnnexureRows]);
 
   useEffect(() => {
-    const allAnnexures: Annexure[] = (listOfDates || []).flatMap(lod => lod.annexures || []);
+    const allAnnexures: Annexure[] = (activeAnnexureRows || []).flatMap((lod: any) => lod.annexures || []);
     const translatedNums = allAnnexures
       .filter(a => a.copyType === 'translated copy' || a.copyType === 'true and translated copy')
       .map(a => annexureNumberingMap.get(a.id))
@@ -325,22 +332,22 @@ export function IasTab() {
     if (newReason !== form.getValues('standardIas.exemptionOfficialTranslation.reason')) {
       withSilentFormUpdate(() => form.setValue('standardIas.exemptionOfficialTranslation.reason', newReason, { shouldDirty: false }));
     }
-  }, [listOfDates, annexureNumberingMap, annexPrefix, form]);
+  }, [activeAnnexureRows, annexureNumberingMap, annexPrefix, form]);
 
   // AD count + range for previews
   const adCount = useMemo(() =>
-    (listOfDates || []).flatMap(lod => lod.annexures || []).filter(a => a.isAdditionalDocument).length,
-  [listOfDates]);
+    (activeAnnexureRows || []).flatMap((lod: any) => lod.annexures || []).filter((a: any) => a.isAdditionalDocument).length,
+  [activeAnnexureRows]);
 
   const adRange = useMemo(() => {
-    const nums = (listOfDates || []).flatMap(lod => lod.annexures || [])
-      .filter(a => a.isAdditionalDocument)
-      .map(a => annexureNumberingMap.get(a.id))
-      .filter((n): n is number => typeof n === "number")
-      .sort((a, b) => a - b);
+    const nums = (activeAnnexureRows || []).flatMap((lod: any) => lod.annexures || [])
+      .filter((a: any) => a.isAdditionalDocument)
+      .map((a: any) => annexureNumberingMap.get(a.id))
+      .filter((n: any): n is number => typeof n === "number")
+      .sort((a: number, b: number) => a - b);
     if (nums.length === 0) return "";
     return nums.length === 1 ? `Annexure ${annexPrefix}-${nums[0]}` : `Annexures ${annexPrefix}-${nums[0]} to ${annexPrefix}-${nums[nums.length - 1]}`;
-  }, [listOfDates, annexureNumberingMap]);
+  }, [activeAnnexureRows, annexureNumberingMap, annexPrefix]);
 
   // Extracted impugned-order text, mirrored from the docx, so Para 1 and the
   // prayer clauses show the real order details rather than "the Impugned Order(s)".
@@ -349,7 +356,7 @@ export function IasTab() {
   // The Additional Documents annexure list, built exactly as the docx renders it,
   // so the preview shows the live list (gray) instead of a placeholder sentence.
   const adAnnexureEntries = useMemo(() => {
-    const allAnnexures: Annexure[] = (listOfDates || []).flatMap(lod => lod.annexures || []);
+    const allAnnexures: Annexure[] = (activeAnnexureRows || []).flatMap((lod: any) => lod.annexures || []);
     return allAnnexures
       .filter(a => a.isAdditionalDocument)
       .map(a => {
@@ -360,7 +367,7 @@ export function IasTab() {
         if ((a as any).customText) t += ` ${(a as any).customText}`;
         return t.trimEnd().match(/[.!?]$/) ? t.trimEnd() : t.trimEnd() + ".";
       });
-  }, [listOfDates, annexureNumberingMap]);
+  }, [activeAnnexureRows, annexureNumberingMap, annexPrefix]);
 
   const ccReceiptDateStr = ccReceiptDate ? format(new Date(ccReceiptDate as any), "dd.MM.yyyy") : "";
   const ccOpts: IaPreviewOpts = { ccApplied: hasAppliedForCC as any, ccReceiptDate: ccReceiptDateStr, ccReason: ccReason as string, io: ioText, docNoun: iaDocShort, partyNoun, multiPet, multiRes };
@@ -470,8 +477,8 @@ export function IasTab() {
         <ApplicationSheet>
           <ApplicationHeader
             title={`Application for Condonation of Delay (${delay > 0 ? delay : "__"} ${delay === 1 ? "Day" : "Days"}) in Filing the ${isAppealProject ? "Appeal" : "SLP"}`}
-            subtitle={isAppealProject ? `${provisionName} · Limitation: ${limitationDays} days` : "Auto-included based on calculated filing delay"}
             badge="Auto-included"
+            badgeTooltip={isAppealProject ? `${provisionName} · Limitation: ${limitationDays} days` : "Auto-included based on calculated filing delay"}
           />
 
           {isAppealProject && (hasOuterLimit || isBeyondMaxDelay) && (
@@ -712,8 +719,8 @@ export function IasTab() {
         <ApplicationSheet>
           <ApplicationHeader
             title={`Application for Exemption from Filing Official Translation(s) of ${otReason || "Annexures"}`}
-            subtitle="Auto-included because translated annexures are present in the List of Dates"
             badge="Auto-included"
+            badgeTooltip="Auto-included because translated annexures are present in this matter"
           />
           <StandardBlock startNum={1} paras={[getIaCommonOpening(ioText, iaDocLong)]} />
           <ApplicationInputCard label="Reason for Not Obtaining Official Translation(s)" hint="(optional)">
@@ -738,8 +745,8 @@ export function IasTab() {
         <ApplicationSheet>
           <ApplicationHeader
             title={titleFor("additionalDocuments")}
-            subtitle={`Auto-included — ${adCount} document${adCount !== 1 ? "s" : ""} marked as Additional Document (AD)`}
             badge="Auto-included"
+            badgeTooltip={`Auto-included — ${adCount} document${adCount !== 1 ? "s" : ""} marked as Additional Document (AD)`}
           />
           <StandardBlock startNum={1} paras={[getIaCommonOpening(ioText, iaDocLong), getIaLeadIn("additionalDocuments", { docNoun: iaDocShort, partyNoun, multiPet, multiRes })]} />
           {adAnnexureEntries.length > 0 && (

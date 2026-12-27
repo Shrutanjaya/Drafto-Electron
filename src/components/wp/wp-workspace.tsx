@@ -1,16 +1,21 @@
 "use client";
 
 import React, { useState, useEffect, useRef, useMemo } from "react";
-import { useFormContext, useFieldArray } from "react-hook-form";
+import { useFormContext, useFieldArray, useWatch } from "react-hook-form";
 import { useDerivedFormState } from "@/hooks/use-derived-form-state";
-import { PlusCircle, LayoutList, RotateCcw } from "lucide-react";
+import { Plus, PlusCircle, LayoutList, RotateCcw, Trash2, Upload, X, Pencil } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { DraftoProject } from "@/lib/schema";
 import { customIaSchema } from "@/lib/schema";
 import { FactsSection } from "@/components/custom/facts-section";
 import { wpIsIoWrit } from "@/lib/wp/wp-annexures";
-import { WP_STD_CM_TITLES } from "@/lib/wp/wp-actions";
-import { CustomIaCard } from "@/components/custom/custom-ia-card";
+import {
+  WP_STD_CM_TITLES,
+  WP_CM_PRAYER_LEAD,
+  wpCmPara1Plain,
+  wpStdCmPara2,
+  wpCmGoodFaithClosing,
+} from "@/lib/wp/wp-actions";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ResizablePanelGroup, ResizablePanel, ResizableHandle } from "@/components/ui/resizable";
 import { Button } from "@/components/ui/button";
@@ -20,9 +25,21 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { FormControl, FormField, FormItem } from "@/components/ui/form";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from "@/components/ui/alert-dialog";
 import { VaadiTable } from "@/components/custom/vaadi-table";
 import { LoDTable } from "@/components/custom/lod-table";
 import { AamTable } from "@/components/custom/aam-table";
+import { IaGroundTable } from "@/components/custom/ia-ground-table";
 import { BadhiyaBox } from "@/components/custom/badhiya-box";
 import { EditorProvider } from "@/components/custom/editor-provider";
 import { EditorToolbar } from "@/components/custom/editor-toolbar";
@@ -30,8 +47,10 @@ import { PetitionPaneWorkspace, type WorkspaceSectionDef } from "@/components/cu
 import {
   ApplicationSheet,
   ApplicationHeader,
+  ApplicationClauseBlock,
   ApplicationInputCard,
 } from "@/components/custom/application-sheet";
+import { useCanEdit } from "@/providers/entitlement-provider";
 import { SectionPageStats } from "@/components/custom/section-page-stats";
 import { DateInput } from "@/components/custom/date-input";
 import { UseFirstPartyButton } from "@/components/custom/use-first-party-button";
@@ -73,7 +92,72 @@ type EditorSection = "synopsis" | "listOfDates" | "reliefs" | "facts" | "grounds
 
 export function WpWorkspace() {
   const form = useFormContext<DraftoProject>();
-  const customCms = useFieldArray({ control: form.control, name: "wp.customCms" });
+  const canEdit = useCanEdit();
+  const customCms = useFieldArray({ control: form.control, name: "wp.customCms", keyName: "_rhfId" });
+  const petSigInputRef = useRef<HTMLInputElement | null>(null);
+  const [cmAutoOpenSignal, setCmAutoOpenSignal] = useState<{ id: string; seq: number } | null>(null);
+  const cmAutoOpenSeqRef = useRef(0);
+  const prevCustomCmCountRef = useRef(customCms.fields.length);
+  const [editingTitleKeys, setEditingTitleKeys] = useState<Record<string, boolean>>({});
+
+  useEffect(() => {
+    if (customCms.fields.length > prevCustomCmCountRef.current && customCms.fields.length > 0) {
+      const newest = customCms.fields[customCms.fields.length - 1] as any;
+      cmAutoOpenSeqRef.current += 1;
+      setCmAutoOpenSignal({ id: newest.id || newest._rhfId, seq: cmAutoOpenSeqRef.current });
+    }
+    prevCustomCmCountRef.current = customCms.fields.length;
+  }, [customCms.fields]);
+
+  const watchedWpReliefs = useWatch({ control: form.control, name: "wp.reliefs" as any });
+  const watchedCustomCms = useWatch({ control: form.control, name: "wp.customCms" as any }) || [];
+  const watchedStayTitle = useWatch({ control: form.control, name: "wp.cms.stay.title" as any });
+  const watchedLengthyTitle = useWatch({ control: form.control, name: "wp.cms.lengthySynopsis.title" as any });
+  const watchedExemptionTitle = useWatch({ control: form.control, name: "wp.cms.exemptionCopies.title" as any });
+  const watchedStayBody = useWatch({ control: form.control, name: "wp.cms.stay.body" as any }) || [];
+  const watchedLengthyBody = useWatch({ control: form.control, name: "wp.cms.lengthySynopsis.body" as any }) || [];
+  const watchedExemptionBody = useWatch({ control: form.control, name: "wp.cms.exemptionCopies.body" as any }) || [];
+  const watchedPetSigPng = useWatch({ control: form.control, name: "wp.petitionerSignaturePng" as any }) as string | undefined;
+
+  const handleUploadPetitionerSignature = (file: File | undefined) => {
+    if (!file || !canEdit) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = String(reader.result || "");
+      if (!dataUrl) return;
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const canvas = document.createElement("canvas");
+          const maxW = 600;
+          const scale = img.naturalWidth > maxW ? maxW / img.naturalWidth : 1;
+          const w = Math.max(1, Math.round(img.naturalWidth * scale));
+          const h = Math.max(1, Math.round(img.naturalHeight * scale));
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext("2d");
+          if (ctx) {
+            ctx.drawImage(img, 0, 0, w, h);
+            const pngUrl = canvas.toDataURL("image/png");
+            form.setValue("wp.petitionerSignaturePng" as any, pngUrl, { shouldDirty: true });
+            form.setValue("wp.petitionerSignatureW" as any, w, { shouldDirty: true });
+            form.setValue("wp.petitionerSignatureH" as any, h, { shouldDirty: true });
+          }
+        } catch {
+          form.setValue("wp.petitionerSignaturePng" as any, dataUrl, { shouldDirty: true });
+        }
+      };
+      img.src = dataUrl;
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleClearPetitionerSignature = () => {
+    if (!canEdit) return;
+    form.setValue("wp.petitionerSignaturePng" as any, "", { shouldDirty: true });
+    form.setValue("wp.petitionerSignatureW" as any, 0, { shouldDirty: true });
+    form.setValue("wp.petitionerSignatureH" as any, 0, { shouldDirty: true });
+  };
 
   // Derive all nav-dot booleans, party counts, and conditional flags via a
   // single shallow-compared form subscription so prose/LoD keystrokes trigger
@@ -443,7 +527,7 @@ export function WpWorkspace() {
       years, resident of
       <FormField control={form.control} name="deponent.address" render={({ field }) => (
         <FormItem className="inline-block flex-grow min-w-[220px]"><FormControl>
-          <Textarea {...field} ref={(el) => { field.ref(el); if (el) { el.style.height = 'auto'; el.style.height = el.scrollHeight + 'px'; } }} rows={1} placeholder="Address" className="px-2 min-h-0 text-xs overflow-hidden resize-none" onInput={(e) => { const t = e.currentTarget; t.style.height = 'auto'; t.style.height = t.scrollHeight + 'px'; }} />
+          <Textarea {...field} rows={1} placeholder="Address" className="px-2 min-h-[28px] text-xs" />
         </FormControl></FormItem>
       )} />,
       <span className="inline-flex items-center gap-1 whitespace-nowrap">
@@ -472,6 +556,70 @@ export function WpWorkspace() {
         </FormItem>
       )} />.
       </span>
+
+      {/* Petitioner Signature (placed above PETITIONER / THROUGH on Index, Memo of Parties, and Writ Petition) */}
+      <div className="mt-4 w-full rounded-lg border border-border/75 bg-muted/15 p-3 space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <p className="text-xs font-semibold text-foreground">Petitioner Signature</p>
+            <p className="text-[11px] text-muted-foreground">
+              Placed automatically above &ldquo;PETITIONER / THROUGH&rdquo; on the Index, Memo of Parties, and Writ Petition when generating the PDF.
+            </p>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <input
+              ref={petSigInputRef}
+              type="file"
+              accept="image/png,image/jpeg,image/webp"
+              className="hidden"
+              onChange={(e) => {
+                handleUploadPetitionerSignature(e.target.files?.[0]);
+                e.currentTarget.value = "";
+              }}
+            />
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={!canEdit}
+              onClick={() => petSigInputRef.current?.click()}
+              className="h-7 gap-1.5 text-xs cursor-pointer"
+            >
+              <Upload className="h-3.5 w-3.5" />
+              {watchedPetSigPng ? "Replace Signature" : "Upload Signature"}
+            </Button>
+            {watchedPetSigPng && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={!canEdit}
+                onClick={handleClearPetitionerSignature}
+                className="h-7 px-2 text-xs text-muted-foreground hover:text-destructive cursor-pointer"
+                title="Remove petitioner signature"
+              >
+                <X className="h-3.5 w-3.5 mr-1" />
+                Remove
+              </Button>
+            )}
+          </div>
+        </div>
+        {watchedPetSigPng && (
+          <div className="inline-flex flex-col items-end rounded-md border bg-white px-4 py-2 shadow-2xs">
+            <img
+              src={watchedPetSigPng}
+              alt="Petitioner signature preview"
+              className="max-h-12 max-w-[180px] object-contain"
+            />
+            <span className="mt-0.5 text-[10px] font-bold tracking-wide text-slate-800">
+              {petitionerCount > 1 ? "PETITIONERS" : "PETITIONER"}
+            </span>
+            <span className="text-[9px] font-semibold tracking-wide text-slate-600">
+              THROUGH
+            </span>
+          </div>
+        )}
+      </div>
     </div>
   );
   const handleResetAdvocateToDefaults = () => {
@@ -784,7 +932,19 @@ export function WpWorkspace() {
 
   const prelimContent = { parties: partiesContent, details: detailsContent, disclosures: disclosuresContent, advocate: advocateContent, deponent: deponentContent }[prelim];
 
-  // ── Applications content ────────────────────────────────────────────────────
+  // ── Applications content (SC-parity live boilerplate preview + individual Custom CM panes) ──
+  const liveWpProjectSnap = useMemo(() => {
+    const vals = form.getValues();
+    return {
+      ...vals,
+      wp: { ...(vals.wp || {}), reliefs: watchedWpReliefs ?? vals.wp?.reliefs },
+    } as DraftoProject;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [watchedWpReliefs, petitionerCount, respondentCount]);
+
+  const cmPara1Preview = useMemo(() => wpCmPara1Plain(liveWpProjectSnap), [liveWpProjectSnap]);
+  const cmClosingPreview = useMemo(() => wpCmGoodFaithClosing(liveWpProjectSnap), [liveWpProjectSnap]);
+
   const cmToggle = (name: any, id: string, label: string) => (
     <FormField control={form.control} name={name} render={({ field }) => (
       <div className="flex items-center gap-1.5">
@@ -793,130 +953,195 @@ export function WpWorkspace() {
       </div>
     )} />
   );
-  const cmTitle = (name: any, defaultTitle: string) => (
-    <ApplicationInputCard label="Application Title" hint="(leave blank to use standard title)">
-      <FormField control={form.control} name={name} render={({ field }) => (
-        <Textarea {...field} rows={2} placeholder={defaultTitle} className="text-xs" />
-      )} />
-    </ApplicationInputCard>
-  );
-  const cmBody = (name: any) => (
-    <ApplicationInputCard label="Body Paragraphs" hint="Opening & good-faith closing added automatically">
-      <AamTable name={name} labelMode="numeric" numericStart={1} />
-    </ApplicationInputCard>
-  );
-  const cmPrayers = (name: any) => (
-    <ApplicationInputCard label="Prayers">
-      <AamTable name={name} labelMode="lower-alpha-parens" />
-    </ApplicationInputCard>
-  );
-  const stayContent = (
-    <ApplicationSheet>
-      <ApplicationHeader
-        title="Application for Stay of Impugned Order"
-        subtitle="Under Section 151 of the Code of Civil Procedure, 1908"
-        right={cmToggle("wp.cms.stay.active", "cm-stay", "Include")}
-      />
-      {cmTitle("wp.cms.stay.title", WP_STD_CM_TITLES.stay)}
-      {cmBody("wp.cms.stay.body")}
-      {cmPrayers("wp.cms.stay.prayers")}
-    </ApplicationSheet>
-  );
-  const lengthyContent = (
-    <ApplicationSheet>
-      <ApplicationHeader
-        title="Application for Permission to File Lengthy Synopsis & List of Dates"
-        subtitle="Under Section 151 of the Code of Civil Procedure, 1908"
-        right={cmToggle("wp.cms.lengthySynopsis.active", "cm-syn", "Include")}
-      />
-      {cmTitle("wp.cms.lengthySynopsis.title", WP_STD_CM_TITLES.lengthySynopsis)}
-      {cmBody("wp.cms.lengthySynopsis.body")}
-      {cmPrayers("wp.cms.lengthySynopsis.prayers")}
-    </ApplicationSheet>
-  );
-  const exemptionContent = (
-    <ApplicationSheet>
-      <ApplicationHeader
-        title="Application for Exemption from Filing Certified / Legible / True-Typed Copies"
-        subtitle="Under Section 151 of the Code of Civil Procedure, 1908"
-        right={cmToggle("wp.cms.exemptionCopies.active", "cm-exempt", "Include")}
-      />
-      {cmTitle("wp.cms.exemptionCopies.title", WP_STD_CM_TITLES.exemptionCopies)}
-      {cmBody("wp.cms.exemptionCopies.body")}
-      {cmPrayers("wp.cms.exemptionCopies.prayers")}
-    </ApplicationSheet>
-  );
-  const customContent = (
-    <ApplicationSheet>
-      <ApplicationHeader
-        title="Custom Civil Miscellaneous Applications"
-        subtitle="Add any additional CM beyond the three standard applications (each carries its own A-series annexures)"
-        right={
-          <Button type="button" size="sm" variant="outline" className="h-7 text-xs cursor-pointer" onClick={() => customCms.append(customIaSchema.parse({}))}>
-            <PlusCircle className="mr-1 h-3.5 w-3.5" />Add CM
-          </Button>
-        }
-      />
-      {customCms.fields.length === 0
-        ? <p className="text-xs text-muted-foreground py-4 text-center">No custom applications added yet.</p>
-        : <div className="space-y-3">{customCms.fields.map((f, i) => (
-            <ApplicationInputCard
-              key={f.id}
-              label={`Custom CM #${i + 1}`}
-              right={<MayurButton section={`cm:custom:${i}`} label={`Custom CM #${i + 1}`} />}
-            >
-              <CustomIaCard index={i} basePath={`wp.customCms.${i}`} para2Label="This application is being filed praying that…" onRemove={() => customCms.remove(i)} />
-            </ApplicationInputCard>
-          ))}</div>}
-    </ApplicationSheet>
-  );
-  const cmSections = useMemo<WorkspaceSectionDef<"stay" | "lengthySynopsis" | "exemptionCopies" | "custom">[]>(() => [
-    {
-      id: "stay",
-      label: "Stay of Impugned Order",
-      active: derived.cmStayActive,
-      included: derived.cmStayActive,
-      locked: !isIoWrit,
-      lockedReason: "Mark at least one annexure as an Impugned Order (IO) to enable Stay CM.",
-      mayurSection: "cm:stay",
-    },
-    {
-      id: "lengthySynopsis",
-      label: "Lengthy Synopsis",
-      active: derived.cmLengthyActive,
-      included: derived.cmLengthyActive,
-      mayurSection: "cm:lengthySynopsis",
-    },
-    {
-      id: "exemptionCopies",
-      label: "Exemption of Copies",
-      active: derived.cmExemptionActive,
-      included: derived.cmExemptionActive,
-      mayurSection: "cm:exemptionCopies",
-    },
-    {
-      id: "custom",
-      label: "Custom CMs",
-      active: customCms.fields.length > 0,
-      included: customCms.fields.length > 0,
-      badge: customCms.fields.length > 0 ? String(customCms.fields.length) : undefined,
-    },
-  ], [derived.cmStayActive, derived.cmLengthyActive, derived.cmExemptionActive, isIoWrit, customCms.fields.length]);
 
-  const cmDefaultOpen = useMemo<("stay" | "lengthySynopsis" | "exemptionCopies" | "custom")[]>(() => {
+  const renderStdCm = (
+    key: "stay" | "lengthySynopsis" | "exemptionCopies",
+    heading: string,
+    checkboxId: string,
+    customTitleVal: string | undefined,
+    bodyRows: any[]
+  ) => {
+    const showTitleBox = Boolean(editingTitleKeys[key] || (customTitleVal && customTitleVal.trim()));
+    const bodyCount = Math.max(1, (bodyRows || []).length);
+    const para2Text = wpStdCmPara2(key, liveWpProjectSnap);
+    return (
+      <ApplicationSheet>
+        <ApplicationHeader
+          title={customTitleVal?.trim() || heading}
+          subtitle="Under Section 151 of the Code of Civil Procedure, 1908"
+          right={
+            <div className="flex items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => setEditingTitleKeys((prev) => ({ ...prev, [key]: !showTitleBox }))}
+                className="inline-flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+                title="Customize application title"
+              >
+                <Pencil className="h-3 w-3" />
+                <span>{showTitleBox ? "Hide title" : "Edit title"}</span>
+              </button>
+              {cmToggle(`wp.cms.${key}.active`, checkboxId, "Include")}
+            </div>
+          }
+        />
+        {showTitleBox && (
+          <ApplicationInputCard label="Custom Application Title" hint="(leave blank to use standard title)">
+            <FormField control={form.control} name={`wp.cms.${key}.title` as any} render={({ field }) => (
+              <Textarea {...field} rows={2} placeholder={WP_STD_CM_TITLES[key]} className="text-xs" />
+            )} />
+          </ApplicationInputCard>
+        )}
+        <ApplicationClauseBlock startNum={1} paras={[cmPara1Preview, para2Text]} />
+        <ApplicationInputCard label="Body Paragraphs" hint="Numbered from Para 3 onwards">
+          <AamTable name={`wp.cms.${key}.body`} labelMode="numeric" numericStart={3} />
+        </ApplicationInputCard>
+        <ApplicationClauseBlock startNum={3 + bodyCount} paras={[cmClosingPreview]} />
+        <ApplicationClauseBlock startNum={4 + bodyCount} paras={[`PRAYERS: ${WP_CM_PRAYER_LEAD}`]} />
+        <ApplicationInputCard label="Prayers">
+          <AamTable name={`wp.cms.${key}.prayers`} labelMode="lower-alpha-parens" />
+        </ApplicationInputCard>
+      </ApplicationSheet>
+    );
+  };
+
+  const renderCmSection = (secId: string) => {
+    if (secId === "stay") {
+      return renderStdCm("stay", "Application for Stay of Impugned Order", "cm-stay", watchedStayTitle, watchedStayBody);
+    }
+    if (secId === "lengthySynopsis") {
+      return renderStdCm("lengthySynopsis", "Application for Permission to File Lengthy Synopsis & List of Dates", "cm-syn", watchedLengthyTitle, watchedLengthyBody);
+    }
+    if (secId === "exemptionCopies") {
+      return renderStdCm("exemptionCopies", "Application for Exemption from Filing Certified / Legible / True-Typed Copies", "cm-exempt", watchedExemptionTitle, watchedExemptionBody);
+    }
+    const customIdx = customCms.fields.findIndex((f: any) => (f.id || f._rhfId) === secId);
+    if (customIdx !== -1) {
+      const customCmData = (watchedCustomCms[customIdx] as any) || {};
+      const groundsCount = Math.max(1, (customCmData.grounds || []).length);
+      return (
+        <ApplicationSheet>
+          <ApplicationInputCard label="Application Title">
+            <FormField
+              control={form.control}
+              name={`wp.customCms.${customIdx}.title` as any}
+              render={({ field }) => (
+                <FormItem>
+                  <FormControl>
+                    <Textarea {...field} rows={1} className="text-xs font-medium" placeholder="Application under Section 151 CPC for..." />
+                  </FormControl>
+                </FormItem>
+              )}
+            />
+          </ApplicationInputCard>
+          <ApplicationClauseBlock startNum={1} paras={[cmPara1Preview]} />
+          <ApplicationInputCard label="Para 2 — Purpose of Application">
+            <FormField
+              control={form.control}
+              name={`wp.customCms.${customIdx}.para2` as any}
+              render={({ field }) => (
+                <FormItem>
+                  <FormControl>
+                    <Textarea {...field} rows={2} className="text-xs" placeholder="This application is being filed praying that..." />
+                  </FormControl>
+                </FormItem>
+              )}
+            />
+          </ApplicationInputCard>
+          <ApplicationInputCard label="Grounds / Body Paragraphs" hint="Numbered from Para 3 onwards (supports A-series annexures)">
+            <IaGroundTable name={`wp.customCms.${customIdx}.grounds`} />
+          </ApplicationInputCard>
+          <ApplicationClauseBlock startNum={3 + groundsCount} paras={[cmClosingPreview]} />
+          <ApplicationClauseBlock startNum={4 + groundsCount} paras={[`PRAYERS: ${WP_CM_PRAYER_LEAD}`]} />
+          <ApplicationInputCard label="Prayers">
+            <AamTable name={`wp.customCms.${customIdx}.prayers`} labelMode="lower-alpha-parens" />
+          </ApplicationInputCard>
+        </ApplicationSheet>
+      );
+    }
+    return null;
+  };
+
+  const renderCmPaneHeaderRight = (secId: string) => {
+    const customIdx = customCms.fields.findIndex((f: any) => (f.id || f._rhfId) === secId);
+    if (customIdx === -1) return null;
+    return (
+      <AlertDialog>
+        <AlertDialogTrigger asChild>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className="h-5 w-5 text-muted-foreground hover:text-destructive cursor-pointer"
+            title="Delete this custom CM"
+            aria-label="Delete custom CM"
+          >
+            <Trash2 className="h-3 w-3" />
+          </Button>
+        </AlertDialogTrigger>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete this custom application?</AlertDialogTitle>
+            <AlertDialogDescription>This action cannot be undone.</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction onClick={() => customCms.remove(customIdx)}>Delete</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    );
+  };
+
+  const cmSections = useMemo<WorkspaceSectionDef<string>[]>(() => {
+    const list: WorkspaceSectionDef<string>[] = [
+      {
+        id: "stay",
+        label: "Stay of Impugned Order",
+        active: derived.cmStayActive,
+        included: derived.cmStayActive,
+        locked: !isIoWrit,
+        lockedReason: "Mark at least one annexure as an Impugned Order (IO) to enable Stay CM.",
+        mayurSection: "cm:stay",
+      },
+      {
+        id: "lengthySynopsis",
+        label: "Lengthy Synopsis",
+        active: derived.cmLengthyActive,
+        included: derived.cmLengthyActive,
+        mayurSection: "cm:lengthySynopsis",
+      },
+      {
+        id: "exemptionCopies",
+        label: "Exemption of Copies",
+        active: derived.cmExemptionActive,
+        included: derived.cmExemptionActive,
+        mayurSection: "cm:exemptionCopies",
+      },
+    ];
+    customCms.fields.forEach((field: any, index: number) => {
+      const title = String((watchedCustomCms[index] as any)?.title || "").trim();
+      list.push({
+        id: field.id || field._rhfId,
+        label: title || `Custom CM ${index + 1}`,
+        active: true,
+        included: true,
+        mayurSection: `cm:custom:${index}` as any,
+        mayurLabel: title || `Custom CM #${index + 1}`,
+      });
+    });
+    return list;
+  }, [derived.cmStayActive, derived.cmLengthyActive, derived.cmExemptionActive, isIoWrit, customCms.fields, watchedCustomCms]);
+
+  const cmDefaultOpen = useMemo<string[]>(() => {
     if (isIoWrit && derived.cmStayActive) return ["stay"];
     if (derived.cmLengthyActive) return ["lengthySynopsis"];
     if (derived.cmExemptionActive) return ["exemptionCopies"];
-    if (customCms.fields.length > 0) return ["custom"];
+    if (customCms.fields.length > 0) {
+      const first = customCms.fields[0] as any;
+      return [first.id || first._rhfId];
+    }
     return [isIoWrit ? "stay" : "lengthySynopsis"];
-  }, [isIoWrit, derived.cmStayActive, derived.cmLengthyActive, derived.cmExemptionActive, customCms.fields.length]);
-
-  const cmContentMap: Record<"stay" | "lengthySynopsis" | "exemptionCopies" | "custom", React.ReactNode> = {
-    stay: stayContent,
-    lengthySynopsis: lengthyContent,
-    exemptionCopies: exemptionContent,
-    custom: customContent,
-  };
+  }, [isIoWrit, derived.cmStayActive, derived.cmLengthyActive, derived.cmExemptionActive, customCms.fields]);
 
   const prelimSections = useMemo<WorkspaceSectionDef<"parties" | "details" | "disclosures" | "advocate" | "deponent">[]>(() => [
     { id: "parties", label: "Parties", active: prelimPartiesReady, mayurSection: "parties" },
@@ -987,7 +1212,7 @@ export function WpWorkspace() {
 
       <TabsContent value="cms" forceMount className="mt-1 data-[state=inactive]:hidden">
         {visitedTabs.has("cms") && (
-          <PetitionPaneWorkspace<"stay" | "lengthySynopsis" | "exemptionCopies" | "custom">
+          <PetitionPaneWorkspace<string>
             workspaceId="wp-cms"
             sections={cmSections}
             defaultOpen={cmDefaultOpen}
@@ -997,7 +1222,24 @@ export function WpWorkspace() {
             heightClass={PANEL_H}
             paneContentClass="p-2"
             ariaLabel="Applications"
-            renderSection={(sec) => cmContentMap[sec]}
+            autoOpenSignal={cmAutoOpenSignal}
+            paneHeaderRight={renderCmPaneHeaderRight}
+            pillBarExtra={
+              <button
+                type="button"
+                disabled={!canEdit}
+                onClick={() => {
+                  if (!canEdit) return;
+                  customCms.append(customIaSchema.parse({}));
+                }}
+                title="Add a custom Civil Miscellaneous Application"
+                className="inline-flex items-center gap-0.5 h-6 px-2 rounded-full border border-dashed border-primary/40 text-[11px] font-medium text-primary hover:bg-primary/10 transition-colors cursor-pointer disabled:opacity-40 disabled:pointer-events-none shrink-0"
+              >
+                <Plus className="h-3 w-3" />
+                <span>Custom CM</span>
+              </button>
+            }
+            renderSection={renderCmSection}
           />
         )}
       </TabsContent>

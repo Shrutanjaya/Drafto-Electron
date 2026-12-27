@@ -1,4 +1,5 @@
 import type { DraftoProject } from "./schema";
+import { annexureModeOf } from "./wp/facts-mode";
 
 // Find & Replace operates on the form data model (the single source of truth),
 // so it reaches every tab whether or not it is currently on screen. Each
@@ -74,7 +75,7 @@ export function buildSearchableFields(values: DraftoProject): FieldDescriptor[] 
       push(`impugnedOrders.${i}.effect`, 'Basic Details');
     });
     push('intraCourtAppealReason', 'Basic Details');
-    push('para1BContent', 'Basic Details', true);
+    push('para1BContent', 'Basic Details', false);
     if (isAppealCt) {
       push('appeal.provisionCustom', 'Basic Details');
     }
@@ -116,36 +117,49 @@ export function buildSearchableFields(values: DraftoProject): FieldDescriptor[] 
   push('synopsis', 'Synopsis', true);
 
   // ── List of Dates ──
+  const activeAnnexMode = isSlpCt ? 'lod' : annexureModeOf(values);
   (values.listOfDates ?? []).forEach((row, i) => {
     push(`listOfDates.${i}.date`, 'List of Dates');
     push(`listOfDates.${i}.event`, 'List of Dates', true);
-    (row.annexures ?? []).forEach((_, j) => {
-      push(`listOfDates.${i}.annexures.${j}.title`, 'List of Dates');
-      push(`listOfDates.${i}.annexures.${j}.customText`, 'List of Dates');
-    });
+    if (activeAnnexMode === 'lod') {
+      (row.annexures ?? []).forEach((_, j) => {
+        push(`listOfDates.${i}.annexures.${j}.title`, 'List of Dates');
+        push(`listOfDates.${i}.annexures.${j}.customText`, 'List of Dates');
+      });
+    }
   });
 
   // ── Facts (Appeal, SC WP/PIL, DHC WP, CAT OA) ──
   if (isAppealCt || isScWp || isDhcWp) {
-    push('wp.facts', 'Facts', true);
-    ((values as any).wp?.factsRows ?? []).forEach((row: any, i: number) => {
+    const fRows = (values as any).wp?.factsRows ?? [];
+    if (fRows.length === 0) {
+      push('wp.facts', 'Facts', true);
+    }
+    fRows.forEach((row: any, i: number) => {
       if (row?.isHeading) push(`wp.factsRows.${i}.heading`, 'Facts');
       else push(`wp.factsRows.${i}.event`, 'Facts', true);
-      (row?.annexures ?? []).forEach((_: any, j: number) => {
-        push(`wp.factsRows.${i}.annexures.${j}.title`, 'Facts');
-        push(`wp.factsRows.${i}.annexures.${j}.customText`, 'Facts');
-      });
+      if (activeAnnexMode === 'facts') {
+        (row?.annexures ?? []).forEach((_: any, j: number) => {
+          push(`wp.factsRows.${i}.annexures.${j}.title`, 'Facts');
+          push(`wp.factsRows.${i}.annexures.${j}.customText`, 'Facts');
+        });
+      }
     });
   }
   if (isCatOa) {
-    push('oa.facts', 'Facts', true);
-    ((values as any).oa?.factsRows ?? []).forEach((row: any, i: number) => {
+    const fRows = (values as any).oa?.factsRows ?? [];
+    if (fRows.length === 0) {
+      push('oa.facts', 'Facts', true);
+    }
+    fRows.forEach((row: any, i: number) => {
       if (row?.isHeading) push(`oa.factsRows.${i}.heading`, 'Facts');
       else push(`oa.factsRows.${i}.event`, 'Facts', true);
-      (row?.annexures ?? []).forEach((_: any, j: number) => {
-        push(`oa.factsRows.${i}.annexures.${j}.title`, 'Facts');
-        push(`oa.factsRows.${i}.annexures.${j}.customText`, 'Facts');
-      });
+      if (activeAnnexMode === 'facts') {
+        (row?.annexures ?? []).forEach((_: any, j: number) => {
+          push(`oa.factsRows.${i}.annexures.${j}.title`, 'Facts');
+          push(`oa.factsRows.${i}.annexures.${j}.customText`, 'Facts');
+        });
+      }
     });
   }
 
@@ -201,19 +215,32 @@ export function buildSearchableFields(values: DraftoProject): FieldDescriptor[] 
   // ── Applications (IAs / CMs / MAs) ──
   if (isSlpFam || isScWp) {
     const si = values.standardIas;
-    (si?.condonationOfDelay?.grounds ?? []).forEach((_, i) => push(`standardIas.condonationOfDelay.grounds.${i}.particulars`, 'IAs', true));
-    (si?.condonationOfDelayInRefiling?.grounds ?? []).forEach((_, i) => push(`standardIas.condonationOfDelayInRefiling.grounds.${i}.particulars`, 'IAs', true));
-    (si?.additionalDocumentsGrounds ?? []).forEach((_, i) => push(`standardIas.additionalDocumentsGrounds.${i}.particulars`, 'IAs', true));
-    (si?.exemptionFromSurrendering?.grounds ?? []).forEach((_, i) => push(`standardIas.exemptionFromSurrendering.grounds.${i}.particulars`, 'IAs', true));
-    ((si as any)?.suspensionOfSentence?.grounds ?? []).forEach((_: any, i: number) =>
-      push(`standardIas.suspensionOfSentence.grounds.${i}.particulars`, 'IAs', true)
-    );
-    push('standardIas.exemptionCertifiedCopy.reasonForNotApplying', 'IAs');
-    push('standardIas.exemptionOfficialTranslation.reason', 'IAs');
-    push('standardIas.exemptionOfficialTranslation.userReason', 'IAs');
+    if (si?.condonationOfDelay?.active) {
+      (si.condonationOfDelay.grounds ?? []).forEach((_, i) => push(`standardIas.condonationOfDelay.grounds.${i}.particulars`, 'IAs', true));
+    }
+    if (si?.condonationOfDelayInRefiling?.active) {
+      (si.condonationOfDelayInRefiling.grounds ?? []).forEach((_, i) => push(`standardIas.condonationOfDelayInRefiling.grounds.${i}.particulars`, 'IAs', true));
+    }
+    if (si?.additionalDocuments) {
+      (si.additionalDocumentsGrounds ?? []).forEach((_, i) => push(`standardIas.additionalDocumentsGrounds.${i}.particulars`, 'IAs', true));
+    }
+    if (si?.exemptionFromSurrendering?.active) {
+      (si.exemptionFromSurrendering.grounds ?? []).forEach((_, i) => push(`standardIas.exemptionFromSurrendering.grounds.${i}.particulars`, 'IAs', true));
+    }
+    if ((si as any)?.suspensionOfSentence?.active) {
+      ((si as any).suspensionOfSentence.grounds ?? []).forEach((_: any, i: number) =>
+        push(`standardIas.suspensionOfSentence.grounds.${i}.particulars`, 'IAs', true)
+      );
+    }
+    if (si?.exemptionCertifiedCopy?.active) {
+      push('standardIas.exemptionCertifiedCopy.reasonForNotApplying', 'IAs');
+    }
+    if (si?.exemptionOfficialTranslation?.active) {
+      push('standardIas.exemptionOfficialTranslation.userReason', 'IAs');
+    }
     (values.customIas ?? []).forEach((ia: any, i: number) => {
       push(`customIas.${i}.title`, 'IAs');
-      push(`customIas.${i}.para2`, 'IAs', true);
+      push(`customIas.${i}.para2`, 'IAs', false);
       (ia.grounds ?? []).forEach((g: any, j: number) => {
         push(`customIas.${i}.grounds.${j}.particulars`, 'IAs', true);
         (g?.annexures ?? []).forEach((_: any, k: number) => {
@@ -233,14 +260,14 @@ export function buildSearchableFields(values: DraftoProject): FieldDescriptor[] 
     const wpCms = (values as any).wp?.cms || {};
     (['stay', 'lengthySynopsis', 'exemptionCopies'] as const).forEach((k) => {
       const cm = wpCms[k];
-      if (!cm) return;
+      if (!cm || !cm.active) return;
       push(`wp.cms.${k}.title`, 'IAs');
       (cm.body ?? []).forEach((_: any, i: number) => push(`wp.cms.${k}.body.${i}.particulars`, 'IAs', true));
       (cm.prayers ?? []).forEach((_: any, i: number) => push(`wp.cms.${k}.prayers.${i}.particulars`, 'IAs', true));
     });
     ((values as any).wp?.customCms ?? []).forEach((cm: any, i: number) => {
       push(`wp.customCms.${i}.title`, 'IAs');
-      push(`wp.customCms.${i}.para2`, 'IAs', true);
+      push(`wp.customCms.${i}.para2`, 'IAs', false);
       (cm.grounds ?? []).forEach((g: any, j: number) => {
         push(`wp.customCms.${i}.grounds.${j}.particulars`, 'IAs', true);
         (g?.annexures ?? []).forEach((_: any, k: number) => {
@@ -255,7 +282,7 @@ export function buildSearchableFields(values: DraftoProject): FieldDescriptor[] 
   if (isCatOa) {
     ((values as any).oa?.mas ?? []).forEach((ma: any, i: number) => {
       push(`oa.mas.${i}.provision`, 'IAs');
-      push(`oa.mas.${i}.firstPrayer`, 'IAs', true);
+      push(`oa.mas.${i}.firstPrayer`, 'IAs', false);
       push(`oa.mas.${i}.annexureList`, 'IAs');
       (ma.body ?? []).forEach((row: any, j: number) => {
         push(`oa.mas.${i}.body.${j}.particulars`, 'IAs', true);
@@ -430,13 +457,20 @@ export function resolveRevealRoute(
     if (group === 'Grounds') return { tab: 'petition', section: 'grounds' };
     if (group === 'Main Prayers' || group === 'Interim Relief') return { tab: 'petition', section: 'reliefs' };
     if (group === 'IAs') {
-      const subSection = path.startsWith('wp.cms.stay.')
-        ? 'stay'
-        : path.startsWith('wp.cms.lengthySynopsis.')
-          ? 'lengthySynopsis'
-          : path.startsWith('wp.cms.exemptionCopies.')
-            ? 'exemptionCopies'
-            : 'custom';
+      let subSection: string | undefined;
+      if (path.startsWith('wp.cms.stay.')) subSection = 'stay';
+      else if (path.startsWith('wp.cms.lengthySynopsis.')) subSection = 'lengthySynopsis';
+      else if (path.startsWith('wp.cms.exemptionCopies.')) subSection = 'exemptionCopies';
+      else {
+        const customMatch = path.match(/^wp\.customCms\.(\d+)\./);
+        if (customMatch) {
+          const idx = parseInt(customMatch[1], 10);
+          const cid = (values as any)?.wp?.customCms?.[idx]?.id;
+          subSection = typeof cid === 'string' && cid ? cid : `custom-${idx}`;
+        } else {
+          subSection = 'custom';
+        }
+      }
       return { tab: 'cms', subSection };
     }
   }

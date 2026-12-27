@@ -14,6 +14,8 @@ interface SegmentedControlProps<T extends string> {
   onChange: (value: T) => void;
   options: readonly SegmentedOption<T>[];
   size?: "xs" | "sm";
+  /** Allow options to wrap onto multiple lines cleanly inside narrow panes without overflowing. */
+  wrap?: boolean;
   disabled?: boolean;
   className?: string;
   ariaLabel?: string;
@@ -28,6 +30,7 @@ export function SegmentedControl<T extends string>({
   onChange,
   options,
   size = "sm",
+  wrap = false,
   disabled = false,
   className,
   ariaLabel,
@@ -37,7 +40,8 @@ export function SegmentedControl<T extends string>({
       role="radiogroup"
       aria-label={ariaLabel}
       className={cn(
-        "inline-flex items-center rounded-md border border-input/80 bg-muted/40 p-0.5 select-none",
+        "rounded-md border border-input/80 bg-muted/40 p-0.5 select-none",
+        wrap ? "inline-flex flex-wrap items-center gap-0.5 max-w-full" : "inline-flex items-center",
         disabled && "opacity-50 pointer-events-none",
         className,
       )}

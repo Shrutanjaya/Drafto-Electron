@@ -2,14 +2,15 @@
 
 import { useMemo, useRef, useState } from "react";
 import { useFormContext, useWatch } from "react-hook-form";
-import { Trash2, ArrowUp, ArrowDown, Plus, ChevronDown } from "lucide-react";
-import { cn } from "@/lib/utils";
+import { Trash2, ArrowUp, ArrowDown, Plus, ChevronDown, Pencil, SlidersHorizontal, RotateCcw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { FormControl, FormField, FormItem } from "@/components/ui/form";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -26,10 +27,9 @@ import {
   ApplicationInputCard,
 } from "@/components/custom/application-sheet";
 import { oaMaSchema, type DraftoProject } from "@/lib/schema";
-import { maProvision, maFirstPrayer, oaMaAnnexLabel } from "@/lib/oa/oa-actions";
+import { maProvision, maFirstPrayer, oaMaAnnexLabel, oaPrayersInlinePlain } from "@/lib/oa/oa-actions";
 import { useCanEdit } from "@/providers/entitlement-provider";
 
-const STD_TEXT = "text-xs leading-relaxed text-neutral-500 dark:text-neutral-400";
 const RESIDUARY =
   "Pass such other/further orders as this Hon’ble Tribunal may deem fit and proper in the facts and circumstances of the case.";
 
@@ -56,43 +56,13 @@ const PRAYER_STYLES = [
   { value: "upper-alpha", label: "A, B, C" },
 ];
 
-function StandardOrCustom({
-  value,
-  standard,
-  onChange,
-}: {
-  value: string;
-  standard: string;
-  onChange: (v: string) => void;
-}) {
-  const custom = value.trim().length > 0;
-  return (
-    <div className="space-y-0.5">
-      <Input
-        value={custom ? value : standard}
-        readOnly={!custom}
-        onChange={(e) => onChange(e.target.value)}
-        className={cn("h-7 text-xs", !custom && "bg-muted/40 text-muted-foreground")}
-      />
-      <button
-        type="button"
-        className="text-[10px] text-muted-foreground underline underline-offset-2 hover:text-foreground"
-        onClick={() => onChange(custom ? "" : standard)}
-      >
-        {custom ? "Use the standard wording" : "Edit this wording"}
-      </button>
-    </div>
-  );
-}
-
-function StandardBlock({ startNum, paras }: { startNum?: number; paras: string[] }) {
-  return <ApplicationClauseBlock startNum={startNum} paras={paras} />;
-}
-
 export function OaApplications() {
   const form = useFormContext<DraftoProject>();
   const canEdit = useCanEdit();
   const mas = useWatch({ control: form.control, name: "oa.mas" }) || [];
+  const oaReliefs = useWatch({ control: form.control, name: "oa.reliefs" as any });
+  const oaPrayerStyle = useWatch({ control: form.control, name: "oa.numbering.prayer" as any });
+  const oaDelayDays = useWatch({ control: form.control, name: "oa.delayDays" as any });
   const writeMas = (next: any[]) => form.setValue("oa.mas", next, { shouldDirty: true });
   const removeMaById = (id: string) =>
     writeMas((form.getValues("oa.mas") || []).filter((m: any) => m.id !== id));
@@ -109,6 +79,7 @@ export function OaApplications() {
 
   const [autoOpenSignal, setAutoOpenSignal] = useState<{ id: string; seq: number } | null>(null);
   const autoOpenSeqRef = useRef(0);
+  const [editingWordingIds, setEditingWordingIds] = useState<Record<string, boolean>>({});
 
   const hasContent = (m: any) =>
     (m.body || []).some(
@@ -159,12 +130,34 @@ export function OaApplications() {
     return first ? [first.id] : [];
   }, [sections]);
 
-  const project = form.getValues();
+  const liveOaProjectSnap = useMemo(() => {
+    const vals = form.getValues();
+    return {
+      ...vals,
+      oa: {
+        ...(vals.oa || {}),
+        reliefs: oaReliefs ?? vals.oa?.reliefs,
+        delayDays: oaDelayDays ?? vals.oa?.delayDays,
+        numbering: {
+          ...(vals.oa?.numbering || {}),
+          prayer: oaPrayerStyle ?? vals.oa?.numbering?.prayer,
+        },
+      },
+    } as DraftoProject;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [oaReliefs, oaPrayerStyle, oaDelayDays, applicantCount]);
+
+  const oaPrayersText = useMemo(
+    () => oaPrayersInlinePlain(liveOaProjectSnap),
+    [liveOaProjectSnap]
+  );
+
   const plural = applicantCount > 1;
   const Appl = plural ? "Applicants" : "Applicant";
   const delayDaysText = (() => {
-    const d = String(project?.oa?.delayDays ?? "").trim();
-    return d ? `${d} days` : "";
+    const d = String(oaDelayDays ?? "").trim();
+    if (!d) return "";
+    return `${d} ${d === "1" ? "day" : "days"}`;
   })();
 
   const renderSection = (secId: string) => {
@@ -172,9 +165,9 @@ export function OaApplications() {
     if (idx < 0) return null;
     const ma: any = mas[idx];
 
-    const stdProvision = maProvision(project, { ...ma, provision: "" });
-    const stdFirstPrayer = maFirstPrayer(project, { ...ma, firstPrayer: "" });
-    const effFirstPrayer = maFirstPrayer(project, ma);
+    const stdProvision = maProvision(liveOaProjectSnap, { ...ma, provision: "" });
+    const stdFirstPrayer = maFirstPrayer(liveOaProjectSnap, { ...ma, firstPrayer: "" });
+    const effFirstPrayer = maFirstPrayer(liveOaProjectSnap, ma);
     const rawPraySubstance = effFirstPrayer.replace(/;\s*and\s*$/i, "").trim();
     const praySubstance =
       rawPraySubstance.length >= 2 && /[A-Z]/.test(rawPraySubstance[0]) && /[a-z]/.test(rawPraySubstance[1])
@@ -191,80 +184,191 @@ export function OaApplications() {
 
     const appKindTitle = KIND_LABEL[ma.kind] || "Miscellaneous Application";
     const provDisplay = ma.provision?.trim() || stdProvision;
+    const isAutoKind = AUTO_KINDS.includes(ma.kind);
+    const isCustomKind = ma.kind === "custom";
+    const hasCustomWording = Boolean((ma.provision || "").trim() || (ma.firstPrayer || "").trim());
+    const showWordingEditor = isCustomKind || Boolean(editingWordingIds[ma.id]);
+
+    const autoTooltip =
+      ma.kind === "delay"
+        ? `Delay: ${delayDaysText || "not set"} — synced from Limitation in Preliminary · Under ${provDisplay}`
+        : ma.kind === "joinder"
+        ? `Auto-included because there are ${applicantCount} Applicants · Under ${provDisplay}`
+        : ma.kind === "pt"
+        ? `Auto-included for outstation bench transfer · Under ${provDisplay}`
+        : undefined;
 
     return (
       <ApplicationSheet>
         <ApplicationHeader
           title={appKindTitle}
-          subtitle={`Under ${provDisplay}${praySubstance ? ` — praying to ${praySubstance}` : ""}`}
+          badge={isAutoKind ? "Auto-included" : undefined}
+          badgeTooltip={autoTooltip}
+          subtitle={!isAutoKind ? `Under ${provDisplay}` : undefined}
+          right={
+            <div className="flex items-center gap-1.5">
+              {!isCustomKind && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setEditingWordingIds((prev) => ({ ...prev, [ma.id]: !showWordingEditor }))
+                  }
+                  className="inline-flex items-center gap-1 h-6 px-2 rounded text-[11px] text-muted-foreground hover:text-foreground hover:bg-muted/70 transition-colors cursor-pointer"
+                  title="Customize statutory provision or main prayer wording"
+                >
+                  <Pencil className="h-3 w-3" />
+                  <span>{showWordingEditor ? "Done" : hasCustomWording ? "Custom wording" : "Edit wording"}</span>
+                </button>
+              )}
+              <Popover>
+                <PopoverTrigger asChild>
+                  <button
+                    type="button"
+                    title="Application prayer numbering style"
+                    aria-label="Application settings"
+                    className="inline-flex items-center justify-center h-6 w-6 rounded text-muted-foreground hover:text-foreground hover:bg-muted/70 transition-colors cursor-pointer"
+                  >
+                    <SlidersHorizontal className="h-3.5 w-3.5" />
+                  </button>
+                </PopoverTrigger>
+                <PopoverContent align="end" className="w-56 p-3 space-y-2 text-xs">
+                  <div className="font-semibold text-foreground border-b pb-1">Application Settings</div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-muted-foreground">Prayer style</span>
+                    <FormField
+                      control={form.control}
+                      name={`oa.mas.${idx}.numbering` as const}
+                      render={({ field }) => (
+                        <FormItem className="space-y-0">
+                          <Select onValueChange={field.onChange} value={field.value || "lower-roman"}>
+                            <FormControl>
+                              <SelectTrigger className="h-7 w-[104px] px-2 text-xs bg-background">
+                                <SelectValue />
+                              </SelectTrigger>
+                            </FormControl>
+                            <SelectContent>
+                              {PRAYER_STYLES.map((o) => (
+                                <SelectItem key={o.value} value={o.value} className="text-xs">
+                                  {o.label}
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                        </FormItem>
+                      )}
+                    />
+                  </div>
+                </PopoverContent>
+              </Popover>
+            </div>
+          }
         />
 
-        {/* Editable heading inputs */}
-        <ApplicationInputCard label="Application Particulars">
-          <div className="grid grid-cols-1 gap-2">
-            <div className="space-y-0.5">
-              <span className="text-[11px] font-medium text-muted-foreground">
-                Statutory provision (Under)
-              </span>
-              <StandardOrCustom
-                value={ma.provision || ""}
-                standard={stdProvision}
-                onChange={(v) => form.setValue(`oa.mas.${idx}.provision` as const, v, { shouldDirty: true })}
-              />
-            </div>
-            <div className="space-y-0.5">
-              <span className="text-[11px] font-medium text-muted-foreground">
-                Main prayer clause <span className="font-normal">(end with “; and”)</span>
-              </span>
-              <StandardOrCustom
-                value={ma.firstPrayer || ""}
-                standard={stdFirstPrayer}
-                onChange={(v) => form.setValue(`oa.mas.${idx}.firstPrayer` as const, v, { shouldDirty: true })}
-              />
-            </div>
-            {ma.kind === "delay" && (
-              <p className="text-[11px] text-muted-foreground">
-                Delay: <span className="font-medium text-foreground">{delayDaysText || "not set"}</span> — synced from Limitation in the Preliminary tab.
-              </p>
-            )}
-            {ma.kind === "delay" && (
-              <FormField
-                control={form.control}
-                name={`oa.mas.${idx}.delayWithoutPrejudice` as const}
-                render={({ field }) => (
-                  <div className="flex items-center gap-2">
-                    <Checkbox id={`ma-wp-${idx}`} checked={field.value} onCheckedChange={field.onChange} />
-                    <label htmlFor={`ma-wp-${idx}`} className="text-xs cursor-pointer">
-                      Without prejudice — pray to condone “the delay, if any”
-                    </label>
-                  </div>
-                )}
-              />
-            )}
-            {(ma.kind === "exemptCopies" || ma.kind === "exemptTranslation") && (
+        {/* Custom wording card: always shown for Custom MA; collapsed on demand for standard/auto MAs */}
+        {showWordingEditor && (
+          <ApplicationInputCard
+            label={isCustomKind ? "Application Particulars" : "Custom Wording Override"}
+            right={
+              !isCustomKind && hasCustomWording ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    form.setValue(`oa.mas.${idx}.provision` as const, "", { shouldDirty: true });
+                    form.setValue(`oa.mas.${idx}.firstPrayer` as const, "", { shouldDirty: true });
+                  }}
+                  className="inline-flex items-center gap-1 text-[10px] text-muted-foreground hover:text-foreground cursor-pointer"
+                  title="Reset to standard statutory provision and prayer"
+                >
+                  <RotateCcw className="h-2.5 w-2.5" />
+                  Reset to standard
+                </button>
+              ) : undefined
+            }
+          >
+            <div className="grid grid-cols-1 gap-2">
               <div className="space-y-0.5">
-                <span className="text-[11px] font-medium text-muted-foreground">Annexures</span>
+                <span className="text-[11px] font-medium text-muted-foreground">
+                  Statutory provision (Under)
+                </span>
                 <FormField
                   control={form.control}
-                  name={`oa.mas.${idx}.annexureList` as const}
+                  name={`oa.mas.${idx}.provision` as const}
                   render={({ field }) => (
-                    <Input
-                      {...field}
-                      placeholder="e.g., A-1, A-3 and A-5  (or  A-3 to A-6)"
-                      className="h-7 text-xs"
-                    />
+                    <FormItem>
+                      <FormControl>
+                        <Textarea
+                          {...field}
+                          rows={1}
+                          placeholder={stdProvision || "e.g. Section 24 of the Administrative Tribunals Act, 1985"}
+                          className="text-xs"
+                        />
+                      </FormControl>
+                    </FormItem>
                   )}
                 />
               </div>
-            )}
-          </div>
-        </ApplicationInputCard>
+              <div className="space-y-0.5">
+                <span className="text-[11px] font-medium text-muted-foreground">
+                  Main prayer clause <span className="font-normal">(end with “; and”)</span>
+                </span>
+                <FormField
+                  control={form.control}
+                  name={`oa.mas.${idx}.firstPrayer` as const}
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormControl>
+                        <Textarea
+                          {...field}
+                          rows={2}
+                          placeholder={stdFirstPrayer || "e.g. Grant leave to ...; and"}
+                          className="text-xs"
+                        />
+                      </FormControl>
+                    </FormItem>
+                  )}
+                />
+              </div>
+            </div>
+          </ApplicationInputCard>
+        )}
 
-        {/* Frozen paras ABOVE the user's own */}
-        <StandardBlock
+        {/* Essential inline controls only when relevant to this MA kind */}
+        {ma.kind === "delay" && (
+          <FormField
+            control={form.control}
+            name={`oa.mas.${idx}.delayWithoutPrejudice` as const}
+            render={({ field }) => (
+              <div className="flex items-center gap-2 px-1">
+                <Checkbox id={`ma-wp-${idx}`} checked={field.value} onCheckedChange={field.onChange} />
+                <label htmlFor={`ma-wp-${idx}`} className="text-xs text-muted-foreground cursor-pointer">
+                  Without prejudice — pray to condone &ldquo;the delay, if any&rdquo;
+                </label>
+              </div>
+            )}
+          />
+        )}
+
+        {(ma.kind === "exemptCopies" || ma.kind === "exemptTranslation") && (
+          <ApplicationInputCard label="Annexures Covered">
+            <FormField
+              control={form.control}
+              name={`oa.mas.${idx}.annexureList` as const}
+              render={({ field }) => (
+                <Input
+                  {...field}
+                  placeholder="e.g., A-1, A-3 and A-5  (or  A-3 to A-6)"
+                  className="h-7 text-xs"
+                />
+              )}
+            />
+          </ApplicationInputCard>
+        )}
+
+        {/* Live boilerplate paragraphs ABOVE user submissions (with dynamically spliced OA prayers!) */}
+        <ApplicationClauseBlock
           startNum={1}
           paras={[
-            `The accompanying OA has been filed praying that this Hon’ble Tribunal may be pleased to <the OA prayers>. The contents of the OA are not being repeated herein for the sake of brevity and may kindly be read as part and parcel of this ${shortLabel}.`,
+            `The accompanying OA has been filed praying that this Hon’ble Tribunal may be pleased to ${oaPrayersText} The contents of the OA are not being repeated herein for the sake of brevity and may kindly be read as part and parcel of this ${shortLabel}.`,
             `By this ${shortLabel}, the ${Appl} ${plural ? "pray" : "prays"} that this Hon’ble Tribunal may be pleased to ${praySubstance || "<first prayer>"}.`,
             ...(ma.kind === "joinder"
               ? [
@@ -279,11 +383,16 @@ export function OaApplications() {
           label="Your Submissions / Grounds"
           hint={`Inserted as Para ${presetAbove + 1}${userParaCount > 1 ? `–${presetAbove + userParaCount}` : ""}`}
         >
-          <AamTable name={`oa.mas.${idx}.body`} labelMode="numeric" numericStart={presetAbove + 1} annexureLabelFormatter={oaMaAnnexLabel} />
+          <AamTable
+            name={`oa.mas.${idx}.body`}
+            labelMode="numeric"
+            numericStart={presetAbove + 1}
+            annexureLabelFormatter={oaMaAnnexLabel}
+          />
         </ApplicationInputCard>
 
-        {/* Frozen paras BELOW the user's own */}
-        <StandardBlock
+        {/* Closing paragraph & Prayer block */}
+        <ApplicationClauseBlock
           startNum={closingStart}
           paras={[`This ${shortLabel} is filed in good faith and in the interests of justice.`]}
         />
@@ -292,34 +401,9 @@ export function OaApplications() {
           lead="In view of the foregoing submissions, it is most respectfully prayed that this Hon’ble Tribunal may be pleased to:"
           prayers={[effFirstPrayer || "<first prayer>; and", RESIDUARY]}
           markerStyle={(ma.numbering as any) || "lower-roman"}
-          rightHeader={
-            <FormField
-              control={form.control}
-              name={`oa.mas.${idx}.numbering` as const}
-              render={({ field }) => (
-                <FormItem className="inline-flex items-center gap-1.5 space-y-0">
-                  <span className="text-[10px] uppercase tracking-wide text-muted-foreground">Style</span>
-                  <Select onValueChange={field.onChange} value={field.value}>
-                    <FormControl>
-                      <SelectTrigger className="h-6 w-[96px] px-2 text-[11px] bg-background">
-                        <SelectValue />
-                      </SelectTrigger>
-                    </FormControl>
-                    <SelectContent>
-                      {PRAYER_STYLES.map((o) => (
-                        <SelectItem key={o.value} value={o.value} className="text-xs">
-                          {o.label}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </FormItem>
-              )}
-            />
-          }
         />
-        <p className="text-[11px] italic text-muted-foreground px-1">
-          And for which act of kindness, the humble {Appl} shall ever pray. · [Filed-by block &amp; Affidavit appended automatically]
+        <p className="text-[11px] italic text-muted-foreground text-right px-1">
+          And for which act of kindness, the humble {Appl} shall ever pray.
         </p>
       </ApplicationSheet>
     );

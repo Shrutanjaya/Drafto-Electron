@@ -1244,7 +1244,7 @@ export async function generateCiDocx(projectData: DraftoProject, pageRanges?: Ma
   });
 
   const b64string = await Packer.toBase64String(doc);
-  return { success: true, docx: b64string, fileName: `CI.docx` };
+  return { success: true, docx: b64string, fileName: `Cover Page and Index.docx` };
 }
 
 export async function generateOrDocx(projectData: DraftoProject, includeSignature = false) {
@@ -1314,7 +1314,7 @@ export async function generateOrDocx(projectData: DraftoProject, includeSignatur
   });
 
   const b64string = await Packer.toBase64String(doc);
-  return { success: true, docx: b64string, fileName: `OR.docx` };
+  return { success: true, docx: b64string, fileName: `Office Report.docx` };
 }
 
 // Legacy function for backward compatibility - just returns CI.docx now
@@ -1374,7 +1374,7 @@ export async function generateLpDocx(projectData: DraftoProject, includeSignatur
     });
 
     const b64string = await Packer.toBase64String(doc);
-    return { success: true, docx: b64string, fileName: `LP.docx` };
+    return { success: true, docx: b64string, fileName: `Listing Proforma.docx` };
 }
 
 export async function generateSlodDocx(projectData: DraftoProject, annexurePageRanges?: Map<string, {start: number, end: number}>) {
@@ -1533,7 +1533,7 @@ export async function generateSlodDocx(projectData: DraftoProject, annexurePageR
 
     const b64string = await Packer.toBase64String(doc);
     setDocxExportContext(null);
-    return { success: true, docx: b64string, fileName: `SLoD.docx` };
+    return { success: true, docx: b64string, fileName: `Synopsis and List of Dates.docx` };
 }
 
 export async function generateSlpDocx(
@@ -2217,7 +2217,7 @@ export async function generateSlpDocx(
 
     const b64string = await Packer.toBase64String(doc);
     setDocxExportContext(null);
-    return { success: true, docx: b64string, fileName: isAppealDoc ? `Appeal.docx` : `SLP.docx` };
+    return { success: true, docx: b64string, fileName: isAppealDoc ? `Appeal.docx` : `Special Leave Petition.docx` };
 }
 
 // Builds the typed-out Appendix documents. With an itemId it produces that one
@@ -2312,21 +2312,32 @@ export async function generateAppendixDocx(projectData: DraftoProject, itemId?: 
     return { success: true, docx: b64string, fileName: `Appendix.docx` };
 }
 
-const getShortIaTitle = (iaIdentifier: string, iaTitle: string): string => {
+export const getShortIaLabel = (iaIdentifier: string, iaTitle: string): string => {
     switch (iaIdentifier) {
-        case 'condonationOfDelay': return 'IA-CoD';
-        case 'condonationOfDelayInRefiling': return 'IA-CoD-Refiling';
-        case 'exemptionCertifiedCopy': return 'IA-CC';
-        case 'exemptionOfficialTranslation': return 'IA-OT';
-        case 'exemptionFromSurrendering': return 'IA-surr';
-        case 'suspensionOfSentence': return 'IA-susp';
-        case 'additionalDocuments': return 'IA-AD';
-        default:
-            // Sanitize and shorten custom title
-            const sanitized = iaTitle.replace(/[^a-zA-Z0-9]/g, '_').replace(/Application_for_/, '');
-            return `IA-${sanitized.slice(0, 20)}`;
+        case 'condonationOfDelay': return 'Condonation of Delay';
+        case 'condonationOfDelayInRefiling': return 'Condonation of Delay in Refiling';
+        case 'exemptionCertifiedCopy': return 'Exemption from Certified Copy';
+        case 'exemptionOfficialTranslation': return 'Exemption from Official Translation';
+        case 'exemptionFromSurrendering': return 'Exemption from Surrendering';
+        case 'suspensionOfSentence': return 'Suspension of Sentence';
+        case 'additionalDocuments': return 'Additional Documents';
+        default: {
+            const stripped = (iaTitle || '')
+                .replace(/^application\s+(?:for|seeking)\s+/i, '')
+                .replace(/[<>:"/\\|?*\x00-\x1F]+/g, ' ')
+                .replace(/\s+/g, ' ')
+                .trim();
+            if (!stripped) return 'Custom Application';
+            if (stripped.length <= 45) return stripped;
+            const cut = stripped.slice(0, 45);
+            const lastSpace = cut.lastIndexOf(' ');
+            return (lastSpace > 20 ? cut.slice(0, lastSpace) : cut).trim();
+        }
     }
-}
+};
+
+export const getShortIaTitle = (iaIdentifier: string, iaTitle: string): string =>
+    `IA - ${getShortIaLabel(iaIdentifier, iaTitle)}`;
 
 export async function generateIaDocx(
     projectData: DraftoProject,
@@ -2462,8 +2473,9 @@ export async function generateIaDocx(
         switch(iaIdentifier) {
             case "condonationOfDelay":
                 const delayDays = projectData.standardIas.condonationOfDelay.delayDays > 0 ? projectData.standardIas.condonationOfDelay.delayDays : "__";
-                iaTitle = `Application for condonation of delay of ${delayDays} days in filing the ${iaDocShort}`;
-                customPrayer = `Condone the delay of ${delayDays} days in filing the accompanying ${iaDocShort} against${ioText}; and`;
+                const delayUnit = String(delayDays) === "1" ? "day" : "days";
+                iaTitle = `Application for condonation of delay of ${delayDays} ${delayUnit} in filing the ${iaDocShort}`;
+                customPrayer = `Condone the delay of ${delayDays} ${delayUnit} in filing the accompanying ${iaDocShort} against${ioText}; and`;
                 prayerParagraphs.push(new Paragraph({ children: [smartTextRun(customPrayer)], style: "Normal" }));
 
                 const grounds = projectData.standardIas.condonationOfDelay.grounds;
@@ -2520,7 +2532,7 @@ export async function generateIaDocx(
 
                 customTextParagraphs = [
                     new Paragraph({
-                        text: `This application, seeking condonation of delay of ${delayDays} days in filing the accompanying ${iaDocShort}, is preferred on the following grounds:`,
+                        text: `This application, seeking condonation of delay of ${delayDays} ${delayUnit} in filing the accompanying ${iaDocShort}, is preferred on the following grounds:`,
                         numbering: nextNumbering(),
                     }),
                     groundsTable
@@ -2533,8 +2545,9 @@ export async function generateIaDocx(
                     ? String(refilingRawDays).trim().replace(/\s*days?$/i, "").trim()
                     : "__";
                 const refilingDelayDays = refilingCleaned || "__";
-                iaTitle = `Application for condonation of delay of ${refilingDelayDays} days in refiling the ${iaDocShort}`;
-                customPrayer = `Condone the delay of ${refilingDelayDays} days in refiling the accompanying ${iaDocShort} against${ioText}; and`;
+                const refilingDelayUnit = String(refilingDelayDays) === "1" ? "day" : "days";
+                iaTitle = `Application for condonation of delay of ${refilingDelayDays} ${refilingDelayUnit} in refiling the ${iaDocShort}`;
+                customPrayer = `Condone the delay of ${refilingDelayDays} ${refilingDelayUnit} in refiling the accompanying ${iaDocShort} against${ioText}; and`;
                 prayerParagraphs.push(new Paragraph({ children: [smartTextRun(customPrayer)], style: "Normal" }));
 
                 const refilingGrounds = projectData.standardIas?.condonationOfDelayInRefiling?.grounds || [];
@@ -2591,7 +2604,7 @@ export async function generateIaDocx(
 
                 customTextParagraphs = [
                     new Paragraph({
-                        text: `This application, seeking condonation of delay of ${refilingDelayDays} days in refiling the accompanying ${iaDocShort}, is preferred on the following grounds:`,
+                        text: `This application, seeking condonation of delay of ${refilingDelayDays} ${refilingDelayUnit} in refiling the accompanying ${iaDocShort}, is preferred on the following grounds:`,
                         numbering: nextNumbering(),
                     }),
                     refilingGroundsTable
@@ -3146,7 +3159,7 @@ export async function generateFilingMemoDocx(projectData: DraftoProject, include
     });
 
     const b64string = await Packer.toBase64String(doc);
-    return { success: true, docx: b64string, fileName: `MoP.docx` };
+    return { success: true, docx: b64string, fileName: `Filing Memo.docx` };
 }
 
 export async function generateVakalatnamaDocx(projectData: DraftoProject) {
@@ -3409,7 +3422,7 @@ export async function generateAffidavitsDocx(projectData: DraftoProject) {
         sections: [{ properties: { page: { margin: getSlpMargins() } }, children: slpAffidavitChildren }]
     });
     docs.push({
-        fileName: isAppeal(projectData.courtType) ? `Affidavit-Appeal.docx` : `Affidavit-SLP.docx`,
+        fileName: isAppeal(projectData.courtType) ? `Affidavit - Appeal.docx` : `Affidavit - Special Leave Petition.docx`,
         doc: slpAffidavitDoc
     });
 
@@ -3446,7 +3459,7 @@ export async function generateAffidavitsDocx(projectData: DraftoProject) {
             sections: [{ properties: { page: { margin: getSlpMargins() } }, children: iaAffidavitChildren }]
         });
         docs.push({
-            fileName: `Affidavit-IA-${index + 1}.docx`,
+            fileName: `Affidavit - IA (${getShortIaLabel(ia.id, ia.title)}).docx`,
             doc: iaAffidavitDoc
         });
     });
@@ -3691,7 +3704,7 @@ export async function generateAdvocateChecklistDocx(projectData: DraftoProject, 
     });
 
     const b64string = await Packer.toBase64String(doc);
-    return { success: true, docx: b64string, fileName: `Checklist.docx` };
+    return { success: true, docx: b64string, fileName: `Advocate Checklist.docx` };
 }
 
 // PDF conversion via Electron main process (IPC)

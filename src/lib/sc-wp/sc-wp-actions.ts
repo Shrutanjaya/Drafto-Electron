@@ -20,6 +20,8 @@ import { cascadeFor, enumLabel, type EnumStyle } from "@/lib/wp/wp-numbering";
 import type { WpNumbering } from "@/lib/wp/wp-settings";
 import {
   annexureRangeText,
+  getShortIaLabel,
+  getShortIaTitle,
 } from "@/lib/actions";
 import { injectIaAnnexurePageRanges } from "@/lib/wp/wp-facts";
 import { cleanAnnexureTitle } from "@/lib/annexure-details";
@@ -891,7 +893,7 @@ function createRecordOfProceedings(): (Paragraph | Table)[] {
   });
 
   const b64string = await Packer.toBase64String(doc);
-  return { success: true, docx: b64string, fileName: "CI.docx" };
+  return { success: true, docx: b64string, fileName: "Cover Page and Index.docx" };
 }
 
 // ─── Synopsis and List of Dates (SLoD) for SC WP ────────────────────────────
@@ -968,7 +970,7 @@ export async function generateScWpSlodDocx(
   });
 
   const b64string = await Packer.toBase64String(doc);
-  return { success: true, docx: b64string, fileName: "SLoD.docx" };
+  return { success: true, docx: b64string, fileName: "Synopsis and List of Dates.docx" };
   } finally {
     setDocxExportContext(null);
   }
@@ -1504,7 +1506,7 @@ export async function generateScWpPetitionDocx(
   });
 
   const b64string = await Packer.toBase64String(doc);
-  return { success: true, docx: b64string, fileName: "WritPetition.docx" };
+  return { success: true, docx: b64string, fileName: "Writ Petition.docx" };
 } finally {
   setDocxExportContext(null);
 }
@@ -1569,7 +1571,7 @@ export async function generateScWpAffidavitsDocx(projectData: DraftoProject) {
     numbering: { config: [affidavitNumbering] },
     sections: [{ properties: { page: { margin: getScWpMargins() } }, children: wpAffidavitChildren }],
   });
-  docs.push({ fileName: "Affidavit-WP.docx", doc: wpAffidavitDoc });
+  docs.push({ fileName: "Affidavit - Writ Petition.docx", doc: wpAffidavitDoc });
 
   // 2. IA Affidavits
   const iaList = getScWpIaList(projectData);
@@ -1603,7 +1605,7 @@ export async function generateScWpAffidavitsDocx(projectData: DraftoProject) {
       numbering: { config: [affidavitNumbering] },
       sections: [{ properties: { page: { margin: getScWpMargins() } }, children: iaAffidavitChildren }],
     });
-    docs.push({ fileName: `Affidavit-${ia.id}.docx`, doc: iaAffidavitDoc });
+    docs.push({ fileName: `Affidavit - IA (${getShortIaLabel(ia.id, ia.title)}).docx`, doc: iaAffidavitDoc });
   });
 
   // This must match the shape generateAffidavitsDocx returns (the SLP path):
@@ -1696,7 +1698,7 @@ export async function generateScWpFilingMemoDocx(projectData: DraftoProject, inc
   });
 
   const b64string = await Packer.toBase64String(doc);
-  return { success: true, docx: b64string, fileName: "FilingMemo.docx" };
+  return { success: true, docx: b64string, fileName: "Filing Memo.docx" };
 }
 
 // ─── Individual IA DOCX for SC WP ───────────────────────────────────────────
@@ -1984,7 +1986,7 @@ export async function generateScWpIaDocx(
   });
 
     const b64string = await Packer.toBase64String(doc);
-    return { success: true, docx: b64string, fileName: `${iaIdentifier}.docx` };
+    return { success: true, docx: b64string, fileName: `${getShortIaTitle(iaIdentifier, iaTitle)}.docx` };
   } finally {
     setDocxExportContext(null);
   }

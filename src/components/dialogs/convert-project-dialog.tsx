@@ -122,9 +122,9 @@ export function ConvertProjectDialog({
               <ArrowRightLeft className="h-5 w-5" />
             </div>
             <div>
-              <DialogTitle className="text-lg font-bold">Convert Document Type</DialogTitle>
+              <DialogTitle className="text-lg font-bold">Convert / Fork Draft</DialogTitle>
               <DialogDescription className="text-xs text-muted-foreground">
-                Convert this project to another document type of the same court without losing your entered work.
+                Convert this draft to another document type of the same court, or fork a copy for a different court.
               </DialogDescription>
             </div>
           </div>
@@ -255,34 +255,52 @@ export function ConvertProjectDialog({
           )}
         </div>
 
-        <DialogFooter className="gap-2 sm:gap-0 shrink-0 pt-3 border-t">
-          <Button variant="outline" size="sm" onClick={() => onOpenChange(false)}>
-            Cancel
-          </Button>
-          {eligibleTargets.length === 0 && onOpenFork && (
-            <Button
-              size="sm"
-              onClick={() => {
-                onOpenChange(false);
-                onOpenFork();
-              }}
-              className="gap-1.5 font-semibold"
-            >
-              <GitFork className="h-3.5 w-3.5" />
-              Fork to Another Court…
+        <DialogFooter className="gap-2 sm:gap-0 shrink-0 pt-3 border-t flex items-center justify-between sm:justify-between">
+          <div>
+            {eligibleTargets.length > 0 && onOpenFork && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  onOpenChange(false);
+                  onOpenFork();
+                }}
+                className="gap-1.5"
+              >
+                <GitFork className="h-3.5 w-3.5" />
+                Fork to Another Court…
+              </Button>
+            )}
+          </div>
+          <div className="flex items-center gap-2">
+            <Button variant="outline" size="sm" onClick={() => onOpenChange(false)}>
+              Cancel
             </Button>
-          )}
-          {eligibleTargets.length > 0 && (
-            <Button
-              size="sm"
-              onClick={handleConfirm}
-              disabled={!selectedTarget}
-              className="gap-1.5 font-semibold"
-            >
-              <ArrowRightLeft className="h-3.5 w-3.5" />
-              Convert to {targetOption?.label || "Selected"}
-            </Button>
-          )}
+            {eligibleTargets.length === 0 && onOpenFork && (
+              <Button
+                size="sm"
+                onClick={() => {
+                  onOpenChange(false);
+                  onOpenFork();
+                }}
+                className="gap-1.5 font-semibold"
+              >
+                <GitFork className="h-3.5 w-3.5" />
+                Fork to Another Court…
+              </Button>
+            )}
+            {eligibleTargets.length > 0 && (
+              <Button
+                size="sm"
+                onClick={handleConfirm}
+                disabled={!selectedTarget}
+                className="gap-1.5 font-semibold"
+              >
+                <ArrowRightLeft className="h-3.5 w-3.5" />
+                Convert to {targetOption?.label || "Selected"}
+              </Button>
+            )}
+          </div>
         </DialogFooter>
       </DialogContent>
     </Dialog>

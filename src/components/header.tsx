@@ -1589,10 +1589,12 @@ export function Header({
 
   const handleGenerateAllWp = () => {
     startTransition(async () => {
+      const target = await askBatchFolder();
+      if (!target) return;
       const data = form.getValues();
       for (const g of wpGenerators) {
         const r = await g.fn(data);
-        if (r?.success && r.docx) await downloadDocx(r.docx, r.fileName);
+        if (r?.success && r.docx) await downloadDocx(r.docx, r.fileName, target.folder);
       }
     });
   };
@@ -1872,20 +1874,21 @@ export function Header({
 
   return (
     <header className="flex h-12 items-center justify-between gap-2 border-b bg-card px-2 overflow-hidden">
-      <div className="flex shrink-0 items-center gap-1">
-        <img src="./drafto-logo.png" alt="Drafto Logo" className="h-7 w-auto translate-x-0.5" />
-        <h1 className="text-base font-bold" style={{ fontFamily: "Arial, Helvetica, sans-serif" }}>Drafto</h1>
-        {onGoHome && (
-          <Button
+      <div className="flex shrink-0 items-center">
+        {onGoHome ? (
+          <button
             type="button"
-            variant="ghost"
-            size="icon"
             onClick={handleGoHome}
-            title="Back to Welcome Hub"
-            className="ml-1 h-8 w-8 text-muted-foreground hover:text-foreground"
+            title="Home — All Projects & Templates"
+            aria-label="Home — All Projects & Templates"
+            className="flex h-8 w-8 items-center justify-center rounded-md hover:bg-accent/70 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
-            <Home className="h-4 w-4" />
-          </Button>
+            <img src="./drafto-logo.png" alt="Drafto" className="h-[22px] w-[22px] object-contain" />
+          </button>
+        ) : (
+          <div className="flex h-8 w-8 items-center justify-center">
+            <img src="./drafto-logo.png" alt="Drafto" className="h-[22px] w-[22px] object-contain" />
+          </div>
         )}
       </div>
       <ProjectNameField
@@ -1907,29 +1910,32 @@ export function Header({
           <DropdownMenuTrigger asChild>
             <Button variant="ghost" size="sm">Project</Button>
           </DropdownMenuTrigger>
-          <DropdownMenuContent>
-            <DropdownMenuItem onSelect={handleNew}><FilePlus className="mr-2" />New Project</DropdownMenuItem>
-            <DropdownMenuItem onSelect={handleSave}><Save className="mr-2" />Save Project</DropdownMenuItem>
+          <DropdownMenuContent className="min-w-[220px]">
+            <DropdownMenuItem onSelect={handleNew}>
+              <FilePlus className="mr-2" />New Project
+            </DropdownMenuItem>
             <DropdownMenuItem onSelect={() => {
               if (window.electron?.listDraftoFiles) {
                 setShowLoadDialog(true);
               } else {
                 fileInputRef.current?.click();
               }
-            }}><FolderOpen className="mr-2" />Load Project</DropdownMenuItem>
+            }}>
+              <FolderOpen className="mr-2" />Open / Load Project…
+            </DropdownMenuItem>
+            <DropdownMenuItem onSelect={handleSave} className="justify-between">
+              <span className="flex items-center"><Save className="mr-2" />Save Project</span>
+              <span className="ml-4 text-[10px] text-muted-foreground font-mono">Ctrl+S</span>
+            </DropdownMenuItem>
+            <DropdownMenuItem onSelect={handleChangeSaveLocation} disabled={!window.electron?.saveProjectToPath}>
+              <FolderOpen className="mr-2" />Save As / Change Folder…
+            </DropdownMenuItem>
             <DropdownMenuSeparator />
             <DropdownMenuItem onSelect={() => setShowConvertDialog(true)}>
-              <ArrowRightLeft className="mr-2" />Convert Document Type…
-            </DropdownMenuItem>
-            <DropdownMenuItem onSelect={() => setShowForkDialog(true)}>
-              <GitFork className="mr-2 h-4 w-4" />Fork to New Draft (Different Court)…
+              <ArrowRightLeft className="mr-2" />Convert / Fork Draft…
             </DropdownMenuItem>
             <DropdownMenuItem onSelect={() => setShowImportDialog(true)}>
               <FileUp className="mr-2 h-4 w-4" />Import Data from Project…
-            </DropdownMenuItem>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem onSelect={() => setShowAnnexureDrawer(true)}>
-              <FolderKanban className="mr-2 h-4 w-4" />Master Annexure Manager…
             </DropdownMenuItem>
             <DropdownMenuSeparator />
             <DropdownMenuItem
@@ -1949,15 +1955,6 @@ export function Header({
               }}
             >
               <Archive className="mr-2 h-4 w-4" />Export Portable Pack (.zip)
-            </DropdownMenuItem>
-            <DropdownMenuSeparator />
-            {currentFilePath && (
-              <DropdownMenuItem disabled className="text-xs text-muted-foreground max-w-[280px] truncate">
-                📂 {currentFilePath.split(/[\\/]/).pop()}
-              </DropdownMenuItem>
-            )}
-            <DropdownMenuItem onSelect={handleChangeSaveLocation} disabled={!window.electron?.saveProjectToPath}>
-              <FolderOpen className="mr-2" />Change Save Location
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>

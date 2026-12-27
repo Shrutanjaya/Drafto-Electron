@@ -54,6 +54,32 @@ export function getAnnexureLodIndex(path: string): number | undefined {
   return m ? Number(m[1]) : undefined;
 }
 
+/**
+ * Reliably centers an element vertically inside its nearest scrollable pane
+ * (essential inside react-resizable-panels where nested overflow-y-auto panes
+ * can ignore or cancel smooth scrollIntoView calls).
+ */
+export function scrollElementIntoCenter(el: HTMLElement) {
+  let parent = el.parentElement;
+  while (parent && parent !== document.body && parent !== document.documentElement) {
+    const style = window.getComputedStyle(parent);
+    const oy = style.overflowY;
+    if ((oy === 'auto' || oy === 'scroll') && parent.scrollHeight > parent.clientHeight + 2) {
+      const pRect = parent.getBoundingClientRect();
+      const eRect = el.getBoundingClientRect();
+      const delta = (eRect.top - pRect.top) - pRect.height / 2 + eRect.height / 2;
+      parent.scrollTop = Math.max(0, parent.scrollTop + delta);
+      break;
+    }
+    parent = parent.parentElement;
+  }
+  try {
+    el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' as ScrollBehavior });
+  } catch {
+    el.scrollIntoView({ block: 'center', inline: 'nearest' });
+  }
+}
+
 // Locate a plain text input/textarea by its react-hook-form name (= the path),
 // or a custom control carrying data-field-path, scroll it into view and
 // highlight/select the requested occurrence. Returns true if the element exists
@@ -69,12 +95,28 @@ export function revealPlainInput(
   const el = (document.querySelector(`[name="${path}"]`) ||
     document.querySelector(`[data-field-path="${path}"]`)) as HTMLElement | null;
   if (!el) return false;
+  // Wait until the element is actually laid out and visible (e.g. tab/pane mounted
+  // and collapsed Annexure card expanded into edit mode).
+  const rect = el.getBoundingClientRect();
+  if (el.offsetParent === null || (rect.width === 0 && rect.height === 0)) return false;
+
   clearPlainFindHighlight();
   el.classList.add(...PLAIN_HIGHLIGHT_CLASSES);
   el.setAttribute('data-find-highlight', 'true');
   activePlainHighlightEl = el;
-  el.scrollIntoView({ block: 'center', behavior: 'smooth' });
-  if (preserveFocus) return true;
+
+  // Ensure auto-growing textarea is expanded to full height so matches near the
+  // bottom of multi-line fields (like Impugned Order effect) are never clipped.
+  if (el instanceof HTMLTextAreaElement && el.scrollHeight > el.clientHeight + 2) {
+    el.style.height = 'auto';
+    if (el.scrollHeight > 0) el.style.height = `${el.scrollHeight + 2}px`;
+  }
+
+  // Instant center-scroll avoids smooth-scroll cancellation on tall panes and
+  // keeps the match clear of the bottom-right floating Find & Replace bar.
+  scrollElementIntoCenter(el);
+  requestAnimationFrame(() => scrollElementIntoCenter(el));
+
   if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
     const val = el.value ?? '';
     const re = new RegExp(escapeRegExp(query), caseSensitive ? 'g' : 'gi');
@@ -82,14 +124,16 @@ export function revealPlainInput(
     let k = 0;
     while ((m = re.exec(val)) !== null) {
       if (k === occurrence) {
-        el.focus();
-        try { el.setSelectionRange(m.index, m.index + m[0].length); } catch { /* non-text input */ }
+        if (!preserveFocus) el.focus();
+        try {
+          el.setSelectionRange(m.index, m.index + m[0].length);
+        } catch { /* non-text input */ }
         return true;
       }
       k++;
       if (m.index === re.lastIndex) re.lastIndex++;
     }
-    el.focus();
+    if (!preserveFocus) el.focus();
   }
   return true;
 }

@@ -6,7 +6,7 @@ import { createContext, useContext, useRef, useCallback } from "react";
 // registers a function that selects + scrolls to the Nth match of a query inside
 // its editor. The FindReplaceBar calls reveal() to highlight the current match.
 
-type RevealFn = (query: string, caseSensitive: boolean, occurrence: number, preserveFocus?: boolean) => void;
+type RevealFn = (query: string, caseSensitive: boolean, occurrence: number, preserveFocus?: boolean) => boolean | void;
 
 interface FieldRevealCtx {
   register: (path: string, fn: RevealFn) => void;
@@ -24,8 +24,8 @@ export function FieldRevealProvider({ children }: { children: React.ReactNode })
   const reveal = useCallback((path: string, query: string, caseSensitive: boolean, occurrence: number, preserveFocus = false) => {
     const fn = map.current.get(path);
     if (!fn) return false;
-    fn(query, caseSensitive, occurrence, preserveFocus);
-    return true;
+    const res = fn(query, caseSensitive, occurrence, preserveFocus);
+    return res !== false;
   }, []);
 
   return (
