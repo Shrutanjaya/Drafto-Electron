@@ -133,12 +133,14 @@ const DateCellInput = ({
   onChange,
   onBlur,
   name,
+  placeholder,
   onInsertRow,
 }: {
   value: string;
   onChange: (v: string) => void;
   onBlur?: () => void;
   name?: string;
+  placeholder?: string;
   onInsertRow: () => void;
 }) => {
   const ref = React.useRef<HTMLTextAreaElement | null>(null);
@@ -154,6 +156,7 @@ const DateCellInput = ({
       ref={ref}
       name={name}
       value={value ?? ''}
+      placeholder={placeholder}
       rows={1}
       onChange={(e) => onChange(e.target.value)}
       onBlur={onBlur}
@@ -170,12 +173,24 @@ const DateCellInput = ({
 /**
  * The dates/particulars/annexures table.
  *
- * Used three ways: as the List of Dates (everything shown), as the concise List
- * of Dates in separate-Facts mode (`hideAnnexures`), and as the Facts table in
- * that same mode (`hideDate`) — where it is the List of Dates table in all but
- * name, which is exactly what was asked for.
+ * Used across List of Dates, Facts table (`hideDate`), Para-wise Reply /
+ * Rejoinder (`dateHeader="Para Ref"`), and Written Submissions / IA / Affidavit
+ * numbered paragraphs with full inline annexure support (`hideDate`, `allowHeadings`).
  */
-export function LoDTable(props: { name?: string; hideDate?: boolean; hideAnnexures?: boolean; allowHeadings?: boolean; topBarExtra?: React.ReactNode } = {}) {
+export interface LoDTableProps {
+  name?: string;
+  hideDate?: boolean;
+  hideAnnexures?: boolean;
+  allowHeadings?: boolean;
+  topBarExtra?: React.ReactNode;
+  dateHeader?: string;
+  datePlaceholder?: string;
+  particularsHeader?: string;
+  hideBorrow?: boolean;
+  emptyMessage?: string;
+}
+
+export function LoDTable(props: LoDTableProps = {}) {
   // Remount when the bound path changes — see the note on AamTable.
   return <LoDTableInner {...props} />;
 }
@@ -186,7 +201,12 @@ function LoDTableInner({
   hideAnnexures = false,
   allowHeadings = false,
   topBarExtra,
-}: { name?: string; hideDate?: boolean; hideAnnexures?: boolean; allowHeadings?: boolean; topBarExtra?: React.ReactNode } = {}) {
+  dateHeader = "Date",
+  datePlaceholder,
+  particularsHeader = "Particulars",
+  hideBorrow = false,
+  emptyMessage = "No items.",
+}: LoDTableProps = {}) {
   const form = useFormContext<DraftoProject>()
   const { fields, append, remove, move, insert, replace } = useFieldArray({
     control: form.control,
@@ -210,7 +230,7 @@ function LoDTableInner({
   }, [fields]);
 
   const [dateColWidth, setDateColWidth] = useState(75);
-  const { numberMap: annexureNumberingMap, items: allAnnexureItems } = useAnnexureNumbering();
+  const { numberMap: annexureNumberingMap, items: allAnnexureItems, formatLabel } = useAnnexureNumbering();
 
   // Reload the field array when notified of an external bulk update (e.g. Mayur or import)
   useEffect(() => {
@@ -440,7 +460,7 @@ function LoDTableInner({
               <span>Annexures</span>
             </Button>
           )}
-          {name === "listOfDates" && (
+          {name === "listOfDates" && !hideBorrow && (
             <Button
               type="button"
               variant="outline"
@@ -511,7 +531,7 @@ function LoDTableInner({
                   {!hideDate && (
                   <TableHead className="text-center p-0 text-xs" style={{ width: dateColWidth, minWidth: dateColWidth }}>
                     <span className="inline-flex items-center gap-0.5">
-                      Date
+                      {dateHeader}
                       <TooltipProvider delayDuration={300}>
                         <Tooltip>
                           <TooltipTrigger asChild>
@@ -527,7 +547,7 @@ function LoDTableInner({
                     </span>
                   </TableHead>
                   )}
-                  <TableHead className="text-center p-0 text-xs">Particulars</TableHead>
+                  <TableHead className="text-center p-0 text-xs">{particularsHeader}</TableHead>
                   <TableHead className="w-[28px] text-center p-0 text-xs"></TableHead>
                 </TableRow>
               </TableHeader>
@@ -685,6 +705,7 @@ function LoDTableInner({
                                   <DateCellInput
                                     name={field.name}
                                     value={field.value}
+                                    placeholder={datePlaceholder}
                                     onChange={field.onChange}
                                     onBlur={field.onBlur}
                                     onInsertRow={() => insert(index + 1, { id: `lod_${Date.now()}`, date: "", event: "", annexures: [] })}
@@ -751,7 +772,7 @@ function LoDTableInner({
                             <div className="flex flex-wrap items-center gap-1.5 px-1 py-1 max-w-full min-w-0">
                               {rowAnnexures.map((annex: any) => {
                                 const num = annexureNumberingMap.get(annex.id);
-                                const label = num !== undefined ? `Annexure ${prefix}-${num}` : "Annexure";
+                                const label = num !== undefined ? formatLabel(num, Boolean(annex.isColly)) : "Annexure";
                                 return (
                                   <span
                                     key={annex.id}
@@ -790,7 +811,7 @@ function LoDTableInner({
                    {fields.length === 0 && (
                       <TableRow>
                         <TableCell colSpan={hideDate ? 3 : 4} className="h-24 text-center text-muted-foreground p-0">
-                          No items.
+                          {emptyMessage}
                         </TableCell>
                       </TableRow>
                   )}

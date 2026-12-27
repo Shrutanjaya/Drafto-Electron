@@ -15,6 +15,7 @@ import { factsAnnexureSentenceHtml } from "./wp-facts";
 import { annexureNumbering } from "@/lib/annexure-numbering";
 import { isAppeal, isScWpFamily } from "@/lib/court-family";
 import { getFactsHeadingStyle, headingLabelFor } from "@/lib/grounds-headings";
+import { annexSeriesForProject, formatAnnexureLabel, type AnnexureSeriesConfig } from "@/lib/annex-prefix";
 
 type LodRow = DraftoProject["listOfDates"][number];
 
@@ -61,14 +62,30 @@ export function separateFactsMode(project: DraftoProject): boolean {
 
 /**
  * The rows that carry the authoritative annexures.
- * If annexureMode is "facts", returns factsRows.
- * Otherwise returns listOfDates.
+ * - ExistingMatterFiling: continuous concatenation of active annexure-bearing
+ *   sections (bodyRows -> paraWiseRows -> listOfDates) so every section shares
+ *   one unbroken annexure sequence (e.g. R-1, R-2, R-3...).
+ * - If annexureMode is "facts", returns factsRows.
+ * - Otherwise returns listOfDates.
  */
-export function annexureRowsOf(project: DraftoProject): LodRow[] {
+export function annexureRowsOf(project: Partial<DraftoProject>): LodRow[] {
   if (!project) return [];
-  const mode = annexureModeOf(project);
+  if (project.courtType === "ExistingMatterFiling") {
+    const fl = (project as any).filing || {};
+    const ft = fl.filingType || "counterAffidavit";
+    const isReplyOrRejoinder = ft === "counterAffidavit" || ft === "rejoinder";
+    const includeBody = isReplyOrRejoinder ? fl.includeStandardBody !== false : true;
+    const includeParaWise = isReplyOrRejoinder ? Boolean(fl.includeParaWise) : false;
+    const includeLod = (ft === "writtenSubmissions" || ft === "additionalAffidavit") ? Boolean(fl.includeListOfDates) : false;
+    const out: LodRow[] = [];
+    if (includeBody && Array.isArray(fl.bodyRows)) out.push(...fl.bodyRows);
+    if (includeParaWise && Array.isArray(fl.paraWiseRows)) out.push(...fl.paraWiseRows);
+    if (includeLod && Array.isArray(project.listOfDates)) out.push(...project.listOfDates);
+    return out;
+  }
+  const mode = annexureModeOf(project as DraftoProject);
   if (mode === "facts") {
-    const facts = factsRowsOf(project);
+    const facts = factsRowsOf(project as DraftoProject);
     if (facts.length > 0) return facts;
   }
   return project.listOfDates || [];
@@ -294,7 +311,7 @@ export function resolveFactsRowAnnexuresMap(project: DraftoProject): Map<number,
  * inside the paragraph block. The impugned order's sentence is left out
  * (it belongs in Para 1 / Impugned Order section).
  */
-export function resolveFactsHtml(project: DraftoProject, prefix: string = "P"): string {
+export function resolveFactsHtml(project: DraftoProject, prefixOrSeries?: AnnexureSeriesConfig | string): string {
   const stored =
     project?.courtType === "OriginalApplicationCAT"
       ? (project as any).oa?.facts || ""
@@ -303,6 +320,7 @@ export function resolveFactsHtml(project: DraftoProject, prefix: string = "P"): 
   const rows = factsRowsOf(project);
   if (rows.length === 0) return stored;
 
+  const series: AnnexureSeriesConfig | string = prefixOrSeries ?? annexSeriesForProject(project);
   const numMap = annexureNumbering(annexureRowsOf(project), project.courtType);
   const rowAnnexMap = resolveFactsRowAnnexuresMap(project);
 
@@ -347,13 +365,15 @@ export function resolveFactsHtml(project: DraftoProject, prefix: string = "P"): 
 
     const plainForDupCheck = html.replace(/<[^>]*>/g, " ").replace(/&nbsp;/g, " ");
     const pageRangeText = (isScWpFamily(project.courtType) || isAppeal(project.courtType)) ? "(pp.___ to ___)" : undefined;
+    const escRx = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     for (const annex of annexes) {
       const pNumber = numMap.get(annex.id);
       if (!pNumber) continue;
       // Avoid duplicating if the paragraph already manually states "Annexure A-N ... is a true/typed/translated copy"
-      const dupRe = new RegExp(`Annexure\\s+${prefix}-${pNumber}(?!\\d)[^.]*\\b(?:is|are)\\s+(?:a\\s+)?(?:true|typed|translated)`, "i");
+      const exactLabel = formatAnnexureLabel(pNumber, series, false);
+      const dupRe = new RegExp(`${escRx(exactLabel)}(?!\\d)[^.]*\\b(?:is|are)\\s+(?:a\\s+)?(?:true|typed|translated)`, "i");
       if (dupRe.test(plainForDupCheck)) continue;
-      const sentence = factsAnnexureSentenceHtml(pNumber, annex, prefix, pageRangeText);
+      const sentence = factsAnnexureSentenceHtml(pNumber, annex, series, pageRangeText);
       html = appendSentenceToHtml(html, sentence);
     }
 

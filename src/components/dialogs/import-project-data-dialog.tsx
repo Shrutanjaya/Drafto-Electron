@@ -267,7 +267,7 @@ export function ImportProjectDataDialog({
                   <div>
                     <p className="text-sm font-semibold text-foreground">Select an existing Drafto project file</p>
                     <p className="text-xs text-muted-foreground mt-0.5">
-                      Supports .drafto, .scappeal, .scwp, .scpil, .dhcwp, and .catoa files
+                      Supports .drafto, .scappeal, .scwp, .scpil, .dhcwp, .catoa, .custom, and .filing files
                     </p>
                   </div>
                   <Button size="sm" onClick={handleBrowseElectron} className="gap-1.5 font-semibold">
@@ -446,7 +446,7 @@ export function ImportProjectDataDialog({
           type="file"
           ref={fileInputRef}
           onChange={handleWebFile}
-          accept=".drafto,.scappeal,.scwp,.scpil,.dhcwp,.catoa"
+          accept=".drafto,.scappeal,.scwp,.scpil,.dhcwp,.catoa,.custom,.filing"
           className="hidden"
         />
 

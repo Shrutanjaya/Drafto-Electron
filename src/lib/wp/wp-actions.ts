@@ -42,6 +42,48 @@ import { resolveFactsHtml } from "./facts-mode";
 import { factsAnnexureSentenceParts, factsAnnexureSentenceHtml, withAnnexureCustomText, inlineHtml } from "./wp-facts";
 import { getWpNumbering, getWpOutputFormatting, getWpVakFormatting, getWpFiledBy, getWpTitleFormatting } from "./wp-settings";
 import { vakalatnamaOpening, vakalatnamaAuthorities, vakalatnamaPartyLabel, VAKALATNAMA_FEES_LINE, vakalatnamaIndexTitle } from "@/lib/vakalatnama";
+import { resolveCourtFormat } from "@/lib/custom-court/court-format";
+import type { AnnexureSeriesConfig } from "@/lib/annex-prefix";
+
+function sanitizeDocxName(raw: string, fallback = "Petition"): string {
+  const clean = (raw || "").replace(/[\\/:*?"<>|]+/g, " ").replace(/\s+/g, " ").trim();
+  return clean || fallback;
+}
+
+/** Replaces standard Delhi HC nouns inside editable template text when in Custom Court mode. */
+function adaptCustomProse(text: string, project: DraftoProject): string {
+  if (!text) return text;
+  const g = getPartyGrammar(project);
+  const adapted = adaptPartyText(text, g);
+  if (project.courtType !== "CustomCourt") return adapted;
+  const fmt = resolveCourtFormat(project);
+  return adapted
+    .replace(/\bHon['’]ble\s+Court\b/gi, fmt.courtPhrase)
+    .replace(/\bWrit\s+Petition\b/g, fmt.documentType)
+    .replace(/\bwrit\s+petition\b/g, fmt.documentType)
+    .replace(/\bPetitioners\b/g, fmt.party1Plural)
+    .replace(/\bPetitioner\b/g, fmt.party1)
+    .replace(/\bRespondents\b/g, fmt.party2Plural)
+    .replace(/\bRespondent\b/g, fmt.party2);
+}
+
+function partyTerms(project: DraftoProject) {
+  const g = getPartyGrammar(project);
+  const fmt = resolveCourtFormat(project);
+  if (!fmt.isCustom) {
+    return { fmt, g, Pet: g.Pet, Res: g.Res, docLabel: "Writ Petition", docLower: "writ petition" };
+  }
+  const petPlural = (project.petitioners || []).filter((p) => p?.name?.trim()).length > 1;
+  const resPlural = (project.respondents || []).filter((r) => r?.name?.trim()).length > 1;
+  return {
+    fmt,
+    g,
+    Pet: petPlural ? fmt.party1Plural : fmt.party1,
+    Res: resPlural ? fmt.party2Plural : fmt.party2,
+    docLabel: fmt.documentType,
+    docLower: fmt.documentType,
+  };
+}
 
 const cellMargins = { top: 0, bottom: 0, left: 115, right: 115 };
 const tableSpacing = { before: 120, after: 120 };
@@ -49,9 +91,11 @@ const tableSpacing = { before: 120, after: 120 };
 // ── Shared utilities ────────────────────────────────────────────────────────
 
 function partyHeaders(project: DraftoProject) {
+  const validPets = (project.petitioners || []).filter((p) => p?.name?.trim());
+  const validResps = (project.respondents || []).filter((r) => r?.name?.trim());
   return {
-    petHeader: getPartyHeader(project.petitioners) || "",
-    resHeader: getPartyHeader(project.respondents) || "",
+    petHeader: getPartyHeader(validPets) || "",
+    resHeader: getPartyHeader(validResps) || "",
   };
 }
 
@@ -104,14 +148,14 @@ async function pack(doc: Document, fileName: string) {
   return { success: true as const, docx, fileName };
 }
 
-// Index-style annexure sentence for DHC WP Index (which already has a dedicated
+// Index-style annexure sentence for DHC WP / Custom Court Index (which already has a dedicated
 // Date column, so we omit trailing "dated ..." here to prevent duplicate dates).
-function annexIndexRuns(pNumber: number, annex: Annexure): (TextRun | string)[] {
+function annexIndexRuns(pNumber: number, annex: Annexure, series?: AnnexureSeriesConfig | string): (TextRun | string)[] {
   const copy = annex.copyType || "true copy";
   const prefixPhrase = annex.isColly ? "True copies of " : `A ${copy} of `;
   const titleText = cleanAnnexureTitle(annex.title, annex.date, { stripCopyPrefix: true });
   const runs: (TextRun | string)[] = [
-    smartTextRun({ text: `${annexLabel(pNumber, annex)}: `, bold: true }),
+    smartTextRun({ text: `${annexLabel(pNumber, annex, series)}: `, bold: true }),
     convertToSmartQuotes(`${prefixPhrase}${titleText}`),
   ];
   // The user's own words for this annexure close the sentence (and carry the
@@ -283,16 +327,16 @@ function centeredBold(text: string, spacing?: { before?: number; after?: number 
 // ── Notice of Motion ────────────────────────────────────────────────────────
 
 export async function generateWpNoticeOfMotion(project: DraftoProject, includeSignature = false) {
-  const g = getPartyGrammar(project);
+  const { Pet, docLabel } = partyTerms(project);
   const { petHeader, resHeader } = partyHeaders(project);
   const listing = project.wp.listingDate ? format(new Date(project.wp.listingDate), "dd.MM.yyyy") : "________";
   const doc = wpDoc([
-    ...createWpHeader(project.caseType),
-    ...createWpPartiesHeader(petHeader, resHeader),
+    ...createWpHeader(project.caseType, { project }),
+    ...createWpPartiesHeader(petHeader, resHeader, { project }),
     centeredBold("NOTICE OF MOTION", { before: 360 }),
     new Paragraph({ children: [smartTextRun("Sir/Ma’am")] }),
     new Paragraph({ children: [
-      smartTextRun(`The enclosed Writ Petition is being filed on behalf of the ${g.Pet} and is likely to be listed on `),
+      smartTextRun(`The enclosed ${docLabel} is being filed on behalf of the ${Pet} and is likely to be listed on `),
       smartTextRun({ text: listing, bold: true }),
       smartTextRun(" or any date after that. Please take notice accordingly."),
     ]}),
@@ -304,15 +348,16 @@ export async function generateWpNoticeOfMotion(project: DraftoProject, includeSi
 // ── Urgency Application ─────────────────────────────────────────────────────
 
 export async function generateWpUrgencyApplication(project: DraftoProject, includeSignature = false) {
-  const g = getPartyGrammar(project);
+  const { fmt, docLower } = partyTerms(project);
   const { petHeader, resHeader } = partyHeaders(project);
+  const registryCourt = fmt.isCustom ? (fmt.courtName || "The Registry") : "Delhi High Court.";
   const doc = wpDoc([
-    ...createWpHeader(project.caseType),
-    ...createWpPartiesHeader(petHeader, resHeader),
+    ...createWpHeader(project.caseType, { project }),
+    ...createWpPartiesHeader(petHeader, resHeader, { project }),
     centeredBold("URGENCY APPLICATION", { before: 360 }),
-    ...createSalutation(["To", "The Deputy Registrar,", "Delhi High Court."]),
+    ...createSalutation(["To", "The Registrar / Deputy Registrar,", registryCourt]),
     new Paragraph({ children: [smartTextRun("Sir,")] }),
-    new Paragraph({ children: [smartTextRun("For the reasons stated in the accompanying writ petition, the same may be listed before the Hon’ble Court urgently as per the applicable rules.")] }),
+    new Paragraph({ children: [smartTextRun(`For the reasons stated in the accompanying ${docLower}, the same may be listed before the ${fmt.courtPhrase} urgently as per the applicable rules.`)] }),
     ...createWpFiledBy(project, { includeSignature }),
   ]);
   return pack(doc, "Urgency Application.docx");
@@ -321,7 +366,7 @@ export async function generateWpUrgencyApplication(project: DraftoProject, inclu
 // ── Memo of Parties ─────────────────────────────────────────────────────────
 
 export async function generateWpMemoOfParties(project: DraftoProject, includeSignature = false) {
-  const g = getPartyGrammar(project);
+  const { fmt } = partyTerms(project);
   const { petHeader, resHeader } = partyHeaders(project);
 
   const headerRow = new TableRow({ children: [
@@ -339,7 +384,7 @@ export async function generateWpMemoOfParties(project: DraftoProject, includeSig
         ...(p.through?.trim() ? [new Paragraph({ children: [smartTextRun({ text: p.through.trim(), italics: true })], spacing: tableSpacing })] : []),
         ...(p.address ? [new Paragraph({ text: p.address, spacing: tableSpacing })] : []),
       ], verticalAlign: VerticalAlign.TOP, margins: cellMargins }),
-      new TableCell({ children: [new Paragraph({ alignment: AlignmentType.RIGHT, children: [smartTextRun(partyPosition(role, i, parties.length, p.isProforma))], spacing: tableSpacing })], verticalAlign: VerticalAlign.BOTTOM, margins: cellMargins }),
+      new TableCell({ children: [new Paragraph({ alignment: AlignmentType.RIGHT, children: [smartTextRun(partyPosition(role, i, parties.length, p.isProforma, role === "Petitioner" ? fmt.party1 : fmt.party2))], spacing: tableSpacing })], verticalAlign: VerticalAlign.BOTTOM, margins: cellMargins }),
     ]}));
 
   const versusRow = new TableRow({ children: [
@@ -354,8 +399,8 @@ export async function generateWpMemoOfParties(project: DraftoProject, includeSig
   });
 
   const doc = wpDoc([
-    ...createWpHeader(project.caseType),
-    ...createWpPartiesHeader(petHeader, resHeader),
+    ...createWpHeader(project.caseType, { project }),
+    ...createWpPartiesHeader(petHeader, resHeader, { project }),
     centeredBold("MEMO OF PARTIES", { before: 240 }),
     table,
     ...createWpFiledBy(project, { includeSignature, showPetitionerBlock: true }),
@@ -424,7 +469,16 @@ export async function generateWpSynopsisAndLod(project: DraftoProject) {
 // Para 1, and the final Prayers block (para 8).
 
 function reliefItems(project: DraftoProject): string[] {
-  return (project.wp.reliefs || []).map(r => r.particulars || "").filter(htmlHasText);
+  const raw = (project.wp.reliefs || []).map(r => r.particulars || "").filter(htmlHasText);
+  if (project.courtType !== "CustomCourt") return raw;
+  const fmt = resolveCourtFormat(project);
+  return raw.map((h) => {
+    const plain = htmlToPlainText(h);
+    if (/^pass\s+(any\s+)?such\s+other\s+order/i.test(plain)) {
+      return h.replace(/Hon['’]ble\s+Court/gi, fmt.courtPhrase);
+    }
+    return h;
+  });
 }
 
 // ── Writ Petition (body + affidavit) ────────────────────────────────────────
@@ -433,7 +487,7 @@ export async function generateWpPetition(project: DraftoProject, opts?: { includ
   setDocxExportContext(buildDocxExportContext(project));
   const includeAffidavit = opts?.includeAffidavit ?? true;
   const includeSignature = opts?.includeSignature ?? false;
-  const g = getPartyGrammar(project);
+  const { fmt, g, Pet, Res, docLabel, docLower } = partyTerms(project);
   const { petHeader, resHeader } = partyHeaders(project);
   const article = project.wp.articleBasis;
   const reliefs = reliefItems(project);
@@ -450,30 +504,30 @@ export async function generateWpPetition(project: DraftoProject, opts?: { includ
   const reliefsTopRef = nb.styled(num.prayers);
   const prayersRef = nb.styled(num.prayers);
 
-  // Para 1 restates the prayers verbatim as ONE flowing numbered paragraph —
-  // "… and: [a] …; [b] …" — the letters inline (matching the configured
-  // prayers style) and the user's own punctuation preserved untouched
-  // (including the final full stop after the residuary prayer).
-  // Para 1 ends with an annexure sentence for each document marked as an
-  // Impugned Order ("Annexure P-1 is a true copy of … dated …."), the
-  // "Annexure P-N" label in bold. Kept in the same paragraph so list numbering
-  // is continuous and never breaks across engines (Word & LibreOffice/PDF).
   const ioAnnexureHtml = wpAnnexureOrder(project)
     .filter(e => e.annex.isImpugnedOrder)
-    .map(e => factsAnnexureSentenceHtml(e.pNumber, e.annex))
+    .map(e => factsAnnexureSentenceHtml(e.pNumber, e.annex, fmt.annexureSeries))
     .join(" ");
 
-  const para1Html = `<p>This Writ Petition is filed praying that this Hon’ble Court may be pleased to issue an appropriate writ, order or direction and: ${reliefs
+  const leadPhrase = fmt.isCustom
+    ? `This ${docLabel} is filed praying that this ${fmt.courtPhrase} may be pleased to pass an appropriate order or direction and: `
+    : `This Writ Petition is filed praying that this Hon’ble Court may be pleased to issue an appropriate writ, order or direction and: `;
+
+  const para1Html = `<p>${leadPhrase}${reliefs
     .map((h, i) => `[${enumLabel(i, num.prayers)}] ${inlineHtml(h)}`)
     .join(" ")}${ioAnnexureHtml ? ` ${ioAnnexureHtml}` : ""}</p>`;
   const para1 = parseHtml(para1Html, { before: 120 }, { reference: para1Ref, level: 0 });
   numbering.push(...para1.numbering);
 
-  const facts = parseHtml(resolveFactsHtml(project) || "");
+  const facts = parseHtml(resolveFactsHtml(project, fmt.annexureSeries) || "");
   applyFactsCascade(facts.numbering, (project as any).wp?.numbering?.facts || num.facts);
   numbering.push(...facts.numbering);
 
   const groundsParagraphs = groundsBlocks(project, num.grounds, nb, numbering);
+
+  const headingTitleLine = fmt.isCustom
+    ? [fmt.documentType, fmt.provisionSubtitle].filter(Boolean).join(" ")
+    : `Writ Petition under Article ${article} of the Constitution of India`;
 
   const titleFmt = getWpTitleFormatting();
   const titleBlocks: (Paragraph | Table)[] =
@@ -484,7 +538,7 @@ export async function generateWpPetition(project: DraftoProject, opts?: { includ
             spacing: { before: 240 },
             children: [
               smartTextRun({
-                text: `Writ Petition under Article ${article} of the Constitution of India praying that this Hon’ble Court may be pleased to issue an appropriate writ, order or direction and ${reliefs
+                text: `${headingTitleLine} praying that this ${fmt.courtPhrase} may be pleased to ${fmt.isCustom ? "pass an appropriate order or direction" : "issue an appropriate writ, order or direction"} and ${reliefs
                   .map((h, i) => `[${enumLabel(i, num.prayers)}] ${htmlToPlainText(h)}`)
                   .join(" ")}`.trim(),
                 bold: true,
@@ -495,39 +549,43 @@ export async function generateWpPetition(project: DraftoProject, opts?: { includ
           }),
         ]
       : [
-          centeredBold(`Writ Petition under Article ${article} of the Constitution of India`, { before: 240 }),
+          centeredBold(headingTitleLine, { before: 240 }),
           new Paragraph({ alignment: AlignmentType.CENTER, children: [smartTextRun("PRAYING FOR THE FOLLOWING RELIEFS:")] }),
           ...htmlListItems(reliefsTopRef, reliefs, numbering),
         ];
 
+  const salutationParagraphs: Paragraph[] = fmt.includeSalutationBlock
+    ? createSalutation(fmt.salutationLines)
+    : [];
+
+  const altRemedyText = fmt.isCustom
+    ? `The ${Pet} ${g.has} no other equally efficacious alternate remedy available to approach this ${fmt.courtPhrase}.`
+    : (project.wp?.indexDisclosures?.alternativeRemedyDetails?.trim() || `The ${Pet} ${g.has} no other equally efficacious alternate remedy available to approach this Hon’ble Court.`);
+
   const children: (Paragraph | Table)[] = [
-    ...createWpHeader(project.caseType),
-    ...createWpPartiesHeader(petHeader, resHeader),
+    ...createWpHeader(project.caseType, { project }),
+    ...createWpPartiesHeader(petHeader, resHeader, { project }),
     ...titleBlocks,
-    // Salutation (indented, italic)
-    ...createSalutation(["To", "The Hon’ble Chief Justice of the Delhi High Court", "And His Companion Justices of the Hon’ble High Court of Delhi"]),
-    new Paragraph({ children: [smartTextRun({ text: `The ${g.Pet} most respectfully ${g.submits} that:`, bold: true })] }),
-    // 1. Intro — the prayers verbatim inline (all of them, residuary included),
-    // then the impugned order/document annexure sentence(s).
+    ...salutationParagraphs,
+    new Paragraph({ children: [smartTextRun({ text: `The ${Pet} most respectfully ${g.submits} that:`, bold: true })] }),
+    // 1. Intro
     ...para1.paragraphs,
     // 2. Facts
-    listItemRuns(factsRef, [smartTextRun({ text: "FACTS", bold: true }), ": The facts and circumstances giving rise to this writ petition are as under:"]),
+    listItemRuns(factsRef, [smartTextRun({ text: "FACTS", bold: true }), `: The facts and circumstances giving rise to this ${docLower} are as under:`]),
     ...facts.paragraphs,
     // 3. Grounds
-    listItemRuns(groundsRef, [smartTextRun({ text: "GROUNDS", bold: true }), ": This writ petition is filed on the following grounds which are taken in addition and without prejudice to each other:"]),
+    listItemRuns(groundsRef, [smartTextRun({ text: "GROUNDS", bold: true }), `: This ${docLower} is filed on the following grounds which are taken in addition and without prejudice to each other:`]),
     ...groundsParagraphs,
     // 4–7 boilerplate
-    listItem(boilerplateRef, `This Hon’ble Court has the necessary jurisdiction to entertain this Writ Petition as the ${g.Res} ${g.resIs} situated within, and the cause of action has arisen within, the territorial jurisdiction of this Hon’ble Court.`, { before: 120 }),
-    listItem(boilerplateRef, project.wp?.indexDisclosures?.alternativeRemedyDetails?.trim() || `The ${g.Pet} ${g.has} no other equally efficacious alternate remedy available to approach this Hon’ble Court.`, { before: 120 }),
-    listItem(boilerplateRef, `The ${g.Pet} ${g.has} not filed any other Writ Petition or proceeding before the Hon’ble Supreme Court or before this Hon’ble Court or any other Court seeking the same or similar relief.`, { before: 120 }),
-    listItem(boilerplateRef, `The ${g.Pet} ${g.craves} leave of this Hon’ble Court to produce additional documents and/or affidavits and to add, alter or amend this Writ Petition at a later stage of the proceedings, if required.`, { before: 120 }),
+    listItem(boilerplateRef, `This ${fmt.courtPhrase} has the necessary jurisdiction to entertain this ${docLabel} as the ${Res} ${g.resIs} situated within, and the cause of action has arisen within, the territorial jurisdiction of this ${fmt.courtPhrase}.`, { before: 120 }),
+    listItem(boilerplateRef, altRemedyText, { before: 120 }),
+    listItem(boilerplateRef, `The ${Pet} ${g.has} not filed any other ${docLabel} or proceeding before the Hon’ble Supreme Court or before this ${fmt.courtPhrase} or any other Court or Tribunal seeking the same or similar relief.`, { before: 120 }),
+    listItem(boilerplateRef, `The ${Pet} ${g.craves} leave of this ${fmt.courtPhrase} to produce additional documents and/or affidavits and to add, alter or amend this ${docLabel} at a later stage of the proceedings, if required.`, { before: 120 }),
     // 8. Prayers
-    listItemRuns(prayersParaRef, [smartTextRun({ text: "PRAYERS:", bold: true }), " In view of the foregoing submissions, it is respectfully prayed that this Hon’ble Court may be pleased to issue an appropriate writ, order or direction and:"]),
+    listItemRuns(prayersParaRef, [smartTextRun({ text: "PRAYERS:", bold: true }), ` In view of the foregoing submissions, it is respectfully prayed that this ${fmt.courtPhrase} may be pleased to ${fmt.isCustom ? "pass an appropriate order or direction and:" : "issue an appropriate writ, order or direction and:"}`]),
     ...htmlListItems(prayersRef, reliefs, numbering),
     // The petition body's Filed-by block is the ONLY one that shows "Drawn on".
     ...createWpFiledBy(project, { includeSignature, showDrawnOn: true, showPetitionerBlock: true }),
-    // Affidavit (the index lists the petition "with affidavit"). Omitted for the
-    // PDF path, which appends the affidavit (generated or uploaded) separately.
     ...(includeAffidavit ? [
       new Paragraph({ children: [new PageBreak()] }),
       ...buildAffidavitChildren(project, "petition", petHeader, resHeader, numbering),
@@ -535,17 +593,19 @@ export async function generateWpPetition(project: DraftoProject, opts?: { includ
   ];
 
   const uniqueNumbering = numbering.filter((v, i, a) => a.findIndex(t => t.reference === v.reference) === i);
-  return pack(wpDoc(children, uniqueNumbering), "Writ Petition.docx");
+  const outName = fmt.isCustom ? `${sanitizeDocxName(fmt.documentType, "Petition")}.docx` : "Writ Petition.docx";
+  return pack(wpDoc(children, uniqueNumbering), outName);
 }
 
 // Standalone petition affidavit (used by the PDF path so an uploaded signed
 // affidavit can replace it).
 export async function generateWpAffidavit(project: DraftoProject) {
-  const g = getPartyGrammar(project);
+  const fmt = resolveCourtFormat(project);
   const { petHeader, resHeader } = partyHeaders(project);
   const nb = numberer();
   const children = buildAffidavitChildren(project, "petition", petHeader, resHeader, nb.defs);
-  return pack(wpDoc(children, nb.defs), "Affidavit - Writ Petition.docx");
+  const outName = fmt.isCustom ? `Affidavit - ${sanitizeDocxName(fmt.documentType, "Petition")}.docx` : "Affidavit - Writ Petition.docx";
+  return pack(wpDoc(children, nb.defs), outName);
 }
 
 // ── Affidavit (shared by the petition and CMs) ──────────────────────────────
@@ -555,21 +615,20 @@ function deponentName(project: DraftoProject): string {
   return project.deponent?.name?.trim() || project.petitioners?.[0]?.name?.trim() || "";
 }
 
-// Opening affidavit paragraph, phrased for the deponent's capacity (the shared
-// deponent.role — Petitioner / Authorised Representative / Pairokar / Legal
-// Guardian / PoA holder) and for multi-petitioner writs.
+// Opening affidavit paragraph, phrased for the deponent's capacity
 function deponentCapacityPara(project: DraftoProject, kind: "petition" | "cm"): string {
+  const fmt = resolveCourtFormat(project);
   const multi = (project.petitioners?.length || 0) > 1;
   const role = project.deponent?.role || "Petitioner";
   const applicant = kind === "cm" ? " and the Applicant in the present Application" : "";
   const conversant = "I am fully conversant with the facts of the case and hence competent to swear to this Affidavit.";
+  const docLabel = fmt.isCustom ? fmt.documentType : "Writ Petition";
   if (role === "Petitioner" || role === "Petitioner No. 1") {
-    const label = multi || role === "Petitioner No. 1" ? "Petitioner No. 1" : "Petitioner";
-    const behalf = multi ? " I am duly authorised to swear to this Affidavit on behalf of all the Petitioners." : "";
-    return `I am the ${label} in the captioned Writ Petition${applicant}.${behalf} ${conversant}`;
+    const label = multi || role === "Petitioner No. 1" ? `${fmt.party1} No. 1` : fmt.party1;
+    const behalf = multi ? ` I am duly authorised to swear to this Affidavit on behalf of all the ${fmt.party1Plural}.` : "";
+    return `I am the ${label} in the captioned ${docLabel}${applicant}.${behalf} ${conversant}`;
   }
-  // Representative capacities: state the capacity and the authorisation.
-  return `I am the ${role} in the captioned Writ Petition${applicant} and am duly authorised to swear to this Affidavit on behalf of the Petitioner${multi ? "s" : ""}. ${conversant}`;
+  return `I am the ${role} in the captioned ${docLabel}${applicant} and am duly authorised to swear to this Affidavit on behalf of the ${multi ? fmt.party1Plural : fmt.party1}. ${conversant}`;
 }
 
 function deponentPreamble(project: DraftoProject): string {
@@ -578,7 +637,6 @@ function deponentPreamble(project: DraftoProject): string {
   const father = d.fatherName ? ` ${rel} ${d.fatherName},` : "";
   const age = d.age ? ` aged about ${d.age} years,` : "";
   const addr = d.address ? ` R/o ${d.address},` : "";
-  // "presently at" is optional: included only when the deponent's location is set.
   const presentlyAt = d.location?.trim() ? ` presently at ${d.location.trim()},` : "";
   return `I, ${deponentName(project)},${father}${age}${addr}${presentlyAt} do hereby solemnly affirm and declare as under:`;
 }
@@ -595,15 +653,17 @@ function buildAffidavitChildren(
   resHeader: string,
   numbering: any[],
 ): (Paragraph | Table)[] {
+  const fmt = resolveCourtFormat(project);
+  const docLabel = fmt.isCustom ? fmt.documentType : "Writ Petition";
   const affRef = `wpn-aff-${Math.random().toString(36).slice(2, 8)}`;
   numbering.push(decimalDef(affRef));
   const paras: string[] = kind === "petition"
     ? [
         deponentCapacityPara(project, "petition"),
-        "The accompanying Writ Petition has been drafted under my instructions and the same has been read over to me and understood by me. I say that the averments made therein are true to the best of my knowledge and belief. Nothing material has been concealed therefrom and no part of it is false.",
-        "The submissions concerning the facts are correct to the best of my knowledge based on records, and the submissions made in the Petition, Grounds, Synopsis, List of Dates and other legal submissions are based on legal advice received by me, which I believe to be correct.",
+        `The accompanying ${docLabel} has been drafted under my instructions and the same has been read over to me and understood by me. I say that the averments made therein are true to the best of my knowledge and belief. Nothing material has been concealed therefrom and no part of it is false.`,
+        `The submissions concerning the facts are correct to the best of my knowledge based on records, and the submissions made in the ${fmt.isCustom ? docLabel : "Petition"}, Grounds, Synopsis, List of Dates and other legal submissions are based on legal advice received by me, which I believe to be correct.`,
         "The accompanying annexures are true/typed copies of their respective originals or are downloaded from the internet.",
-        "I have not preferred any similar or other petition in the aforementioned matter.",
+        `I have not preferred any similar or other ${fmt.isCustom ? docLabel : "petition"} in the aforementioned matter.`,
       ]
     : [
         deponentCapacityPara(project, "cm"),
@@ -611,46 +671,38 @@ function buildAffidavitChildren(
         "The accompanying annexures, if any, are true copies of their respective originals.",
       ];
 
-  // Verification place mirrors the deponent's "presently at": blank underscores
-  // when it isn't set, otherwise the entered place.
   const place = project.deponent?.location?.trim() || "_______";
   return [
-    ...createWpHeader(project.caseType, { cm: kind === "cm" }),
-    ...createWpPartiesHeader(petHeader, resHeader),
+    ...createWpHeader(project.caseType, { cm: kind === "cm", project }),
+    ...createWpPartiesHeader(petHeader, resHeader, { project }),
     centeredBold("AFFIDAVIT", { before: 240 }),
     new Paragraph({ children: [smartTextRun(deponentPreamble(project))] }),
     ...paras.map(t => listItem(affRef, t, { before: 60 })),
     deponentLine(),
     new Paragraph({ alignment: AlignmentType.LEFT, spacing: { before: 240 }, children: [smartTextRun({ text: "VERIFICATION", bold: true })] }),
     new Paragraph({ children: [smartTextRun(
-      `I, ${deponentName(project)}, the deponent above named, hereby verify at ${place} on this ____ day of __________, ${new Date().getFullYear()}, that the contents of the above ${kind === "petition" ? "Petition" : "Application"} are true and correct to the best of my knowledge and belief and nothing material has been concealed therefrom.`,
+      `I, ${deponentName(project)}, the deponent above named, hereby verify at ${place} on this ____ day of __________, ${new Date().getFullYear()}, that the contents of the above ${kind === "petition" ? (fmt.isCustom ? docLabel : "Petition") : "Application"} are true and correct to the best of my knowledge and belief and nothing material has been concealed therefrom.`,
     )]}),
     deponentLine(),
   ];
 }
 
-// ── Vakalatnama (Delhi HC) ──────────────────────────────────────────────────
+// ── Vakalatnama (Delhi HC / Custom Court) ───────────────────────────────────
 
 export async function generateWpVakalatnama(project: DraftoProject) {
-  const g = getPartyGrammar(project);
+  const fmt = resolveCourtFormat(project);
   const { petHeader, resHeader } = partyHeaders(project);
   const adv = wpAdvocate(project);
 
-  // All petitioners execute the vakalatnama (each gets a signature slot below);
-  // "X and Ors." from the cause title is never used as an executant.
   const names = (project.petitioners || []).map(p => p.name?.trim()).filter(Boolean) as string[];
   const multi = names.length > 1;
   const executants = names.join("; ") || petHeader;
-  const we = multi ? "We" : "I";
-  const my = multi ? "our" : "my";
 
-  const authority = vakalatnamaAuthorities("Court");
+  const authority = vakalatnamaAuthorities(fmt.isCustom ? fmt.courtPhrase : "Court");
 
   const nb = numberer();
   const authRef = nb.styled("lower-alpha");
 
-  // Vakalatnama formatting is applied to the PARAGRAPHS and RUNS (not via the
-  // document style) so it survives wherever the vakalatnama is emitted.
   const vf = getWpVakFormatting();
   const vSize = Math.round(vf.sizePt * 2);
   const vLine = Math.round(vf.lineSpacing * 240);
@@ -662,12 +714,12 @@ export async function generateWpVakalatnama(project: DraftoProject) {
     new Paragraph({ alignment: opts.alignment, spacing: vSpacing(opts.before ?? 0), children: opts.children });
 
   const doc = wpDoc([
-    ...createWpHeader(project.caseType, { size: vSize }),
-    ...createWpPartiesHeader(petHeader, resHeader, { size: vSize }),
+    ...createWpHeader(project.caseType, { size: vSize, project }),
+    ...createWpPartiesHeader(petHeader, resHeader, { size: vSize, project }),
     vPara({ alignment: AlignmentType.CENTER, children: [vRun({ text: "VAKALATNAMA", bold: true })], before: 120 }),
     vPara({ children: [vRun(vakalatnamaOpening({
       executants,
-      partyLabel: multi ? "Petitioners" : vakalatnamaPartyLabel("Petitioner"),
+      partyLabel: multi ? fmt.party1Plural : vakalatnamaPartyLabel(fmt.party1),
       advocate: adv,
       multi,
     }))] }),
@@ -682,18 +734,15 @@ export async function generateWpVakalatnama(project: DraftoProject) {
       rows: [new TableRow({ children: [
         new TableCell({ children: [
           vPara({ alignment: AlignmentType.LEFT, children: [vRun({ text: "ADVOCATE", bold: true })], before: 240 }),
-          // The advocate's particulars are in the opening paragraph; the
-          // signature block needs nothing but the word.
         ], borders: NO_BORDERS, verticalAlign: VerticalAlign.TOP }),
         new TableCell({
           children: multi
-            // One signature slot per petitioner, stacked with signing space.
             ? names.map((n, i) => vPara({
                 alignment: AlignmentType.RIGHT,
                 before: i === 0 ? 240 : 400,
-                children: [vRun({ text: vakalatnamaPartyLabel("Petitioner", i, names.length).toUpperCase(), bold: true })],
+                children: [vRun({ text: vakalatnamaPartyLabel(fmt.party1, i, names.length).toUpperCase(), bold: true })],
               }))
-            : [vPara({ alignment: AlignmentType.RIGHT, before: 240, children: [vRun({ text: "PETITIONER", bold: true })] })],
+            : [vPara({ alignment: AlignmentType.RIGHT, before: 240, children: [vRun({ text: fmt.party1.toUpperCase(), bold: true })] })],
           borders: NO_BORDERS,
           verticalAlign: VerticalAlign.TOP,
         }),
@@ -703,38 +752,48 @@ export async function generateWpVakalatnama(project: DraftoProject) {
   return pack(doc, "Vakalatnama.docx");
 }
 
-// ── CM Applications ─────────────────────────────────────────────────────────
-
-// Shared opening/closing/prayer helpers for Delhi HC CMs so the Applications
-// tab live preview and the generated DOCX/PDF stay 100% identical.
-const CM_PARA1_FALLBACK =
-  "The accompanying writ petition has been filed praying that this Hon’ble Court be pleased to grant the reliefs set out therein. The contents of the writ petition are not being repeated here for the sake of brevity and may kindly be treated as part and parcel of this application.";
+// ── CM / IA Applications ────────────────────────────────────────────────────
 
 export const WP_CM_PRAYER_LEAD =
   "In view of the foregoing averments, it is most respectfully prayed that this Hon’ble Court may be pleased to:";
 
-export function wpCmGoodFaithClosing(project: DraftoProject): string {
-  const g = getPartyGrammar(project);
-  return `This application is filed in good faith and in the interest of justice. No prejudice would be caused to the ${g.Res} if this application were allowed.`;
+export function wpCmPrayerLead(project: DraftoProject): string {
+  const fmt = resolveCourtFormat(project);
+  if (!fmt.isCustom) return WP_CM_PRAYER_LEAD;
+  return `In view of the foregoing averments, it is most respectfully prayed that this ${fmt.courtPhrase} may be pleased to:`;
 }
 
-/** Splices the Writ Petition's reliefs inline into CM Para 1 (HTML for DOCX). */
+export function wpCmGoodFaithClosing(project: DraftoProject): string {
+  const { Res } = partyTerms(project);
+  return `This application is filed in good faith and in the interest of justice. No prejudice would be caused to the ${Res} if this application were allowed.`;
+}
+
+/** Splices the Petition's reliefs inline into Application Para 1 (HTML for DOCX). */
 export function wpCmPara1Html(project: DraftoProject): string {
+  const { fmt, docLower } = partyTerms(project);
   const reliefs = reliefItems(project);
-  if (reliefs.length === 0) return `<p>${CM_PARA1_FALLBACK}</p>`;
+  if (reliefs.length === 0) {
+    return `<p>The accompanying ${docLower} has been filed praying that this ${fmt.courtPhrase} be pleased to grant the reliefs set out therein. The contents of the ${docLower} are not being repeated here for the sake of brevity and may kindly be treated as part and parcel of this application.</p>`;
+  }
   const num = getWpNumbering();
   const joined = reliefs
     .map((h, i) => `[${enumLabel(i, num.prayers)}] ${inlineHtml(h)}`)
     .join(" ")
     .trim();
   const end = /[.!?]$/.test(joined.replace(/<[^>]+>/g, "").trim()) ? joined : `${joined}.`;
-  return `<p>The accompanying writ petition has been filed praying that this Hon’ble Court may be pleased to issue an appropriate writ, order or direction and: ${end} The contents of the writ petition are not being repeated here for the sake of brevity and may kindly be treated as part and parcel of this application.</p>`;
+  const actionPhrase = fmt.isCustom
+    ? "pass an appropriate order or direction"
+    : "issue an appropriate writ, order or direction";
+  return `<p>The accompanying ${docLower} has been filed praying that this ${fmt.courtPhrase} may be pleased to ${actionPhrase} and: ${end} The contents of the ${docLower} are not being repeated here for the sake of brevity and may kindly be treated as part and parcel of this application.</p>`;
 }
 
 /** Plain-text mirror of `wpCmPara1Html` for live preview in the Applications tab. */
 export function wpCmPara1Plain(project: DraftoProject): string {
+  const { fmt, docLower } = partyTerms(project);
   const reliefs = reliefItems(project);
-  if (reliefs.length === 0) return CM_PARA1_FALLBACK;
+  if (reliefs.length === 0) {
+    return `The accompanying ${docLower} has been filed praying that this ${fmt.courtPhrase} be pleased to grant the reliefs set out therein. The contents of the ${docLower} are not being repeated here for the sake of brevity and may kindly be treated as part and parcel of this application.`;
+  }
   const num = getWpNumbering();
   const joined = reliefs
     .map((h, i) => `[${enumLabel(i, num.prayers)}] ${htmlToPlainText(h)}`)
@@ -742,57 +801,66 @@ export function wpCmPara1Plain(project: DraftoProject): string {
     .replace(/\s+/g, " ")
     .trim();
   const end = /[.!?]$/.test(joined) ? joined : `${joined}.`;
-  return `The accompanying writ petition has been filed praying that this Hon’ble Court may be pleased to issue an appropriate writ, order or direction and: ${end} The contents of the writ petition are not being repeated here for the sake of brevity and may kindly be treated as part and parcel of this application.`;
+  const actionPhrase = fmt.isCustom
+    ? "pass an appropriate order or direction"
+    : "issue an appropriate writ, order or direction";
+  return `The accompanying ${docLower} has been filed praying that this ${fmt.courtPhrase} may be pleased to ${actionPhrase} and: ${end} The contents of the ${docLower} are not being repeated here for the sake of brevity and may kindly be treated as part and parcel of this application.`;
 }
 
 export function wpStdCmPara2(
   key: "stay" | "lengthySynopsis" | "exemptionCopies",
   project: DraftoProject
 ): string {
-  const g = getPartyGrammar(project);
+  const { fmt, Pet, docLower } = partyTerms(project);
   if (key === "stay") {
-    return "This application is being filed praying that this Hon’ble Court be pleased to stay the operation of the Impugned Order during the pendency of the writ petition.";
+    return `This application is being filed praying that this ${fmt.courtPhrase} be pleased to stay the operation of the Impugned Order during the pendency of the ${docLower}.`;
   }
   if (key === "lengthySynopsis") {
-    return `This application is being filed praying that this Hon’ble Court be pleased to permit the ${g.Pet} to file a lengthy Synopsis and List of Dates.`;
+    return `This application is being filed praying that this ${fmt.courtPhrase} be pleased to permit the ${Pet} to file a lengthy Synopsis and List of Dates.`;
   }
-  return `This application is being filed praying that this Hon’ble Court be pleased to exempt the ${g.Pet} from filing legible/clear copies, certified copies or true typed copies of the annexures to the writ petition.`;
+  return `This application is being filed praying that this ${fmt.courtPhrase} be pleased to exempt the ${Pet} from filing legible/clear copies, certified copies or true typed copies of the annexures to the ${docLower}.`;
 }
 
-// Standard titles for the three built-in CMs. The user can override each title
-// in the Applications tab (empty override = these defaults).
+// Standard titles for the three built-in CMs/IAs.
 export const WP_STD_CM_TITLES = {
   stay: "Application under Section 151 of the Code of Civil Procedure, 1908 seeking stay of the operation of the Impugned Order",
   lengthySynopsis: "Application under Section 151 of the Code of Civil Procedure, 1908 seeking permission to file a lengthy Synopsis and List of Dates",
   exemptionCopies: "Application under Section 151 of the Code of Civil Procedure, 1908 for exemption from filing legible/clear copies, certified copies or true typed copies of the annexures to the writ petition",
 } as const;
 
+export function wpStdCmDefaultTitle(
+  key: "stay" | "lengthySynopsis" | "exemptionCopies",
+  project: DraftoProject
+): string {
+  const fmt = resolveCourtFormat(project);
+  if (!fmt.isCustom) return WP_STD_CM_TITLES[key];
+  if (key === "exemptionCopies") {
+    return `Application seeking exemption from filing legible/clear copies, certified copies or true typed copies of the annexures to the ${fmt.documentType}`;
+  }
+  if (key === "lengthySynopsis") {
+    return "Application seeking permission to file a lengthy Synopsis and List of Dates";
+  }
+  return "Application seeking stay of the operation of the Impugned Order";
+}
+
 interface CmSpec {
-  // Which application this is, so the paper-book and the generation dialog can
-  // address its own signed affidavit: one of the three standard keys, or
-  // `custom:<id>`.
   key: string;
   title: string;
-  para2: string;        // "This application is being filed praying that…" (frozen std / editable custom)
-  middle: string[];     // editable middle paras the user may insert
-  prayers: string[];    // editable prayers; last = residuary placeholder
-  annexures: CmAnnexEntry[]; // A-series annexures (custom CMs only)
+  para2: string;
+  middle: string[];
+  prayers: string[];
+  annexures: CmAnnexEntry[];
 }
 
 function activeCms(project: DraftoProject): CmSpec[] {
   const cms: CmSpec[] = [];
   const c = project.wp.cms;
-  const g = getPartyGrammar(project);
-  const mid = (arr: Array<{ particulars?: string }> | undefined) => (arr || []).map(b => adaptPartyText(b.particulars || "", g)).filter(htmlHasText);
+  const mid = (arr: Array<{ particulars?: string }> | undefined) => (arr || []).map(b => adaptCustomProse(b.particulars || "", project)).filter(htmlHasText);
 
-  // The Stay application is generated when it is switched on. It used to need a
-  // separate "this writ has impugned orders" flag as well, which could be left
-  // in a state where the application was active but neither generated nor
-  // reachable in the interface.
   if (c.stay.active) {
     cms.push({
       key: "stay",
-      title: c.stay.title?.trim() || WP_STD_CM_TITLES.stay,
+      title: c.stay.title?.trim() || wpStdCmDefaultTitle("stay", project),
       para2: wpStdCmPara2("stay", project),
       middle: mid(c.stay.body),
       prayers: mid(c.stay.prayers),
@@ -802,7 +870,7 @@ function activeCms(project: DraftoProject): CmSpec[] {
   if (c.lengthySynopsis.active) {
     cms.push({
       key: "lengthySynopsis",
-      title: c.lengthySynopsis.title?.trim() || WP_STD_CM_TITLES.lengthySynopsis,
+      title: c.lengthySynopsis.title?.trim() || wpStdCmDefaultTitle("lengthySynopsis", project),
       para2: wpStdCmPara2("lengthySynopsis", project),
       middle: mid(c.lengthySynopsis.body),
       prayers: mid(c.lengthySynopsis.prayers),
@@ -812,7 +880,7 @@ function activeCms(project: DraftoProject): CmSpec[] {
   if (c.exemptionCopies.active) {
     cms.push({
       key: "exemptionCopies",
-      title: c.exemptionCopies.title?.trim() || WP_STD_CM_TITLES.exemptionCopies,
+      title: c.exemptionCopies.title?.trim() || wpStdCmDefaultTitle("exemptionCopies", project),
       para2: wpStdCmPara2("exemptionCopies", project),
       middle: mid(c.exemptionCopies.body),
       prayers: mid(c.exemptionCopies.prayers),
@@ -858,36 +926,34 @@ export function wpCmSignedAffidavit(project: DraftoProject, key: string): { file
   return (project.wp.customCms || []).find((c: any) => c.id === id)?.signedAffidavit;
 }
 
-// Bookmark/index title for a CM: "CM Appl. No. ____ of <yr>: <full title>".
-export function wpCmTitle(cm: { title: string }): string {
-  return `CM Appl. No. ____ of ${new Date().getFullYear()}: ${cm.title}`;
+// Bookmark/index title for a CM/IA: "CM Appl. No. ____ of <yr>: <full title>" or "I.A. No. ____ of <yr>: <full title>".
+export function wpCmTitle(cm: { title: string }, project?: Partial<DraftoProject>): string {
+  const prefix = project?.courtType === "CustomCourt" ? resolveCourtFormat(project).appNoPrefix : "CM Appl.";
+  return `${prefix} No. ____ of ${new Date().getFullYear()}: ${cm.title}`;
 }
 
-// Render one CM in the SLP-IA pattern: frozen opening para → "This application…"
-// → editable middle paras → frozen good-faith closing → PRAYERS lead-in →
-// editable lettered prayers → filed-by → affidavit. Shared by both generators.
+// Render one CM/IA in the SLP-IA pattern.
 function renderCmChildren(project: DraftoProject, cm: CmSpec, petHeader: string, resHeader: string, nb: ReturnType<typeof numberer>, numbering: any[], includeSignature = false, omitAffidavit = false): (Paragraph | Table)[] {
+  const { Pet, g } = partyTerms(project);
   const num = getWpNumbering();
   const mainRef = nb.decimal();
   return [
-    ...createWpHeader(project.caseType, { cm: true }),
-    ...createWpPartiesHeader(petHeader, resHeader),
+    ...createWpHeader(project.caseType, { cm: true, project }),
+    ...createWpPartiesHeader(petHeader, resHeader, { project }),
     new Paragraph({ spacing: { before: 240 }, alignment: AlignmentType.JUSTIFIED, indent: { left: 720, right: 720 }, children: [smartTextRun({ text: (cm.title || "").toUpperCase(), bold: true })] }),
-    new Paragraph({ children: [smartTextRun(`The ${getPartyGrammar(project).Pet} most respectfully ${getPartyGrammar(project).submits} that:`)] }),
-    // 1. opening (writ-petition reference with spliced reliefs inline)
+    new Paragraph({ children: [smartTextRun(`The ${Pet} most respectfully ${g.submits} that:`)] }),
+    // 1. opening (petition reference with spliced reliefs inline)
     ...htmlListItems(mainRef, [wpCmPara1Html(project)], numbering),
     // 2. "This application is being filed praying that…"
-    ...htmlListItems(mainRef, [adaptPartyText(cm.para2, getPartyGrammar(project))].filter(htmlHasText), numbering),
+    ...htmlListItems(mainRef, [adaptCustomProse(cm.para2, project)].filter(htmlHasText), numbering),
     // 3..n editable middle paras
     ...htmlListItems(mainRef, cm.middle, numbering),
     // frozen good-faith / no-prejudice closing
     listItem(mainRef, wpCmGoodFaithClosing(project), { before: 60 }),
-    // PRAYERS lead-in + editable lettered prayers (last = residuary)
-    listItemRuns(mainRef, [smartTextRun({ text: "PRAYERS:", bold: true }), ` ${WP_CM_PRAYER_LEAD}`]),
+    // PRAYERS lead-in + editable lettered prayers
+    listItemRuns(mainRef, [smartTextRun({ text: "PRAYERS:", bold: true }), ` ${wpCmPrayerLead(project)}`]),
     ...htmlListItems(nb.styled(num.prayers), cm.prayers, numbering),
     ...createWpFiledBy(project, { includeSignature }),
-    // CM affidavit — left out when the user has uploaded a signed one, which
-    // the paper-book puts here in its place.
     ...(omitAffidavit ? [] : [
       new Paragraph({ children: [new PageBreak()] }),
       ...buildAffidavitChildren(project, "cm", petHeader, resHeader, numbering),
@@ -896,10 +962,11 @@ function renderCmChildren(project: DraftoProject, cm: CmSpec, petHeader: string,
 }
 
 export async function generateWpCms(project: DraftoProject) {
-  const g = getPartyGrammar(project);
+  const fmt = resolveCourtFormat(project);
+  const outName = `Applications (${fmt.appPluralLabel}).docx`;
   const { petHeader, resHeader } = partyHeaders(project);
   const cms = activeCms(project);
-  if (cms.length === 0) return pack(wpDoc([new Paragraph("")]), "Applications (CMs).docx");
+  if (cms.length === 0) return pack(wpDoc([new Paragraph("")]), outName);
 
   const nb = numberer();
   const numbering = nb.defs;
@@ -908,61 +975,62 @@ export async function generateWpCms(project: DraftoProject) {
     if (idx > 0) children.push(new Paragraph({ children: [new PageBreak()] }));
     children.push(...renderCmChildren(project, cm, petHeader, resHeader, nb, numbering));
   });
-  return pack(wpDoc(children, numbering), "Applications (CMs).docx");
+  return pack(wpDoc(children, numbering), outName);
 }
 
-// A single CM as its own docx (used by the PDF assembler for per-CM bookmarks).
+// A single CM/IA as its own docx (used by the PDF assembler for per-application bookmarks).
 export async function generateWpSingleCm(project: DraftoProject, cmIndex: number, includeSignature = false, omitAffidavit = false) {
-  const g = getPartyGrammar(project);
+  const fmt = resolveCourtFormat(project);
   const { petHeader, resHeader } = partyHeaders(project);
   const cm = activeCms(project)[cmIndex];
-  if (!cm) return pack(wpDoc([new Paragraph("")]), `WP-CM-${cmIndex + 1}.docx`);
+  const fileTag = fmt.isCustom ? `${sanitizeDocxName(fmt.appShort, "IA")}-${cmIndex + 1}.docx` : `WP-CM-${cmIndex + 1}.docx`;
+  if (!cm) return pack(wpDoc([new Paragraph("")]), fileTag);
   const nb = numberer();
   const children = renderCmChildren(project, cm, petHeader, resHeader, nb, nb.defs, includeSignature, omitAffidavit);
-  return pack(wpDoc(children, nb.defs), `WP-CM-${cmIndex + 1}.docx`);
+  return pack(wpDoc(children, nb.defs), fileTag);
 }
 
 // ── Index ───────────────────────────────────────────────────────────────────
-// 3-column index (Sr. No. | Particulars | Pg.). `pageRanges` (keyed per item) is
-// supplied by the two-pass PDF assembler to back-fill the Pg. column; when
-// absent (e.g. the standalone docx export) the column is left blank.
-
-// The ordered index items with their stable keys — shared with the PDF
-// assembler so page ranges line up.
-// The user-configured order of the reorderable front-matter components, with a
-// safety net for missing/duplicated entries.
 export function wpFrontMatterOrder(project: DraftoProject): ("notice" | "urgency" | "memo")[] {
-  const all: ("notice" | "urgency" | "memo")[] = ["notice", "urgency", "memo"];
-  const chosen = (project?.wp?.frontMatterOrder || []).filter((k, i, a) => all.includes(k) && a.indexOf(k) === i);
-  return [...chosen, ...all.filter(k => !chosen.includes(k))];
+  const fmt = resolveCourtFormat(project);
+  const allowed: ("notice" | "urgency" | "memo")[] = [];
+  if (fmt.includeNoticeOfMotion) allowed.push("notice");
+  if (fmt.includeUrgencyApplication) allowed.push("urgency");
+  allowed.push("memo");
+  const chosen = (project?.wp?.frontMatterOrder || []).filter((k, i, a) => allowed.includes(k) && a.indexOf(k) === i);
+  return [...chosen, ...allowed.filter(k => !chosen.includes(k))];
 }
 
 export function wpIndexItems(project: DraftoProject): { key: string; runs: (TextRun | string)[]; date?: string }[] {
+  const fmt = resolveCourtFormat(project);
   const year = new Date().getFullYear();
   const frontLabels: Record<"notice" | "urgency" | "memo", string> = {
     notice: "Notice of Motion",
     urgency: "Urgency Application",
     memo: "Memo of Parties",
   };
+  const petitionIndexLabel = fmt.isCustom
+    ? `${[fmt.documentType, fmt.provisionSubtitle].filter(Boolean).join(" ")}, with affidavit.`
+    : `Writ Petition under Article ${project?.wp?.articleBasis || "226"} of the Constitution of India, with affidavit.`;
   const items: { key: string; runs: (TextRun | string)[]; date?: string }[] = [
     ...wpFrontMatterOrder(project).map(k => ({ key: k, runs: [smartTextRun(frontLabels[k])], date: "-" })),
     { key: "slod", runs: [smartTextRun("Synopsis and List of Dates")], date: "-" },
-    { key: "petition", runs: [smartTextRun(`Writ Petition under Article ${project?.wp?.articleBasis || "226"} of the Constitution of India, with affidavit.`)], date: "-" },
+    { key: "petition", runs: [smartTextRun(petitionIndexLabel)], date: "-" },
   ];
   wpAnnexureOrder(project).forEach(({ annex, pNumber }) =>
     items.push({
       key: `annex:${annex.id}`,
-      runs: annexIndexRuns(pNumber, annex),
+      runs: annexIndexRuns(pNumber, annex, fmt.annexureSeries),
       date: (annex.date && String(annex.date).trim()) || "-",
     })
   );
+  const appIndexPrefix = fmt.isCustom ? `${fmt.appNoPrefix} No. ____ of ${year}: ` : `C.M. No. ____ of ${year}: `;
   activeCms(project).forEach((cm, i) => {
     items.push({
       key: `cm:${i}`,
-      runs: [smartTextRun({ text: `C.M. No. ____ of ${year}: `, bold: true }), convertToSmartQuotes(cm.title + ", with affidavit.")],
+      runs: [smartTextRun({ text: appIndexPrefix, bold: true }), convertToSmartQuotes(cm.title + ", with affidavit.")],
       date: "-",
     });
-    // The CM's own A-series annexures sit immediately after it.
     cm.annexures.forEach(({ annex, aNumber }) => items.push({
       key: `cmannex:${annex.id}`,
       runs: [smartTextRun({ text: `${cmAnnexLabel(aNumber)}: `, bold: true }), convertToSmartQuotes(cmAnnexIndexText(annex, { includeDate: false }))],
@@ -976,7 +1044,7 @@ export function wpIndexItems(project: DraftoProject): { key: string; runs: (Text
 }
 
 export async function generateWpIndex(project: DraftoProject, pageRanges?: Record<string, string>, includeSignature = false) {
-  const g = getPartyGrammar(project);
+  const fmt = resolveCourtFormat(project);
   const { petHeader, resHeader } = partyHeaders(project);
   const items = wpIndexItems(project);
 
@@ -1057,35 +1125,38 @@ export async function generateWpIndex(project: DraftoProject, pageRanges?: Recor
     },
   ];
 
-  const noteParagraphs: Paragraph[] = [
-    new Paragraph({
-      spacing: { before: 240, after: 120, line: 240 },
-      children: [smartTextRun({ text: "Note-", bold: true })],
-    }),
-    ...noteItems.map(
-      (n) =>
+  // Delhi HC Index Disclosures Notes (i)-(ix) are omitted completely for Custom Court!
+  const noteParagraphs: Paragraph[] = fmt.includeIndexDisclosures
+    ? [
         new Paragraph({
-          spacing: { before: 60, after: 60, line: 240 },
-          indent: { left: 540, hanging: 540 },
+          spacing: { before: 240, after: 120, line: 240 },
+          children: [smartTextRun({ text: "Note-", bold: true })],
+        }),
+        ...noteItems.map(
+          (n) =>
+            new Paragraph({
+              spacing: { before: 60, after: 60, line: 240 },
+              indent: { left: 540, hanging: 540 },
+              children: [
+                smartTextRun({ text: `${n.num} `, bold: true }),
+                smartTextRun({ text: `${n.label} ` }),
+                smartTextRun(n.text),
+              ],
+            })
+        ),
+        new Paragraph({
+          spacing: { before: 120, after: 120, line: 240 },
           children: [
-            smartTextRun({ text: `${n.num} `, bold: true }),
-            smartTextRun({ text: `${n.label} ` }),
-            smartTextRun(n.text),
+            smartTextRun({ text: "Note: ", bold: true }),
+            smartTextRun("The Petition has been duly bookmarked and an OCR version of the same has been served upon all the parties."),
           ],
-        })
-    ),
-    new Paragraph({
-      spacing: { before: 120, after: 120, line: 240 },
-      children: [
-        smartTextRun({ text: "Note: ", bold: true }),
-        smartTextRun("The Petition has been duly bookmarked and an OCR version of the same has been served upon all the parties."),
-      ],
-    }),
-  ];
+        }),
+      ]
+    : [];
 
   const doc = wpDoc([
-    ...createWpHeader(project.caseType),
-    ...createWpPartiesHeader(petHeader, resHeader),
+    ...createWpHeader(project.caseType, { project }),
+    ...createWpPartiesHeader(petHeader, resHeader, { project }),
     centeredBold("INDEX", { before: 240 }),
     table,
     ...noteParagraphs,

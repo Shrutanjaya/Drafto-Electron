@@ -32,8 +32,10 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
-import { isScWpFamily } from "@/lib/court-family";
+import { isScWpFamily, isWpLikeFamily, isExistingFiling } from "@/lib/court-family";
 import { factsAnnexureSentenceParts } from "@/lib/wp/wp-facts";
+import { annexureRowsOf } from "@/lib/wp/facts-mode";
+import { useAnnexureNumbering } from "@/lib/annexure-numbering-context";
 import { FIND_REVEAL_EVENT, getPendingReveal } from "@/lib/find-reveal";
 
 // Auto-growing textarea for Title & Custom text (re-measures on pane resize too)
@@ -208,14 +210,17 @@ function InlineAnnexureCard({
   onRemove,
 }: InlineAnnexureCardProps) {
   const form = useFormContext<DraftoProject>();
+  const { series, formatShort } = useAnnexureNumbering();
   const courtType = useWatch({ control: form.control, name: "courtType" }) as string | undefined;
-  const isWp = courtType === "WritPetitionDHC";
+  const filingForum = useWatch({ control: form.control, name: "filing.forumPreset" as any }) as string | undefined;
+  const isWpLike = isWpLikeFamily(courtType);
   const isOa = courtType === "OriginalApplicationCAT";
   const isScWp = isScWpFamily(courtType);
+  const isFiling = isExistingFiling(courtType);
 
-  const showIoCheckbox = isWp || isOa || isScWp;
-  const showAdCheckbox = !isWp && !isOa && !isScWp;
-  const showCollyCheckbox = isWp;
+  const showIoCheckbox = isWpLike || isOa || isScWp;
+  const showAdCheckbox = !isWpLike && !isOa && !isScWp && !isFiling;
+  const showCollyCheckbox = isWpLike || (isFiling && (filingForum === "DHC" || filingForum === "Custom"));
 
   // Blank annexures start in editable state; filled ones collapse to compact 1-line summary
   const startedBlankRef = useRef<boolean>(!annex.title || !annex.title.trim());
@@ -413,7 +418,7 @@ function InlineAnnexureCard({
 
   // Render the formatted sentence parts for the collapsed preview card
   const sentenceParts = pNumber !== undefined
-    ? factsAnnexureSentenceParts(pNumber, annex, annexPrefix)
+    ? factsAnnexureSentenceParts(pNumber, annex, series)
     : { label: `Annexure ${annexPrefix}-?`, rest: ` is a ${annex.copyType || "true copy"} of ${annex.title || "[description]"}` };
 
   // ── 1. ULTRA-COMPACT COLLAPSED 1-LINE SUMMARY (click to edit) ───────────────
@@ -733,13 +738,13 @@ function InlineAnnexureCard({
               </label>
             </TooltipTrigger>
             <TooltipContent side="top">
-              <p>Impugned Order — sorts to front as {annexPrefix}-1</p>
+              <p>Impugned Order — sorts to front as {formatShort(1)}</p>
             </TooltipContent>
           </Tooltip>
         )}
 
         <span className="inline-flex items-center font-semibold text-primary px-1.5 py-0.5 rounded bg-primary/10 text-[10px] leading-none whitespace-nowrap shrink-0">
-          {annexPrefix}-{pNumber !== undefined ? pNumber : "—"}
+          {pNumber !== undefined ? formatShort(pNumber) : `${annexPrefix}-—`}
         </span>
 
         <span className="text-muted-foreground text-[11px] shrink-0">is a</span>
@@ -876,14 +881,17 @@ export function AddAnnexureButton({
   annexPrefix,
 }: AddAnnexureButtonProps) {
   const form = useFormContext<DraftoProject>();
+  const { formatShort } = useAnnexureNumbering();
   const rowAnnexures: any[] = form.watch(`${rowsName}.${lodIndex}.annexures` as any) || [];
   const hasAnnexures = rowAnnexures.length > 0;
 
-  // Clone options from across the entire project
+  // Clone options from across all active annexure-bearing rows of the project
   const cloneOptions = (() => {
-    const allLods = form.getValues(rowsName as "listOfDates") ?? [];
-    return allLods
-      .flatMap((lod: any) => lod.annexures ?? [])
+    const activeRows = annexureRowsOf(form.getValues());
+    const fallbackRows = form.getValues(rowsName as "listOfDates") ?? [];
+    const pool = activeRows.length > 0 ? activeRows : fallbackRows;
+    return pool
+      .flatMap((lod: any) => lod?.annexures ?? [])
       .filter((a: any) => a?.id && annexureNumberingMap.has(a.id))
       .map((a: any) => ({
         id: a.id,
@@ -894,8 +902,10 @@ export function AddAnnexureButton({
   })();
 
   const handleClone = (sourceId: string) => {
-    const allLods = form.getValues(rowsName as "listOfDates") ?? [];
-    const source = allLods.flatMap((lod: any) => lod.annexures ?? []).find((a: any) => a.id === sourceId);
+    const activeRows = annexureRowsOf(form.getValues());
+    const fallbackRows = form.getValues(rowsName as "listOfDates") ?? [];
+    const pool = activeRows.length > 0 ? activeRows : fallbackRows;
+    const source = pool.flatMap((lod: any) => lod?.annexures ?? []).find((a: any) => a?.id === sourceId);
     if (!source) return;
     const cur = form.getValues(`${rowsName}.${lodIndex}.annexures` as any) || [];
     const cloned = {
@@ -977,7 +987,7 @@ export function AddAnnexureButton({
                   className="text-xs"
                 >
                   <span className="font-semibold mr-1.5 text-primary">
-                    {annexPrefix}-{opt.pNumber}
+                    {formatShort(opt.pNumber) || `${annexPrefix}-${opt.pNumber}`}
                   </span>
                   <span className="truncate">{opt.title || "(Untitled)"}</span>
                 </DropdownMenuItem>

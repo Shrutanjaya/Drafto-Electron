@@ -47,7 +47,13 @@ function preserveExistingListMetadata(
 ): any[] {
   if (!Array.isArray(existingItems) || existingItems.length === 0) return incomingItems;
 
-  if (path === "listOfDates" || path === "wp.factsRows" || path === "oa.factsRows") {
+  if (
+    path === "listOfDates" ||
+    path === "wp.factsRows" ||
+    path === "oa.factsRows" ||
+    path === "filing.bodyRows" ||
+    path === "filing.paraWiseRows"
+  ) {
     // Pool of all existing annexures across the whole table so even reordered rows keep their IDs & PDFs
     const existingAnnexures: any[] = [];
     for (const row of existingItems) {
@@ -86,7 +92,10 @@ function preserveExistingListMetadata(
       return null;
     };
 
-    const isFactsRowsPath = path === "wp.factsRows" || path === "oa.factsRows";
+    const isFactsRowsPath =
+      path === "wp.factsRows" ||
+      path === "oa.factsRows" ||
+      path === "filing.bodyRows";
     const extractDateToken = (text: string): string => {
       const m = text.match(/\b(\d{1,2}[./-]\d{1,2}[./-]\d{2,4}|\b(?:19|20)\d{2})\b/);
       return m ? m[1] : "";
@@ -209,6 +218,28 @@ function preserveExistingListMetadata(
           inc.signedAffidavit?.filePath || inc.signedAffidavit?.file
             ? inc.signedAffidavit
             : prev.signedAffidavit,
+      };
+    });
+  }
+
+  if (path === "filing.authorities") {
+    const usedIds = new Set<string>();
+    return incomingItems.map((inc, idx) => {
+      let prev: any = null;
+      if (inc?.id) prev = existingItems.find((e) => e?.id === inc.id && !usedIds.has(e.id)) || null;
+      if (!prev && normKey(inc?.citation)) {
+        prev = existingItems.find((e) => !usedIds.has(e?.id) && normKey(e?.citation) === normKey(inc.citation)) || null;
+      }
+      if (!prev && existingItems[idx] && !usedIds.has(existingItems[idx]?.id)) {
+        prev = existingItems[idx];
+      }
+      if (!prev) return inc;
+      if (prev.id) usedIds.add(prev.id);
+      return {
+        ...inc,
+        id: prev.id,
+        file: inc.file !== undefined ? inc.file : prev.file,
+        filePath: inc.filePath !== undefined ? inc.filePath : prev.filePath,
       };
     });
   }
@@ -345,6 +376,20 @@ const LIST_ITEM_PARSERS: Record<string, (raw: Record<string, unknown>) => unknow
   "oa.factsRows": (r) => lodTableItemSchema.parse(normalizeLodRow(r)),
   "oa.interimReliefs": (r) => aamTableItemSchema.parse(normalizeAamRow(r)),
   "oa.mas": (r) => oaMaSchema.parse(r),
+  // Existing-Matter Filing list fields.
+  "filing.bodyRows": (r) => lodTableItemSchema.parse(normalizeLodRow(r)),
+  "filing.paraWiseRows": (r) => lodTableItemSchema.parse(normalizeLodRow(r)),
+  "filing.prayers": (r) => aamTableItemSchema.parse(normalizeAamRow(r)),
+  "filing.authorities": (r) => ({
+    id:
+      typeof r.id === "string" && r.id.trim()
+        ? r.id.trim()
+        : `auth_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+    citation: typeof r.citation === "string" ? stripHtml(r.citation) : "",
+    proposition: typeof r.proposition === "string" ? stripHtml(r.proposition) : "",
+    ...(r.file !== undefined ? { file: r.file } : {}),
+    ...(typeof r.filePath === "string" ? { filePath: r.filePath } : {}),
+  }),
 };
 
 export function parseListItemsForPath(path: string, rawItems: Record<string, unknown>[]): any[] {

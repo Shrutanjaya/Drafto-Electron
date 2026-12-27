@@ -9,7 +9,15 @@ import { validateProposal, type RawOperation, type SafeListOp } from "@/lib/ai/f
 import { applyOps, appendListOp, parseListItemsForPath } from "@/lib/ai/apply-ops";
 import { cleanOpValues } from "@/lib/ai/clean-html";
 import { annexureNumbering } from "@/lib/annexure-numbering";
-import { annexurePrefix } from "@/lib/court-family";
+import { annexurePrefix, forkProjectToCourt, type ProjectCourtType } from "@/lib/court-family";
+import { annexSeriesForProject, formatAnnexureLabel } from "@/lib/annex-prefix";
+import { resolveCourtFormat } from "@/lib/custom-court/court-format";
+import {
+  resolveFilingFormat,
+  effectiveIncludePrayers,
+  effectiveIncludeCourtFee,
+} from "@/lib/filing/filing-helpers";
+import { newFilingFromProject, type ExistingFilingType } from "@/lib/project-defaults";
 import { annexureModeOf, annexureRowsOf, factsRowsOf, factsRowsFromLod } from "@/lib/wp/facts-mode";
 import { transposeLodToFacts } from "@/lib/wp/wp-facts";
 import { restoreFileFromPath } from "@/lib/utils/pick-file";
@@ -24,6 +32,7 @@ interface UseMcpBridgeOptions {
   undo: () => void;
   onOpenPath: (filePath: string) => void;
   onNewProject: (courtType: DraftoProject["courtType"]) => void;
+  onReplaceProject?: (nextProject: DraftoProject) => void;
 }
 
 const VALID_COURT_TYPES = new Set<string>([
@@ -33,6 +42,16 @@ const VALID_COURT_TYPES = new Set<string>([
   "WritPetitionPIL",
   "WritPetitionDHC",
   "OriginalApplicationCAT",
+  "CustomCourt",
+  "ExistingMatterFiling",
+]);
+
+const VALID_FILING_TYPES = new Set<string>([
+  "ia",
+  "counterAffidavit",
+  "rejoinder",
+  "additionalAffidavit",
+  "writtenSubmissions",
 ]);
 
 function stripHtmlForCount(html: unknown): string {
@@ -79,12 +98,43 @@ function sanitizeForMcp(val: unknown): unknown {
   return val;
 }
 
+type AnnexureSourcePath =
+  | "listOfDates"
+  | "wp.factsRows"
+  | "oa.factsRows"
+  | "filing.bodyRows"
+  | "filing.paraWiseRows";
+
+function activeFilingAnnexurePools(values: DraftoProject): Array<{ path: AnnexureSourcePath; rows: any[] }> {
+  const fl = (values as any).filing || {};
+  const ft = fl.filingType || "counterAffidavit";
+  const isReplyOrRej = ft === "counterAffidavit" || ft === "rejoinder";
+  const includeBody = isReplyOrRej ? fl.includeStandardBody !== false : true;
+  const includeParaWise = isReplyOrRej ? Boolean(fl.includeParaWise) : false;
+  const includeLod = (ft === "writtenSubmissions" || ft === "additionalAffidavit") ? Boolean(fl.includeListOfDates) : false;
+  const pools: Array<{ path: AnnexureSourcePath; rows: any[] }> = [];
+  if (includeBody) pools.push({ path: "filing.bodyRows", rows: Array.isArray(fl.bodyRows) ? fl.bodyRows : [] });
+  if (includeParaWise) pools.push({ path: "filing.paraWiseRows", rows: Array.isArray(fl.paraWiseRows) ? fl.paraWiseRows : [] });
+  if (includeLod) pools.push({ path: "listOfDates", rows: Array.isArray(values.listOfDates) ? values.listOfDates : [] });
+  return pools;
+}
+
 function resolveAnnexureSourcePath(
   values: DraftoProject,
   requestedSource?: string
-): "listOfDates" | "wp.factsRows" | "oa.factsRows" {
-  if (requestedSource === "listOfDates" || requestedSource === "wp.factsRows" || requestedSource === "oa.factsRows") {
+): AnnexureSourcePath {
+  if (
+    requestedSource === "listOfDates" ||
+    requestedSource === "wp.factsRows" ||
+    requestedSource === "oa.factsRows" ||
+    requestedSource === "filing.bodyRows" ||
+    requestedSource === "filing.paraWiseRows"
+  ) {
     return requestedSource;
+  }
+  if (values.courtType === "ExistingMatterFiling") {
+    const pools = activeFilingAnnexurePools(values);
+    return pools[0]?.path || "filing.bodyRows";
   }
   const mode = annexureModeOf(values);
   if (mode === "facts") {
@@ -94,10 +144,15 @@ function resolveAnnexureSourcePath(
 }
 
 function buildAnnexureMap(values: DraftoProject) {
-  const sourcePath = resolveAnnexureSourcePath(values, "auto");
-  const rows = annexureRowsOf(values);
-  const numMap = annexureNumbering(rows, values.courtType);
-  const prefix = annexurePrefix(values.courtType);
+  const allRows = annexureRowsOf(values);
+  const numMap = annexureNumbering(allRows, values.courtType);
+  const series = annexSeriesForProject(values);
+
+  const pools: Array<{ path: AnnexureSourcePath; rows: any[] }> =
+    values.courtType === "ExistingMatterFiling"
+      ? activeFilingAnnexurePools(values)
+      : [{ path: resolveAnnexureSourcePath(values, "auto"), rows: allRows }];
+
   const items: Array<{
     id: string;
     label: string;
@@ -118,50 +173,52 @@ function buildAnnexureMap(values: DraftoProject) {
     collyDocuments?: Array<{ id: string; title: string; date: string; hasPdfAttached: boolean; filePath: string | null }>;
   }> = [];
 
-  rows.forEach((row, rowIndex) => {
-    const annexures = Array.isArray(row?.annexures) ? row.annexures : [];
-    annexures.forEach((a, annexureIndex) => {
-      if (!a) return;
-      const num = a.id ? numMap.get(a.id) : undefined;
-      if (!num) return;
-      const fileObj = a.file as (File & { path?: string }) | undefined;
-      const fp = (a as any).filePath || fileObj?.path || null;
-      const ttObj = (a as any).typedOrTranslatedFile as (File & { path?: string }) | undefined;
-      const ttFp = (a as any).typedOrTranslatedFilePath || ttObj?.path || null;
-      const collyDocs = Array.isArray((a as any).collyDocuments)
-        ? (a as any).collyDocuments.map((cd: any) => {
-            const cfp = cd?.filePath || cd?.file?.path || null;
-            return {
-              id: cd?.id || "",
-              title: cd?.title || "",
-              date: cd?.date || "",
-              hasPdfAttached: Boolean(cd?.file || cfp),
-              filePath: cfp,
-            };
-          })
-        : undefined;
+  for (const pool of pools) {
+    pool.rows.forEach((row, rowIndex) => {
+      const annexures = Array.isArray(row?.annexures) ? row.annexures : [];
+      annexures.forEach((a: any, annexureIndex: number) => {
+        if (!a) return;
+        const num = a.id ? numMap.get(a.id) : undefined;
+        if (!num) return;
+        const fileObj = a.file as (File & { path?: string }) | undefined;
+        const fp = a.filePath || fileObj?.path || null;
+        const ttObj = a.typedOrTranslatedFile as (File & { path?: string }) | undefined;
+        const ttFp = a.typedOrTranslatedFilePath || ttObj?.path || null;
+        const collyDocs = Array.isArray(a.collyDocuments)
+          ? a.collyDocuments.map((cd: any) => {
+              const cfp = cd?.filePath || cd?.file?.path || null;
+              return {
+                id: cd?.id || "",
+                title: cd?.title || "",
+                date: cd?.date || "",
+                hasPdfAttached: Boolean(cd?.file || cfp),
+                filePath: cfp,
+              };
+            })
+          : undefined;
 
-      items.push({
-        id: a.id || "",
-        label: `Annexure ${prefix}-${num}`,
-        number: num,
-        source: sourcePath,
-        rowIndex,
-        annexureIndex,
-        title: a.title || "",
-        date: a.date || "",
-        copyType: a.copyType || "true copy",
-        isAdditionalDocument: Boolean(a.isAdditionalDocument),
-        isImpugnedOrder: Boolean((a as any).isImpugnedOrder),
-        hasPdfAttached: Boolean(fileObj || fp),
-        filePath: fp,
-        hasTypedOrTranslatedPdf: Boolean(ttObj || ttFp),
-        typedOrTranslatedFilePath: ttFp,
-        isColly: Boolean((a as any).isColly),
-        ...(collyDocs && collyDocs.length > 0 ? { collyDocuments: collyDocs } : {}),
+        items.push({
+          id: a.id || "",
+          label: formatAnnexureLabel(num, series, Boolean(a.isColly)),
+          number: num,
+          source: pool.path,
+          rowIndex,
+          annexureIndex,
+          title: a.title || "",
+          date: a.date || "",
+          copyType: a.copyType || "true copy",
+          isAdditionalDocument: Boolean(a.isAdditionalDocument),
+          isImpugnedOrder: Boolean(a.isImpugnedOrder),
+          hasPdfAttached: Boolean(fileObj || fp),
+          filePath: fp,
+          hasTypedOrTranslatedPdf: Boolean(ttObj || ttFp),
+          typedOrTranslatedFilePath: ttFp,
+          isColly: Boolean(a.isColly),
+          ...(collyDocs && collyDocs.length > 0 ? { collyDocuments: collyDocs } : {}),
+        });
       });
     });
-  });
+  }
 
   items.sort((a, b) => a.number - b.number);
   return items;
@@ -180,7 +237,7 @@ function buildStatusSummary(values: DraftoProject, viewMode: "welcome" | "worksp
       petitionOpen: false,
       projectPath: null,
       projectName: null,
-      hint: "Drafto is currently on the Welcome Hub. Use `drafto_list_projects` + `drafto_open_project` to open an existing petition, or `drafto_new_petition` to start a new one.",
+      hint: "Drafto is currently on the Welcome Hub. Use `drafto_list_projects` + `drafto_open_project` to open an existing petition, or `drafto_new_petition` to start a new one (including CustomCourt or ExistingMatterFiling).",
     };
   }
 
@@ -189,16 +246,61 @@ function buildStatusSummary(values: DraftoProject, viewMode: "welcome" | "worksp
   const annexureCount = activeAnnexRows.reduce((acc, r) => acc + (Array.isArray(r?.annexures) ? r.annexures.length : 0), 0);
   const wp = (values as any).wp || {};
   const oa = (values as any).oa || {};
+  const fl = (values as any).filing || {};
+  const ct = values.courtType || "SLP";
+
+  const customCourtSummary =
+    ct === "CustomCourt"
+      ? (() => {
+          const fmt = resolveCourtFormat(values);
+          return {
+            courtName: fmt.courtName,
+            jurisdiction: fmt.jurisdiction,
+            documentType: fmt.documentType,
+            provisionSubtitle: fmt.provisionSubtitle,
+            courtPhrase: fmt.courtPhrase,
+            party1: fmt.party1,
+            party2: fmt.party2,
+            annexureSeries: fmt.annexureSeries,
+            applicationTerm: fmt.appShort,
+          };
+        })()
+      : undefined;
+
+  const filingSummary =
+    ct === "ExistingMatterFiling"
+      ? (() => {
+          const fmt = resolveFilingFormat(values);
+          return {
+            filingType: fmt.filingType,
+            filingLabel: fmt.meta.label,
+            forumPreset: fmt.forumPreset,
+            courtName: fmt.courtName,
+            mainCaseNumber: fl.mainCaseNumber || "",
+            filingPartyLabel: fmt.filingPartyLabel,
+            annexureSeries: fmt.annexureSeries,
+            includeStandardBody: fl.includeStandardBody !== false,
+            includeParaWise: Boolean(fl.includeParaWise),
+            includePrayers: effectiveIncludePrayers(values),
+            includeListOfDates: Boolean(fl.includeListOfDates),
+            includeAuthorities: Boolean(fl.includeAuthorities),
+            includeVakalatnama: Boolean(fl.includeVakalatnama),
+            includeCourtFee: effectiveIncludeCourtFee(values),
+          };
+        })()
+      : undefined;
 
   return {
     viewMode: "workspace",
     petitionOpen: true,
     projectName: projectName || "(Unsaved Draft)",
     projectPath,
-    courtType: values.courtType || "SLP",
+    courtType: ct,
     caseType: values.caseType || "Civil",
     annexureMode: annexureModeOf(values),
     readOnly,
+    ...(customCourtSummary ? { customCourt: customCourtSummary } : {}),
+    ...(filingSummary ? { filing: filingSummary } : {}),
     counts: {
       petitioners: Array.isArray(values.petitioners) ? values.petitioners.length : 0,
       respondents: Array.isArray(values.respondents) ? values.respondents.length : 0,
@@ -219,6 +321,10 @@ function buildStatusSummary(values: DraftoProject, viewMode: "welcome" | "worksp
       oaFactsRows: Array.isArray(oa.factsRows) ? oa.factsRows.length : 0,
       oaMas: Array.isArray(oa.mas) ? oa.mas.length : 0,
       customIas: Array.isArray(values.customIas) ? values.customIas.length : 0,
+      filingBodyRows: Array.isArray(fl.bodyRows) ? fl.bodyRows.length : 0,
+      filingParaWiseRows: Array.isArray(fl.paraWiseRows) ? fl.paraWiseRows.length : 0,
+      filingPrayers: Array.isArray(fl.prayers) ? fl.prayers.length : 0,
+      filingAuthorities: Array.isArray(fl.authorities) ? fl.authorities.length : 0,
     },
   };
 }
@@ -286,7 +392,33 @@ async function attachPdfToAnnexureTable(
   }
 ): Promise<{ ok: true; data: unknown; message: string } | { ok: false; error: string }> {
   const values = activeForm.getValues();
-  const sourcePath = resolveAnnexureSourcePath(values, opts.source);
+  let sourcePath = resolveAnnexureSourcePath(values, opts.source);
+  const idQuery = (opts.annexureId || "").trim();
+  const titleQuery = (opts.title || "").trim().toLowerCase();
+
+  // For ExistingMatterFiling with source="auto", search across all active pools
+  // (bodyRows -> paraWiseRows -> listOfDates) when matching by annexureId or title.
+  if (
+    values.courtType === "ExistingMatterFiling" &&
+    (!opts.source || opts.source === "auto") &&
+    (idQuery || (titleQuery && typeof opts.rowIndex !== "number"))
+  ) {
+    const pools = activeFilingAnnexurePools(values);
+    outer: for (const pool of pools) {
+      for (const r of pool.rows) {
+        const anxs = Array.isArray(r?.annexures) ? r.annexures : [];
+        if (idQuery && anxs.some((a: any) => a?.id === idQuery)) {
+          sourcePath = pool.path;
+          break outer;
+        }
+        if (!idQuery && titleQuery && anxs.some((a: any) => String(a?.title || "").toLowerCase().includes(titleQuery))) {
+          sourcePath = pool.path;
+          break outer;
+        }
+      }
+    }
+  }
+
   const rows = [...((activeForm.getValues(sourcePath as any) as any[]) || [])];
   if (rows.length === 0) {
     return { ok: false, error: `${sourcePath} is empty. Add rows before attaching annexure PDFs.` };
@@ -294,8 +426,6 @@ async function attachPdfToAnnexureTable(
 
   let targetRowIdx = typeof opts.rowIndex === "number" ? opts.rowIndex : -1;
   let targetAnnexIdx = typeof opts.annexureIndex === "number" ? opts.annexureIndex : -1;
-  const idQuery = (opts.annexureId || "").trim();
-  const titleQuery = (opts.title || "").trim().toLowerCase();
 
   if (idQuery) {
     for (let r = 0; r < rows.length; r++) {
@@ -409,12 +539,13 @@ export function useMcpBridge({
   undo,
   onOpenPath,
   onNewProject,
+  onReplaceProject,
 }: UseMcpBridgeOptions) {
   const { toast } = useToast();
 
   // Keep latest reactive values accessible inside the single IPC listener
-  const stateRef = useRef({ form, viewMode, readOnly, undo, onOpenPath, onNewProject, toast });
-  stateRef.current = { form, viewMode, readOnly, undo, onOpenPath, onNewProject, toast };
+  const stateRef = useRef({ form, viewMode, readOnly, undo, onOpenPath, onNewProject, onReplaceProject, toast });
+  stateRef.current = { form, viewMode, readOnly, undo, onOpenPath, onNewProject, onReplaceProject, toast };
 
   useEffect(() => {
     const api = window.electron;
@@ -433,6 +564,7 @@ export function useMcpBridge({
         undo: triggerUndo,
         onOpenPath: openPath,
         onNewProject: newProject,
+        onReplaceProject: replaceProject,
         toast: showToast,
       } = stateRef.current;
 
@@ -515,7 +647,9 @@ export function useMcpBridge({
             const requested =
               Array.isArray(args.sections) && args.sections.length > 0
                 ? args.sections.map((s) => String(s).toLowerCase())
-                : ["meta", "parties", "impugned", "annexures", "lod", "synopsis"];
+                : values.courtType === "ExistingMatterFiling"
+                  ? ["meta", "parties", "filing", "annexures"]
+                  : ["meta", "parties", "impugned", "annexures", "lod", "synopsis"];
             const wantAll = requested.includes("all");
             const want = (k: string) => wantAll || requested.includes(k);
 
@@ -528,6 +662,23 @@ export function useMcpBridge({
                 splitSynopsisAndLod: values.splitSynopsisAndLod,
                 vakalatnamaWithBoardResolution: (values as any).vakalatnamaWithBoardResolution,
                 vakalatnamaWithAuthorityLetter: (values as any).vakalatnamaWithAuthorityLetter,
+                ...(values.courtType === "CustomCourt"
+                  ? { customCourt: sanitizeForMcp((values as any).customCourt) }
+                  : {}),
+                ...(values.courtType === "ExistingMatterFiling"
+                  ? {
+                      filingMeta: {
+                        ...resolveFilingFormat(values),
+                        includeStandardBody: values.filing?.includeStandardBody !== false,
+                        includeParaWise: Boolean(values.filing?.includeParaWise),
+                        includePrayers: effectiveIncludePrayers(values),
+                        includeListOfDates: Boolean(values.filing?.includeListOfDates),
+                        includeAuthorities: Boolean(values.filing?.includeAuthorities),
+                        includeVakalatnama: Boolean(values.filing?.includeVakalatnama),
+                        includeCourtFee: effectiveIncludeCourtFee(values),
+                      },
+                    }
+                  : {}),
                 appeal: (values as any).appeal
                   ? {
                       provision: (values as any).appeal.provision,
@@ -601,10 +752,25 @@ export function useMcpBridge({
             if (want("grounds")) {
               payload.grounds = sanitizeForMcp(values.grounds || []);
             }
+            if (want("customcourt")) {
+              payload.customCourt = sanitizeForMcp((values as any).customCourt);
+            }
+            if (want("filing")) {
+              payload.filing = sanitizeForMcp((values as any).filing);
+              payload.effectiveIncludePrayers = effectiveIncludePrayers(values);
+              payload.effectiveIncludeCourtFee = effectiveIncludeCourtFee(values);
+              if (values.filing?.includeListOfDates) {
+                payload.listOfDates = sanitizeForMcp(values.listOfDates || []);
+              }
+            }
             if (want("reliefs")) {
               payload.appealPrayers = sanitizeForMcp((values as any).appeal?.prayers || []);
               payload.wpReliefs = sanitizeForMcp((values as any).wp?.reliefs || []);
               payload.oaReliefs = sanitizeForMcp((values as any).oa?.reliefs || []);
+              if (values.courtType === "ExistingMatterFiling") {
+                payload.filingIncludePrayers = effectiveIncludePrayers(values);
+                payload.filingPrayers = sanitizeForMcp((values as any).filing?.prayers || []);
+              }
             }
             if (want("interim")) {
               payload.wantsInterimRelief = values.wantsInterimRelief;
@@ -628,6 +794,7 @@ export function useMcpBridge({
             if (want("uploads")) {
               payload.wpUploads = sanitizeForMcp((values as any).wp?.uploads);
               payload.oaUploads = sanitizeForMcp((values as any).oa?.uploads);
+              payload.filingUploads = sanitizeForMcp((values as any).filing?.uploads);
               payload.pdfMergeItems = sanitizeForMcp((values as any).pdfMergeItems || []);
             }
             if (want("proforma")) {
@@ -697,7 +864,11 @@ export function useMcpBridge({
                 applied,
                 rejected: validation.rejected,
                 annexureMap:
-                  applied.includes("listOfDates") || applied.includes("wp.factsRows") || applied.includes("oa.factsRows")
+                  applied.includes("listOfDates") ||
+                  applied.includes("wp.factsRows") ||
+                  applied.includes("oa.factsRows") ||
+                  applied.includes("filing.bodyRows") ||
+                  applied.includes("filing.paraWiseRows")
                     ? buildAnnexureMap(activeForm.getValues())
                     : undefined,
               },
@@ -758,7 +929,11 @@ export function useMcpBridge({
                 appendedCount: addedCount,
                 rejected: validation.rejected,
                 annexureMap:
-                  targetPath === "listOfDates" || targetPath === "wp.factsRows" || targetPath === "oa.factsRows"
+                  targetPath === "listOfDates" ||
+                  targetPath === "wp.factsRows" ||
+                  targetPath === "oa.factsRows" ||
+                  targetPath === "filing.bodyRows" ||
+                  targetPath === "filing.paraWiseRows"
                     ? buildAnnexureMap(activeForm.getValues())
                     : undefined,
               },
@@ -1156,6 +1331,67 @@ export function useMcpBridge({
               return;
             }
 
+            if (target === "filingUpload") {
+              const key = typeof args.uploadKey === "string" ? args.uploadKey : "";
+              const validKeys = [
+                "signedMain",
+                "signedAffidavit",
+                "otSignedAffidavit",
+                "proofOfService",
+                "courtFee",
+                "signedVakalatnama",
+              ];
+              if (!validKeys.includes(key)) {
+                send({ ok: false, error: `Invalid uploadKey "${key}" for filingUpload. Valid keys: ${validKeys.join(", ")}.` });
+                return;
+              }
+              const slotPath = `filing.uploads.${key}`;
+              window.dispatchEvent(new CustomEvent("drafto-commit-undo-snapshot"));
+              activeForm.setValue(slotPath as any, { file, filePath }, { shouldDirty: true, shouldTouch: true });
+              if (key === "courtFee") {
+                activeForm.setValue("filing.includeCourtFee" as any, true, { shouldDirty: true });
+              } else if (key === "signedVakalatnama") {
+                activeForm.setValue("filing.includeVakalatnama" as any, true, { shouldDirty: true });
+              }
+              window.setTimeout(() => window.dispatchEvent(new CustomEvent("drafto-commit-undo-snapshot")), 60);
+              const msg = `Attached ${file.name} to ${slotPath}`;
+              showToast({ title: "Drafto MCP attached PDF", description: msg, duration: 5000 });
+              send({ ok: true, data: { target, slotPath, fileName: file.name, filePath }, activitySummary: msg });
+              return;
+            }
+
+            if (target === "filingAuthority") {
+              const auths = [...((activeForm.getValues("filing.authorities" as any) as any[]) || [])];
+              let idx = typeof args.rowIndex === "number" ? args.rowIndex : -1;
+              const titleQ = typeof args.title === "string" ? args.title.trim().toLowerCase() : "";
+              if (idx < 0 && titleQ) {
+                idx = auths.findIndex((a: any) => String(a?.citation || "").toLowerCase().includes(titleQ));
+              }
+              window.dispatchEvent(new CustomEvent("drafto-commit-undo-snapshot"));
+              if (idx >= 0 && idx < auths.length) {
+                auths[idx] = { ...auths[idx], file, filePath };
+              } else if (args.createIfMissing || auths.length === 0) {
+                auths.push({
+                  id: `auth_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+                  citation: (typeof args.title === "string" && args.title.trim()) || file.name.replace(/\.pdf$/i, ""),
+                  proposition: "",
+                  file,
+                  filePath,
+                });
+                idx = auths.length - 1;
+              } else {
+                send({ ok: false, error: `Authority not found. Pass rowIndex (0..${auths.length - 1}), title, or createIfMissing: true.` });
+                return;
+              }
+              activeForm.setValue("filing.includeAuthorities" as any, true, { shouldDirty: true });
+              activeForm.setValue("filing.authorities" as any, auths, { shouldDirty: true, shouldTouch: true });
+              window.setTimeout(() => window.dispatchEvent(new CustomEvent("drafto-commit-undo-snapshot")), 60);
+              const msg = `Attached ${file.name} to Authority #${idx + 1} (${auths[idx].citation})`;
+              showToast({ title: "Drafto MCP attached Authority PDF", description: msg, duration: 5000 });
+              send({ ok: true, data: { target, index: idx, id: auths[idx].id, fileName: file.name, filePath }, activitySummary: msg });
+              return;
+            }
+
             send({ ok: false, error: `Unsupported target "${target}" for drafto_attach_file.` });
             return;
           }
@@ -1164,11 +1400,11 @@ export function useMcpBridge({
             if (!requireWritableWorkspace()) return;
             const values = activeForm.getValues();
             const ct = values.courtType || "SLP";
-            if (ct === "SLP") {
-              send({ ok: false, error: "Special Leave Petitions (SLP) do not have a separate Facts section." });
+            if (ct === "SLP" || ct === "ExistingMatterFiling") {
+              send({ ok: false, error: `${ct} does not have a separate Facts section transposed from List of Dates.` });
               return;
             }
-            const prefix = annexurePrefix(ct);
+            const prefix = annexSeriesForProject(values);
             const nextRows = factsRowsFromLod(values, factsRowsOf(values));
             const html = transposeLodToFacts(values, prefix);
             const rowsField = ct === "OriginalApplicationCAT" ? "oa.factsRows" : "wp.factsRows";
@@ -1199,8 +1435,9 @@ export function useMcpBridge({
               return;
             }
             const saved = await new Promise<boolean>((resolve) => {
-              const detail: { handled?: boolean; callback?: (ok: boolean) => void } = {
+              const detail: { handled?: boolean; force?: boolean; callback?: (ok: boolean) => void } = {
                 handled: false,
+                force: true,
                 callback: (ok: boolean) => resolve(ok),
               };
               window.dispatchEvent(new CustomEvent("drafto-request-save", { detail }));
@@ -1284,6 +1521,109 @@ export function useMcpBridge({
               ok: true,
               data: status,
               activitySummary: `Started new ${ct} petition`,
+            });
+            return;
+          }
+
+          case "drafto_new_filing": {
+            if (currentViewMode !== "workspace") {
+              send({
+                ok: false,
+                error: "Open a source petition first (`drafto_open_project`), or call `drafto_new_petition` with courtType='ExistingMatterFiling' for a blank filing.",
+              });
+              return;
+            }
+            const ftRaw = typeof args.filingType === "string" ? args.filingType : "counterAffidavit";
+            if (!VALID_FILING_TYPES.has(ftRaw)) {
+              send({
+                ok: false,
+                error: `Invalid filingType "${ftRaw}". Must be one of: ${Array.from(VALID_FILING_TYPES).join(", ")}`,
+              });
+              return;
+            }
+            const filingType = ftRaw as ExistingFilingType;
+            const source = activeForm.getValues();
+            const petCount = (source.petitioners || []).filter((p) => p?.name?.trim()).length;
+            const resCount = (source.respondents || []).filter((r) => r?.name?.trim()).length;
+            const defaultSide = filingType === "counterAffidavit" ? "respondent" : "petitioner";
+            const filingSide =
+              args.filingSide === "petitioner" || args.filingSide === "respondent"
+                ? args.filingSide
+                : defaultSide;
+            const defaultMode =
+              filingSide === "respondent"
+                ? (resCount > 1 ? "specific" : "sole")
+                : (petCount > 1 ? "all" : "sole");
+            const filingPartyMode =
+              args.filingPartyMode === "sole" ||
+              args.filingPartyMode === "all" ||
+              args.filingPartyMode === "specific" ||
+              args.filingPartyMode === "custom"
+                ? args.filingPartyMode
+                : defaultMode;
+            const filingPartyNumber = typeof args.filingPartyNumber === "number" ? Math.max(1, Math.floor(args.filingPartyNumber)) : 1;
+            const cloned = newFilingFromProject(source, {
+              filingType,
+              filingSide,
+              filingPartyMode,
+              filingPartyNumber,
+              filingPartyCustomLabel: typeof args.filingPartyCustomLabel === "string" ? args.filingPartyCustomLabel : undefined,
+              mainCaseNumber: typeof args.mainCaseNumber === "string" ? args.mainCaseNumber : undefined,
+              continueAnnexures: Boolean(args.continueAnnexures),
+            });
+            if (replaceProject) replaceProject(cloned);
+            else {
+              window.dispatchEvent(new CustomEvent("drafto-detach-file-path"));
+              activeForm.reset(cloned);
+              window.dispatchEvent(new CustomEvent("drafto-reset-history"));
+            }
+            await new Promise((r) => setTimeout(r, 150));
+            const status = buildStatusSummary(stateRef.current.form.getValues(), "workspace", stateRef.current.readOnly);
+            const fmt = resolveFilingFormat(stateRef.current.form.getValues());
+            showToast({
+              title: `Drafto MCP created ${fmt.meta.shortLabel}`,
+              description: "Cloned court, parties & advocate details into a new unsaved filing.",
+              duration: 6000,
+            });
+            send({
+              ok: true,
+              data: status,
+              activitySummary: `Created ${fmt.meta.shortLabel} from open matter`,
+            });
+            return;
+          }
+
+          case "drafto_fork_project": {
+            if (currentViewMode !== "workspace") {
+              send({ ok: false, error: "Open a source petition first (`drafto_open_project`) before forking to another court." });
+              return;
+            }
+            const rawTarget = typeof args.targetCourtType === "string" ? args.targetCourtType : "";
+            if (!VALID_COURT_TYPES.has(rawTarget) || rawTarget === "ExistingMatterFiling") {
+              send({
+                ok: false,
+                error: `Invalid targetCourtType "${rawTarget}". Valid targets: SLP, Appeal, WritPetitionSC, WritPetitionPIL, WritPetitionDHC, OriginalApplicationCAT, CustomCourt.`,
+              });
+              return;
+            }
+            const forked = forkProjectToCourt(activeForm.getValues(), rawTarget as ProjectCourtType);
+            if (replaceProject) replaceProject(forked);
+            else {
+              window.dispatchEvent(new CustomEvent("drafto-detach-file-path"));
+              activeForm.reset(forked);
+              window.dispatchEvent(new CustomEvent("drafto-reset-history"));
+            }
+            await new Promise((r) => setTimeout(r, 150));
+            const status = buildStatusSummary(stateRef.current.form.getValues(), "workspace", stateRef.current.readOnly);
+            showToast({
+              title: `Drafto MCP forked draft to ${rawTarget}`,
+              description: "Original file on disk was untouched. Save with Ctrl+S to save this new draft.",
+              duration: 6000,
+            });
+            send({
+              ok: true,
+              data: status,
+              activitySummary: `Forked open matter to ${rawTarget}`,
             });
             return;
           }

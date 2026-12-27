@@ -106,7 +106,7 @@ export function AnnexureDrawer({
 }) {
   const form = useFormContext<DraftoProject>();
   const { toast } = useToast();
-  const { numberMap, prefix } = useAnnexureNumbering();
+  const { numberMap, prefix, formatLabel } = useAnnexureNumbering();
   const [filter, setFilter] = useState<"all" | "missing" | "attached">("all");
   const [query, setQuery] = useState("");
   const [revision, setRevision] = useState(0);
@@ -121,70 +121,90 @@ export function AnnexureDrawer({
     if (!open) return [];
     const proj = form.getValues();
     const ct = proj.courtType || "SLP";
-    const mode = annexureModeOf(proj);
-    const rowsPath =
-      mode === "facts"
-        ? ct === "OriginalApplicationCAT"
-          ? "oa.factsRows"
-          : "wp.factsRows"
-        : "listOfDates";
-    const rows: any[] =
-      rowsPath === "oa.factsRows"
-        ? (proj.oa as any)?.factsRows || []
-        : rowsPath === "wp.factsRows"
-          ? (proj.wp as any)?.factsRows || []
-          : proj.listOfDates || [];
+    const mainSources: Array<{ rowsPath: string; rows: any[]; groupLabel?: string }> = [];
+    if (ct === "ExistingMatterFiling") {
+      const fl: any = (proj as any).filing || {};
+      const ft = fl.filingType || "counterAffidavit";
+      const isReplyOrRejoinder = ft === "counterAffidavit" || ft === "rejoinder";
+      if (!isReplyOrRejoinder || fl.includeStandardBody !== false) {
+        mainSources.push({ rowsPath: "filing.bodyRows", rows: fl.bodyRows || [], groupLabel: isReplyOrRejoinder ? "Standard / Preliminary" : undefined });
+      }
+      if (isReplyOrRejoinder && fl.includeParaWise) {
+        mainSources.push({ rowsPath: "filing.paraWiseRows", rows: fl.paraWiseRows || [], groupLabel: ft === "rejoinder" ? "Para-wise Rejoinder" : "Para-wise Reply" });
+      }
+      if ((ft === "writtenSubmissions" || ft === "additionalAffidavit") && fl.includeListOfDates) {
+        mainSources.push({ rowsPath: "listOfDates", rows: proj.listOfDates || [], groupLabel: "List of Dates" });
+      }
+    } else {
+      const mode = annexureModeOf(proj);
+      const rowsPath =
+        mode === "facts"
+          ? ct === "OriginalApplicationCAT"
+            ? "oa.factsRows"
+            : "wp.factsRows"
+          : "listOfDates";
+      const rows: any[] =
+        rowsPath === "oa.factsRows"
+          ? (proj.oa as any)?.factsRows || []
+          : rowsPath === "wp.factsRows"
+            ? (proj.wp as any)?.factsRows || []
+            : proj.listOfDates || [];
+      mainSources.push({ rowsPath, rows });
+    }
 
-    // 1. Main Petition Annexures — strictly sorted by P/A number
+    // 1. Main Petition / Filing Annexures — strictly sorted by annexure number
     const mainOut: DrawerEntry[] = [];
     let origIdx = 0;
-    rows.forEach((row, rIdx) => {
-      (row?.annexures || []).forEach((a: any, aIdx: number) => {
-        if (!a) return;
-        const num = a.id ? numberMap.get(a.id) : undefined;
-        const label = num !== undefined ? `Annexure ${prefix}-${num}` : `Annexure ${prefix}-?`;
-        const mainInfo = extractFileInfo(a.file, a.filePath);
-        const copyType = a.copyType || "true copy";
-        const needsTypedPdf =
-          copyType === "true and typed copy" || copyType === "true and translated copy";
-        const typedSlotLabel: "Typed" | "Translated" =
-          copyType === "true and translated copy" ? "Translated" : "Typed";
-        const typedInfo = extractFileInfo(a.typedOrTranslatedFile, a.typedOrTranslatedFilePath);
-        const isColly = !!a.isColly;
-        const mainReady = isColly
-          ? mainInfo.hasPdf || (Array.isArray(a.collyDocuments) && a.collyDocuments.some((c: any) => c?.file instanceof File || !!c?.filePath))
-          : mainInfo.hasPdf;
-        const isComplete = mainReady && (!needsTypedPdf || typedInfo.hasPdf);
+    for (const src of mainSources) {
+      src.rows.forEach((row, rIdx) => {
+        (row?.annexures || []).forEach((a: any, aIdx: number) => {
+          if (!a) return;
+          const num = a.id ? numberMap.get(a.id) : undefined;
+          const label = num !== undefined ? formatLabel(num, !!a.isColly) : `Annexure ${prefix}-?`;
+          const mainInfo = extractFileInfo(a.file, a.filePath);
+          const copyType = a.copyType || "true copy";
+          const needsTypedPdf =
+            copyType === "true and typed copy" || copyType === "true and translated copy";
+          const typedSlotLabel: "Typed" | "Translated" =
+            copyType === "true and translated copy" ? "Translated" : "Typed";
+          const typedInfo = extractFileInfo(a.typedOrTranslatedFile, a.typedOrTranslatedFilePath);
+          const isColly = !!a.isColly;
+          const mainReady = isColly
+            ? mainInfo.hasPdf || (Array.isArray(a.collyDocuments) && a.collyDocuments.some((c: any) => c?.file instanceof File || !!c?.filePath))
+            : mainInfo.hasPdf;
+          const isComplete = mainReady && (!needsTypedPdf || typedInfo.hasPdf);
 
-        mainOut.push({
-          category: "main",
-          basePath: `${rowsPath}.${rIdx}.annexures.${aIdx}`,
-          id: a.id || `main-${rIdx}-${aIdx}`,
-          sortOrder: num !== undefined ? num : Number.MAX_SAFE_INTEGER,
-          originalIndex: origIdx++,
-          label,
-          title: (a.title || a.particulars || "").trim() || "(Untitled annexure)",
-          date: (a.date || "").trim(),
-          copyType,
-          file: mainInfo.fileObj,
-          filePath: mainInfo.fPath,
-          hasPdf: mainInfo.hasPdf,
-          fileName: mainInfo.fileName,
-          fileSize: mainInfo.fileSize,
-          needsTypedPdf,
-          typedSlotLabel,
-          typedFile: typedInfo.fileObj,
-          typedFilePath: typedInfo.fPath,
-          hasTypedPdf: typedInfo.hasPdf,
-          typedFileName: typedInfo.fileName,
-          typedFileSize: typedInfo.fileSize,
-          isComplete,
-          isAdditionalDocument: !!a.isAdditionalDocument,
-          isImpugnedOrder: !!a.isImpugnedOrder,
-          isColly,
+          mainOut.push({
+            category: "main",
+            groupLabel: src.groupLabel,
+            basePath: `${src.rowsPath}.${rIdx}.annexures.${aIdx}`,
+            id: a.id || `main-${src.rowsPath}-${rIdx}-${aIdx}`,
+            sortOrder: num !== undefined ? num : Number.MAX_SAFE_INTEGER,
+            originalIndex: origIdx++,
+            label,
+            title: (a.title || a.particulars || "").trim() || "(Untitled annexure)",
+            date: (a.date || "").trim(),
+            copyType,
+            file: mainInfo.fileObj,
+            filePath: mainInfo.fPath,
+            hasPdf: mainInfo.hasPdf,
+            fileName: mainInfo.fileName,
+            fileSize: mainInfo.fileSize,
+            needsTypedPdf,
+            typedSlotLabel,
+            typedFile: typedInfo.fileObj,
+            typedFilePath: typedInfo.fPath,
+            hasTypedPdf: typedInfo.hasPdf,
+            typedFileName: typedInfo.fileName,
+            typedFileSize: typedInfo.fileSize,
+            isComplete,
+            isAdditionalDocument: !!a.isAdditionalDocument,
+            isImpugnedOrder: !!a.isImpugnedOrder,
+            isColly,
+          });
         });
       });
-    });
+    }
 
     mainOut.sort((a, b) => (a.sortOrder - b.sortOrder) || (a.originalIndex - b.originalIndex));
 
@@ -240,11 +260,12 @@ export function AnnexureDrawer({
           });
         });
       });
-    } else if (ct === "WritPetitionDHC") {
+    } else if (ct === "WritPetitionDHC" || ct === "CustomCourt") {
       const customCms: any[] = (proj.wp as any)?.customCms || [];
       let aCounter = 1;
+      const appTag = ct === "CustomCourt" ? "Custom IA" : "Custom CM";
       customCms.forEach((cm, cIdx) => {
-        const groupName = (cm?.title || "").trim() || `Custom CM #${cIdx + 1}`;
+        const groupName = (cm?.title || "").trim() || `${appTag} #${cIdx + 1}`;
         (cm?.grounds || []).forEach((g: any, gIdx: number) => {
           (g?.annexures || []).forEach((a: any, aIdx: number) => {
             pushAppAnnex(
@@ -256,7 +277,7 @@ export function AnnexureDrawer({
           });
         });
       });
-    } else {
+    } else if (ct !== "ExistingMatterFiling") {
       // SC SLP / SC Appeal / SC WP / SC PIL — matches src/lib/actions.ts numbering
       let aCounter = 1;
       const stdIas: any = proj.standardIas || {};
@@ -296,7 +317,7 @@ export function AnnexureDrawer({
     }
 
     return [...mainOut, ...appOut];
-  }, [open, form, numberMap, prefix, revision]);
+  }, [open, form, numberMap, prefix, formatLabel, revision]);
 
   const missingCount = entries.filter((e) => !e.isComplete).length;
   const attachedCount = entries.length - missingCount;

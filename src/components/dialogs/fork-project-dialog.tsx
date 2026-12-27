@@ -19,6 +19,7 @@ import {
   Scale,
   Landmark,
   Building2,
+  Gavel,
   Calendar,
   FileText,
   Users,
@@ -157,8 +158,13 @@ export function ForkProjectDialog({
               {forumGroups.map((group) => (
                 <div key={group.forumId} className="space-y-1.5">
                   <div className="text-[11px] font-bold text-muted-foreground flex items-center gap-1.5 px-0.5">
-                    {group.forumId === "SC" ? <Scale className="h-3.5 w-3.5 text-indigo-500" /> : group.forumId === "DHC" ? <Landmark className="h-3.5 w-3.5 text-teal-500" /> : <Building2 className="h-3.5 w-3.5 text-amber-500" />}
+                    {group.forumId === "SC" ? <Scale className="h-3.5 w-3.5 text-indigo-500" /> : group.forumId === "DHC" ? <Landmark className="h-3.5 w-3.5 text-teal-500" /> : group.forumId === "Custom" ? <Gavel className="h-3.5 w-3.5 text-violet-500" /> : <Building2 className="h-3.5 w-3.5 text-amber-500" />}
                     <span>{group.forumName}</span>
+                    {group.forumId === "Custom" && (
+                      <span className="rounded bg-amber-100 px-1 py-0.5 text-[8.5px] font-bold uppercase tracking-wider text-amber-700 dark:bg-amber-900/40 dark:text-amber-300">
+                        Beta
+                      </span>
+                    )}
                   </div>
                   <div className="grid gap-1.5">
                     {group.options.map((target) => {
@@ -210,8 +216,8 @@ export function ForkProjectDialog({
               <ul className="space-y-1 text-muted-foreground pl-5 list-disc">
                 <li>Your current draft file on disk remains <strong>completely safe and untouched</strong>.</li>
                 <li>A brand new, unsaved draft for the <strong>{targetOption.forumName}</strong> will open.</li>
-                <li>All <strong>List of Dates</strong>, attached PDF files, and <strong>Parties</strong> will be transferred.</li>
-                <li>Court-specific prayers, front matter, and local applications will be freshly initialized for the target court.</li>
+                <li>All <strong>Parties</strong>, <strong>List of Dates</strong>, attached PDFs, <strong>Facts</strong>, <strong>Grounds</strong>, <strong>Reliefs</strong>, <strong>Advocate</strong>, and <strong>Deponent</strong> details will be transferred.</li>
+                <li>Court-specific front matter and local applications will be freshly initialized for the target court.</li>
               </ul>
 
               {sourceForum === "DHC" && (targetForum === "SC" || targetForum === "CAT") && collyCount > 0 && (

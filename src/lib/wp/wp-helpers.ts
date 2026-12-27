@@ -20,6 +20,7 @@ import { format } from "date-fns";
 import { smartTextRun } from "@/lib/docx-helpers";
 import { isHeaderPlural } from "@/lib/party-grammar";
 import type { DraftoProject } from "@/lib/schema";
+import { resolveCourtFormat } from "@/lib/custom-court/court-format";
 import { getWpFiledBySignature, getWpMarginsIn, getWpOutputFormatting, getWpFiledByLeftPct, getWpFiledByLayout, wpFiledByLines, getWpFiledBy, type WpFiledByLayoutItem } from "./wp-settings";
 
 export const NO_BORDERS = {
@@ -84,13 +85,13 @@ const PETITION_LABEL: Record<DraftoProject["caseType"], string> = {
   Criminal: "Criminal",
 };
 
-// The repeated cause title at the top of every WP component.
-//   IN THE HIGH COURT OF DELHI AT NEW DELHI
-//   <Civil|Criminal> Extraordinary Writ Jurisdiction        (italic)
-//   Writ Petition (<Civil|Criminal>) No. _____ of <year>     (bold)
+// The repeated cause title at the top of every WP / Custom Court component.
+//   IN THE HIGH COURT OF DELHI AT NEW DELHI  (or Custom Court name)
+//   <Jurisdiction>                            (italic; OMITTED if blank!)
+//   <Document Type> No. _____ of <year>       (bold)
 export function createWpHeader(
   caseType: DraftoProject["caseType"],
-  opts?: { cm?: boolean; size?: number },
+  opts?: { cm?: boolean; size?: number; project?: Partial<DraftoProject> },
 ) {
   const year = new Date().getFullYear();
   const label = PETITION_LABEL[caseType];
@@ -102,6 +103,28 @@ export function createWpHeader(
     spacing: { line: 240, after: 240 },
     children: [smartTextRun({ text, bold: !italics, italics, size: headerSize })],
   });
+
+  if (opts?.project?.courtType === "CustomCourt") {
+    const fmt = resolveCourtFormat(opts.project);
+    const lines: Paragraph[] = [];
+    if (fmt.courtHeaderLine) {
+      lines.push(centerBold(fmt.courtHeaderLine));
+    }
+    // Omitted completely when the user leaves Jurisdiction blank!
+    if (fmt.jurisdiction) {
+      lines.push(centerBold(fmt.jurisdiction, true));
+    }
+    if (opts?.cm) {
+      lines.push(
+        centerBold(`${fmt.appNoPrefix} No. _____ of ${year}`),
+        new Paragraph({ alignment: AlignmentType.CENTER, spacing: { line: 240, after: 240 }, children: [smartTextRun({ text: "in", italics: true, size: headerSize })] }),
+        centerBold(fmt.caseNumberLine),
+      );
+    } else {
+      lines.push(centerBold(fmt.caseNumberLine));
+    }
+    return lines;
+  }
 
   const lines: Paragraph[] = [
     centerBold("IN THE HIGH COURT OF DELHI AT NEW DELHI"),
@@ -136,8 +159,17 @@ export function createSalutation(lines: string[]): Paragraph[] {
 }
 
 // "IN THE MATTER OF:" + petitioner / Versus / respondent block.
-export function createWpPartiesHeader(petHeader: string, resHeader: string, o?: { size?: number }) {
+export function createWpPartiesHeader(
+  petHeader: string,
+  resHeader: string,
+  o?: { size?: number; project?: Partial<DraftoProject>; party1?: string; party1Plural?: string; party2?: string; party2Plural?: string }
+) {
   const sz = o?.size ? { size: o.size } : {};
+  const fmt = o?.project?.courtType === "CustomCourt" ? resolveCourtFormat(o.project) : null;
+  const p1Sing = o?.party1 || fmt?.party1 || "Petitioner";
+  const p1Plur = o?.party1Plural || fmt?.party1Plural || "Petitioners";
+  const p2Sing = o?.party2 || fmt?.party2 || "Respondent";
+  const p2Plur = o?.party2Plural || fmt?.party2Plural || "Respondents";
   return [
     new Paragraph({ alignment: AlignmentType.JUSTIFIED, children: [smartTextRun({ text: "IN THE MATTER OF:", ...sz })] }),
     new Table({
@@ -148,7 +180,7 @@ export function createWpPartiesHeader(petHeader: string, resHeader: string, o?: 
         new TableRow({
           children: [
             new TableCell({ children: [new Paragraph({ children: [smartTextRun({ text: petHeader, ...sz })] })], borders: NO_BORDERS, verticalAlign: VerticalAlign.CENTER }),
-            new TableCell({ children: [new Paragraph({ alignment: AlignmentType.RIGHT, children: [smartTextRun({ text: isHeaderPlural(petHeader) ? "…Petitioners" : "…Petitioner", ...sz })] })], borders: NO_BORDERS, verticalAlign: VerticalAlign.CENTER }),
+            new TableCell({ children: [new Paragraph({ alignment: AlignmentType.RIGHT, children: [smartTextRun({ text: isHeaderPlural(petHeader) ? `…${p1Plur}` : `…${p1Sing}`, ...sz })] })], borders: NO_BORDERS, verticalAlign: VerticalAlign.CENTER }),
           ],
         }),
         new TableRow({
@@ -159,7 +191,7 @@ export function createWpPartiesHeader(petHeader: string, resHeader: string, o?: 
         new TableRow({
           children: [
             new TableCell({ children: [new Paragraph({ children: [smartTextRun({ text: resHeader, ...sz })] })], borders: NO_BORDERS, verticalAlign: VerticalAlign.CENTER }),
-            new TableCell({ children: [new Paragraph({ alignment: AlignmentType.RIGHT, children: [smartTextRun({ text: isHeaderPlural(resHeader) ? "…Respondents" : "…Respondent", ...sz })] })], borders: NO_BORDERS, verticalAlign: VerticalAlign.CENTER }),
+            new TableCell({ children: [new Paragraph({ alignment: AlignmentType.RIGHT, children: [smartTextRun({ text: isHeaderPlural(resHeader) ? `…${p2Plur}` : `…${p2Sing}`, ...sz })] })], borders: NO_BORDERS, verticalAlign: VerticalAlign.CENTER }),
           ],
         }),
       ],
@@ -286,7 +318,10 @@ export function createWpFiledBy(
   }
 
   const petCount = (project.petitioners || []).filter((p) => p?.name?.trim()).length;
-  const petSignLabel = petCount > 1 ? "PETITIONERS" : "PETITIONER";
+  const fmt = project?.courtType === "CustomCourt" ? resolveCourtFormat(project) : null;
+  const petSignLabel = fmt
+    ? (petCount > 1 ? fmt.party1Plural : fmt.party1).toUpperCase()
+    : (petCount > 1 ? "PETITIONERS" : "PETITIONER");
 
   // Petitioner signature (uploaded per-project in Preliminary → Deponent) sits
   // directly above "PETITIONER / THROUGH" on Index, Memo of Parties, and Writ Petition.
@@ -377,8 +412,15 @@ export function createWpFiledBy(
 }
 
 // Position label for a party in the Memo of Parties.
-export function partyPosition(role: "Petitioner" | "Respondent", index: number, total: number, isProforma?: boolean): string {
-  const label = role === "Respondent" && isProforma ? "Proforma Respondent" : role;
+export function partyPosition(
+  role: "Petitioner" | "Respondent",
+  index: number,
+  total: number,
+  isProforma?: boolean,
+  customLabel?: string
+): string {
+  const base = customLabel?.trim() || role;
+  const label = role === "Respondent" && isProforma ? `Proforma ${base}` : base;
   if (total <= 1) return `…${label}`;
   return `…${label} No. ${index + 1}`;
 }

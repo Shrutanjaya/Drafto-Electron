@@ -221,3 +221,64 @@ export const OA_MASTER_INSTRUCTIONS = `MASTER INSTRUCTIONS — read carefully an
 ## Completeness
 - Complete the task fully; never deliver a partial draft asking the user to finish it. Read all the relevant source material.
 - Where a detail genuinely is not determinable, make the most reasonable assumption, fill the field, and note the assumption in your one-line message.`;
+
+// ─────────────────────────────────────────────────────────────────────────────
+// MASTER INSTRUCTIONS — Custom Court & Document Type (.custom).
+// ─────────────────────────────────────────────────────────────────────────────
+
+export const CUSTOM_COURT_MASTER_INSTRUCTIONS = `MASTER INSTRUCTIONS — read carefully and always follow.
+
+## What you are drafting
+- This project is a **Custom Court / Petition** draft (.custom) — any Indian High Court, Tribunal (NCLT, NCLAT, DRT, NGT, ITAT), Consumer Commission (NCDRC/SCDRC/DCDRC), Statutory Authority, Ombudsman, or Arbitral Tribunal.
+- Drafto uses the clean Writ-Petition-style layout WITHOUT Delhi High Court Index Disclosures, and adapts every court header, salutation, forum noun, party designation, annexure series, and application label to what is configured in \`customCourt.*\`.
+
+## Configure \`customCourt.*\` accurately
+- Always populate \`customCourt.courtName\` and \`customCourt.documentType\` (and \`customCourt.provisionSubtitle\` if a statutory provision applies).
+- **Jurisdiction line (\`customCourt.jurisdiction\`):** ONLY fill when that forum uses a jurisdiction subtitle (e.g. a High Court's "Civil Extraordinary Writ Jurisdiction"). Leave it BLANK for tribunals, arbitral tribunals, or forums that do not print a jurisdiction line — Drafto omits it cleanly when blank.
+- Match \`customCourt.salutationHonorific\` ("Hon'ble" vs "Ld."), \`customCourt.forumNoun\` ("Court", "Tribunal", "Commission", "Authority", "Ombudsman", "Arbitral Tribunal"), \`customCourt.petitionerNoun\` ("Petitioner", "Appellant", "Applicant", "Complainant", "Claimant"), \`customCourt.respondentNoun\` ("Respondent", "Opposite Party", "Defendant"), \`customCourt.annexureSeries\` ("P", "A", "numeric", "alpha", "custom"), and \`customCourt.applicationTerm\` ("IA", "CM", "MA", "custom") to the target forum's real practice.
+- In drafted prose, ALWAYS address the forum using the configured salutation + forum noun (e.g. "this Ld. Tribunal", "this Hon'ble Commission", "this Ld. Arbitral Tribunal") and refer to the parties by their configured designations (e.g. Complainant / Opposite Party, Claimant / Respondent).
+
+## Structure, Formatting & Annexures
+- Fill \`synopsis\`, \`listOfDates\` (or \`wp.factsRows\` when \`wp.annexureMode === "facts"\`), \`grounds\` (no manual numbering; supports heading rows with \`isHeading: true\`), \`wp.reliefs\` (no manual numbering; last item is the residuary prayer adapted to the forum noun), and optional applications in \`wp.cms.*\` / \`wp.customCms\`.
+- Use HTML tags (<b>, <i>, <b><i> for case names/citations) in rich-text fields; plain text only in names, dates, addresses, and titles.
+- Put annexure descriptions inside each row's \`annexures\` array — never describe annexures manually as standalone prose in the List of Dates. Reference existing annexures in prose using inline badges \`<span data-annexure-id="<id>">Annexure ...</span>\` where available.
+- Never touch \`wp.advocate.*\` unless explicitly asked.`;
+
+// ─────────────────────────────────────────────────────────────────────────────
+// MASTER INSTRUCTIONS — Subsequent Filings in an Existing Matter (.filing).
+// ─────────────────────────────────────────────────────────────────────────────
+
+export const FILING_MASTER_INSTRUCTIONS = `MASTER INSTRUCTIONS — read carefully and always follow.
+
+## What you are drafting
+- This project is a **Subsequent Filing in an Existing Matter** (.filing). It supports 5 document types controlled by \`filing.filingType\`:
+  1. **ia** — IA / CM / MA (Application with accompanying Affidavit). Always includes Prayers; Court Fee defaults ON (can be toggled off if exempt).
+  2. **counterAffidavit** — Sworn Counter-Affidavit / Reply on behalf of Respondent(s). Supports \`filing.includeStandardBody\` (Preliminary Submissions / Objections) and/or \`filing.includeParaWise\` (Para-wise Reply).
+  3. **rejoinder** — Sworn Rejoinder Affidavit on behalf of Petitioner/Appellant/Applicant. Supports \`filing.includeStandardBody\` and/or \`filing.includeParaWise\` (Para-wise Rejoinder).
+  4. **additionalAffidavit** — Sworn Additional Affidavit placing subsequent facts/documents on record. Optional \`filing.includeListOfDates\`.
+  5. **writtenSubmissions** — Structured Written Submissions signed by counsel (NO Affidavit / Verification). Supports optional \`filing.includeListOfDates\` and \`filing.includeAuthorities\` (Compilation of Authorities).
+
+## Prayers & Court Fee — CRITICAL DEFAULTS
+- In Indian court practice, **Counter-Affidavits, Rejoinders, Additional Affidavits, and Written Submissions normally do NOT carry Prayers or Court Fees**.
+- Drafto therefore defaults \`filing.includePrayers = false\` and \`filing.includeCourtFee = false\` for those 4 types (and \`true\` for \`ia\`).
+- Do NOT set \`filing.includePrayers: true\` or populate \`filing.prayers\` for a Counter-Affidavit, Rejoinder, Additional Affidavit, or Written Submissions UNLESS the user asks for prayers (or the pleading specifically requires a prayer clause).
+- Similarly, leave \`filing.includeCourtFee: false\` for non-IA filings unless the user explicitly asks to include a Court Fee slot.
+
+## Para-wise Reply / Para-wise Rejoinder
+- When drafting a Counter-Affidavit or Rejoinder:
+  - Put preliminary objections / overall submissions in \`filing.bodyRows\` (\`event\` HTML + optional \`isHeading: true\` headings + inline \`annexures\`).
+  - Put paragraph-by-paragraph responses in \`filing.paraWiseRows\`, with the target paragraph reference in \`date\` (e.g. "Para 1", "Paras 2-4", "Ground A") and the response in \`event\` (HTML + inline \`annexures\`).
+  - If the user asks for ONLY a standard reply (no para-wise), set \`filing.includeStandardBody: true\` and \`filing.includeParaWise: false\`. If ONLY para-wise, set \`filing.includeStandardBody: false\` and \`filing.includeParaWise: true\`.
+
+## Annexure Numbering Conventions
+- All active annexure-bearing tables (\`filing.bodyRows\` -> \`filing.paraWiseRows\` -> \`listOfDates\`) share ONE unbroken annexure sequence.
+- Sole Respondent: \`filing.annexureSeries = "R"\` (Annexure R-1, R-2).
+- Multi-respondent specific respondent (e.g. Respondent No. 2): \`filing.filingPartyMode = "specific"\`, \`filing.filingPartyNumber = 2\`, \`filing.annexureSeries = "R-num"\`, \`filing.annexureRespondentNo = 2\` (Annexure R2-1, R2-2).
+- Rejoinder: \`"RJ"\` (Annexure RJ-1) or continuing the main petition's series via \`filing.annexureStartNumber\`.
+- IA: \`"A"\` (Annexure A-1, A-2).
+- Any annexure marked \`copyType: "true and translated copy"\` automatically triggers an accompanying Application for Exemption from Official Translation.
+
+## Formatting
+- Use HTML tags (<b>, <i>, <b><i> for case names/citations) in rich-text fields (\`event\`, \`particulars\`). Plain text only in \`date\` (Para Ref), titles, citations, party names, and case numbers.
+- Do not manually number paragraphs in \`bodyRows\`, \`paraWiseRows\`, or \`prayers\` — Drafto numbers them automatically in DOCX & PDF.
+- Never invent facts, dates, case numbers, or party names.`;

@@ -793,11 +793,18 @@ export const FIELD_CATALOG: CatalogEntry[] = [...BASE_CATALOG, ...CHECKLIST_ENTR
 // Settings-driven "Filed by" block (like the AoR fields) and file attachments
 // stay out of reach.
 
-export type DraftMode = "SLP" | "WritPetitionDHC" | "OriginalApplicationCAT";
+export type DraftMode =
+  | "SLP"
+  | "WritPetitionDHC"
+  | "OriginalApplicationCAT"
+  | "CustomCourt"
+  | "ExistingMatterFiling";
 
 export function draftModeFor(courtType?: string): DraftMode {
   if (courtType === "WritPetitionDHC") return "WritPetitionDHC";
   if (courtType === "OriginalApplicationCAT") return "OriginalApplicationCAT";
+  if (courtType === "CustomCourt") return "CustomCourt";
+  if (courtType === "ExistingMatterFiling") return "ExistingMatterFiling";
   return "SLP";
 }
 
@@ -1413,17 +1420,519 @@ export const OA_FIELD_CATALOG: CatalogEntry[] = [
   },
 ];
 
+// ── Custom Court / Petition catalog ──────────────────────────────────────────
+// Uses the WP layout without Delhi HC Index Disclosures, adds full `customCourt.*`
+// configuration (court name, optional jurisdiction, document type, salutation,
+// forum/party nouns, annexure series, application term), and allows free-text
+// `deponent.role` for any party/authorised-signatory designation.
+
+const CUSTOM_COURT_ONLY_ENTRIES: CatalogEntry[] = [
+  {
+    path: "customCourt.courtName",
+    tab: "Preliminary",
+    label: "Court / Forum Name",
+    description: "Exact court, tribunal, commission, authority, or arbitral forum name printed in the header (e.g. \"High Court of Judicature at Bombay\", \"National Company Law Tribunal, Principal Bench, New Delhi\").",
+    isList: false,
+    kind: "text",
+  },
+  {
+    path: "customCourt.jurisdiction",
+    tab: "Preliminary",
+    label: "Jurisdiction Line (optional)",
+    description: "Optional jurisdiction subtitle (e.g. \"Civil Extraordinary Writ Jurisdiction\"). Leave empty to OMIT the jurisdiction line completely from headers.",
+    isList: false,
+    kind: "text",
+  },
+  {
+    path: "customCourt.documentType",
+    tab: "Preliminary",
+    label: "Petition / Document Type",
+    description: "Document type name (e.g. \"Writ Petition (Civil)\", \"Company Petition (IB)\", \"Consumer Complaint\", \"Statement of Claim\").",
+    isList: false,
+    kind: "text",
+  },
+  {
+    path: "customCourt.provisionSubtitle",
+    tab: "Preliminary",
+    label: "Statutory Provision Subtitle (optional)",
+    description: "Optional statutory provision shown below the petition title (e.g. \"Under Section 9 of the Insolvency and Bankruptcy Code, 2016\").",
+    isList: false,
+    kind: "text",
+  },
+  {
+    path: "customCourt.caseNumberPlaceholder",
+    tab: "Preliminary",
+    label: "Case Number Format (optional)",
+    description: "Optional custom case number format (e.g. \"C.C. No. ______ of 2026\"). Leave blank for auto \"<DOCUMENT TYPE> NO. ______ OF <YEAR>\".",
+    isList: false,
+    kind: "text",
+  },
+  {
+    path: "customCourt.salutationHonorific",
+    tab: "Preliminary",
+    label: "Court Salutation Honorific",
+    description: "Honorific used before the forum noun (\"Hon'ble\", \"Ld.\", or \"custom\").",
+    isList: false,
+    kind: "enum",
+    enumValues: ["Hon'ble", "Ld.", "custom"],
+  },
+  {
+    path: "customCourt.salutationHonorificCustom",
+    tab: "Preliminary",
+    label: "Custom Salutation Honorific",
+    description: "Used when salutationHonorific is \"custom\".",
+    isList: false,
+    kind: "text",
+  },
+  {
+    path: "customCourt.forumNoun",
+    tab: "Preliminary",
+    label: "Forum Noun",
+    description: "Noun used throughout pleadings & prayers (e.g. \"Court\", \"Tribunal\", \"Commission\", \"Authority\", \"Ombudsman\", \"Bench\", \"Arbitral Tribunal\", or \"custom\").",
+    isList: false,
+    kind: "enum",
+    enumValues: ["Court", "Tribunal", "Commission", "Authority", "Ombudsman", "Bench", "Arbitral Tribunal", "custom"],
+  },
+  {
+    path: "customCourt.forumNounCustom",
+    tab: "Preliminary",
+    label: "Custom Forum Noun",
+    description: "Used when forumNoun is \"custom\".",
+    isList: false,
+    kind: "text",
+  },
+  {
+    path: "customCourt.petitionerNoun",
+    tab: "Preliminary",
+    label: "Side 1 Designation (Filing Party)",
+    description: "Party 1 noun (\"Petitioner\", \"Appellant\", \"Applicant\", \"Plaintiff\", \"Complainant\", \"Claimant\", or \"custom\").",
+    isList: false,
+    kind: "enum",
+    enumValues: ["Petitioner", "Appellant", "Applicant", "Plaintiff", "Complainant", "Claimant", "custom"],
+  },
+  {
+    path: "customCourt.petitionerNounCustom",
+    tab: "Preliminary",
+    label: "Custom Side 1 Designation",
+    description: "Used when petitionerNoun is \"custom\".",
+    isList: false,
+    kind: "text",
+  },
+  {
+    path: "customCourt.respondentNoun",
+    tab: "Preliminary",
+    label: "Side 2 Designation (Opposing Party)",
+    description: "Party 2 noun (\"Respondent\", \"Defendant\", \"Opposite Party\", \"Non-Applicant\", or \"custom\").",
+    isList: false,
+    kind: "enum",
+    enumValues: ["Respondent", "Defendant", "Opposite Party", "Non-Applicant", "custom"],
+  },
+  {
+    path: "customCourt.respondentNounCustom",
+    tab: "Preliminary",
+    label: "Custom Side 2 Designation",
+    description: "Used when respondentNoun is \"custom\".",
+    isList: false,
+    kind: "text",
+  },
+  {
+    path: "customCourt.annexureSeries",
+    tab: "Preliminary",
+    label: "Annexure Series Style",
+    description: "How annexures are labelled across the draft: P (P-1), A (A-1), R (R-1), R-num, RJ, numeric (Annexure-1), alpha (Annexure-A), or custom.",
+    isList: false,
+    kind: "enum",
+    enumValues: ["P", "A", "R", "R-num", "RJ", "numeric", "alpha", "custom"],
+  },
+  {
+    path: "customCourt.annexureCustomPrefix",
+    tab: "Preliminary",
+    label: "Custom Annexure Prefix",
+    description: "Used when annexureSeries is \"custom\" (e.g. \"C\", \"Ex. CW-1/\").",
+    isList: false,
+    kind: "text",
+  },
+  {
+    path: "customCourt.applicationTerm",
+    tab: "Preliminary",
+    label: "Application Short Term",
+    description: "Short term for interim applications: \"IA\" (default), \"CM\", \"MA\", or \"custom\".",
+    isList: false,
+    kind: "enum",
+    enumValues: ["IA", "CM", "MA", "custom"],
+  },
+  {
+    path: "customCourt.applicationTermCustom",
+    tab: "Preliminary",
+    label: "Custom Application Term",
+    description: "Used when applicationTerm is \"custom\" (e.g. \"Misc. Appl.\").",
+    isList: false,
+    kind: "text",
+  },
+  {
+    path: "customCourt.includeNoticeOfMotion",
+    tab: "Preliminary",
+    label: "Include Notice of Motion",
+    description: "Include a Notice of Motion front-matter document (default false for Custom Court).",
+    isList: false,
+    kind: "boolean",
+  },
+  {
+    path: "customCourt.includeUrgencyApplication",
+    tab: "Preliminary",
+    label: "Include Urgency Application",
+    description: "Include an Urgency Application front-matter document (default false for Custom Court).",
+    isList: false,
+    kind: "boolean",
+  },
+  {
+    path: "customCourt.includeSalutationBlock",
+    tab: "Preliminary",
+    label: "Include Salutation Block",
+    description: "Print a formal \"To The Hon'ble...\" salutation block inside the petition (default false).",
+    isList: false,
+    kind: "boolean",
+  },
+  {
+    path: "customCourt.salutationLines",
+    tab: "Preliminary",
+    label: "Salutation Block Lines",
+    description: "Multi-line salutation text (newline-separated) printed when includeSalutationBlock is true.",
+    isList: false,
+    kind: "longtext",
+  },
+];
+
+export const CUSTOM_COURT_FIELD_CATALOG: CatalogEntry[] = [
+  ...CUSTOM_COURT_ONLY_ENTRIES,
+  ...WP_FIELD_CATALOG.filter(
+    (e) =>
+      !e.path.startsWith("wp.indexDisclosures.") &&
+      e.path !== "wp.articleBasis"
+  ).map((e) =>
+    e.path === "deponent.role"
+      ? {
+          ...e,
+          kind: "text" as const,
+          enumValues: undefined,
+          description: "Deponent capacity / designation (free text, e.g. \"Petitioner\", \"Claimant\", \"Authorised Signatory\").",
+        }
+      : e
+  ),
+];
+
+// ── Existing-Matter Filing catalog ───────────────────────────────────────────
+// Covers IA/CM/MA, Counter-Affidavit, Rejoinder, Additional Affidavit, and
+// Written Submissions across SC, Delhi HC, CAT, and any Custom Court.
+
+const FILING_ANNEXURE_FIELDS: LeafField[] = [
+  { key: "title", label: "Annexure description/title", kind: "longtext" },
+  { key: "date", label: "Annexure date (free text, e.g. 12.03.2025)", kind: "text" },
+  {
+    key: "copyType",
+    label: "Copy type",
+    kind: "enum",
+    enumValues: ["true copy", "typed copy", "true and typed copy", "translated copy", "true and translated copy"],
+  },
+  { key: "customText", label: "Extra custom text (optional)", kind: "longtext" },
+  { key: "isColly", label: "Colly annexure", kind: "boolean" },
+  {
+    key: "collyDocuments",
+    label: "Constituent documents of a Colly annexure",
+    kind: "longtext",
+    itemFields: [
+      { key: "title", label: "Document title", kind: "text" },
+      { key: "date", label: "Document date", kind: "text" },
+    ],
+  },
+];
+
+export const FILING_FIELD_CATALOG: CatalogEntry[] = [
+  // ── Case & Parties tab ──
+  {
+    path: "filing.filingType",
+    tab: "Case & Parties",
+    label: "Filing Type",
+    description: "Type of subsequent filing: ia (IA/CM/MA), counterAffidavit, rejoinder, additionalAffidavit, or writtenSubmissions.",
+    isList: false,
+    kind: "enum",
+    enumValues: ["ia", "counterAffidavit", "rejoinder", "additionalAffidavit", "writtenSubmissions"],
+  },
+  {
+    path: "filing.forumPreset",
+    tab: "Case & Parties",
+    label: "Court / Forum Preset",
+    description: "SC (Supreme Court), DHC (Delhi High Court), CAT, or Custom.",
+    isList: false,
+    kind: "enum",
+    enumValues: ["SC", "DHC", "CAT", "Custom"],
+  },
+  {
+    path: "caseType",
+    tab: "Case & Parties",
+    label: "Case Type",
+    description: "Civil or Criminal (controls default SC/DHC jurisdiction line when mainCaseJurisdiction is blank).",
+    isList: false,
+    kind: "enum",
+    enumValues: ["Civil", "Criminal"],
+  },
+  {
+    path: "filing.mainCaseNumber",
+    tab: "Case & Parties",
+    label: "Existing Main Case Number",
+    description: "Exact pending case number (e.g. \"SLP (C) No. 12345 of 2026\", \"W.P. (C) No. 4567/2026\", \"O.A. No. 999 of 2026\").",
+    isList: false,
+    kind: "text",
+  },
+  {
+    path: "filing.mainCaseJurisdiction",
+    tab: "Case & Parties",
+    label: "Jurisdiction Line (optional)",
+    description: "Jurisdiction line printed below the court name. Leave blank to auto-derive for SC/DHC, or omit completely for CAT/Custom.",
+    isList: false,
+    kind: "text",
+  },
+  {
+    path: "filing.mainCourtName",
+    tab: "Case & Parties",
+    label: "Custom Court / CAT Bench Name",
+    description: "Court/Tribunal name when forumPreset is Custom or CAT.",
+    isList: false,
+    kind: "text",
+  },
+  {
+    path: "filing.mainDocumentType",
+    tab: "Case & Parties",
+    label: "Main Case Document Type",
+    description: "Short name of the main proceeding referenced inside boilerplate (e.g. \"Special Leave Petition\", \"Writ Petition\", \"Original Application\", \"Civil Appeal\").",
+    isList: false,
+    kind: "text",
+  },
+  {
+    path: "filing.filingSide",
+    tab: "Case & Parties",
+    label: "Filed on Behalf Of (Side)",
+    description: "Which side is filing: \"petitioner\" or \"respondent\".",
+    isList: false,
+    kind: "enum",
+    enumValues: ["petitioner", "respondent"],
+  },
+  {
+    path: "filing.filingPartyMode",
+    tab: "Case & Parties",
+    label: "Filing Party Scope",
+    description: "\"sole\" (Sole Respondent / Petitioner), \"all\" (All Respondents / Petitioners), \"specific\" (e.g. Respondent No. 2 — set filingPartyNumber), or \"custom\".",
+    isList: false,
+    kind: "enum",
+    enumValues: ["sole", "all", "specific", "custom"],
+  },
+  {
+    path: "filing.filingPartyNumber",
+    tab: "Case & Parties",
+    label: "Specific Party Number",
+    description: "1-based party number when filingPartyMode is \"specific\" (e.g. 2 for Respondent No. 2).",
+    isList: false,
+    kind: "number",
+  },
+  {
+    path: "filing.filingPartyCustomLabel",
+    tab: "Case & Parties",
+    label: "Custom Filing Party Label",
+    description: "Used when filingPartyMode is \"custom\" (e.g. \"Respondent Nos. 2 & 3\" or \"Intervenor\").",
+    isList: false,
+    kind: "text",
+  },
+  {
+    path: "filing.replyingToLabel",
+    tab: "Case & Parties",
+    label: "Replying to (Rejoinder only, optional)",
+    description: "Identifies whose Counter-Affidavit is being answered in a Rejoinder (e.g. \"Respondent No. 1 (Union of India)\").",
+    isList: false,
+    kind: "text",
+  },
+  {
+    path: "filing.shortCausePetitionerSuffix",
+    tab: "Case & Parties",
+    label: "Short Cause-Title Suffix (Side 1)",
+    description: "Optional \"& Anr.\" or \"& Ors.\" when only the first party is entered.",
+    isList: false,
+    kind: "enum",
+    enumValues: ["", "& Anr.", "& Ors."],
+  },
+  {
+    path: "filing.shortCauseRespondentSuffix",
+    tab: "Case & Parties",
+    label: "Short Cause-Title Suffix (Side 2)",
+    description: "Optional \"& Anr.\" or \"& Ors.\" when only the first opposing party is entered.",
+    isList: false,
+    kind: "enum",
+    enumValues: ["", "& Anr.", "& Ors."],
+  },
+  {
+    path: "filing.salutationHonorific",
+    tab: "Case & Parties",
+    label: "Court Salutation Honorific (Custom forum)",
+    description: "\"Hon'ble\", \"Ld.\", or \"custom\".",
+    isList: false,
+    kind: "enum",
+    enumValues: ["Hon'ble", "Ld.", "custom"],
+  },
+  { path: "filing.salutationHonorificCustom", tab: "Case & Parties", label: "Custom Salutation Honorific", description: "", isList: false, kind: "text" },
+  {
+    path: "filing.forumNoun",
+    tab: "Case & Parties",
+    label: "Forum Noun (Custom forum)",
+    description: "\"Court\", \"Tribunal\", \"Commission\", \"Authority\", \"Ombudsman\", \"Bench\", \"Arbitral Tribunal\", or \"custom\".",
+    isList: false,
+    kind: "enum",
+    enumValues: ["Court", "Tribunal", "Commission", "Authority", "Ombudsman", "Bench", "Arbitral Tribunal", "custom"],
+  },
+  { path: "filing.forumNounCustom", tab: "Case & Parties", label: "Custom Forum Noun", description: "", isList: false, kind: "text" },
+  { path: "filing.petitionerNoun", tab: "Case & Parties", label: "Side 1 Noun", description: "e.g. Petitioner, Appellant, Applicant, Claimant.", isList: false, kind: "text" },
+  { path: "filing.respondentNoun", tab: "Case & Parties", label: "Side 2 Noun", description: "e.g. Respondent, Opposite Party, Defendant.", isList: false, kind: "text" },
+  {
+    path: "filing.annexureSeries",
+    tab: "Case & Parties",
+    label: "Annexure Series",
+    description: "R (sole Respondent: R-1), R-num (specific Respondent: R2-1 — set annexureRespondentNo), RJ (Rejoinder), A (IA / CAT / Appeal), P (SLP / WP), numeric, alpha, or custom.",
+    isList: false,
+    kind: "enum",
+    enumValues: ["P", "A", "R", "R-num", "RJ", "numeric", "alpha", "custom"],
+  },
+  { path: "filing.annexureRespondentNo", tab: "Case & Parties", label: "Annexure Respondent No. (for R-num)", description: "e.g. 2 produces Annexure R2-1, R2-2.", isList: false, kind: "number" },
+  { path: "filing.annexureCustomPrefix", tab: "Case & Parties", label: "Custom Annexure Prefix", description: "", isList: false, kind: "text" },
+  { path: "filing.annexureStartNumber", tab: "Case & Parties", label: "Starting Annexure Number", description: "1-based start number (e.g. 46 to continue from Annexure A-46).", isList: false, kind: "number" },
+  { path: "filing.annexureSeriesManuallySet", tab: "Case & Parties", label: "Lock Annexure Series", description: "Set true to prevent side switches from overwriting your chosen annexureSeries.", isList: false, kind: "boolean" },
+  {
+    path: "filing.applicationTerm",
+    tab: "Case & Parties",
+    label: "Application Short Term (for IA / OT IA)",
+    description: "\"IA\" (SC / Custom), \"CM\" (DHC), \"MA\" (CAT), or \"custom\".",
+    isList: false,
+    kind: "enum",
+    enumValues: ["IA", "CM", "MA", "custom"],
+  },
+  { path: "filing.applicationTermCustom", tab: "Case & Parties", label: "Custom Application Term", description: "", isList: false, kind: "text" },
+  { path: "filing.includeStandardBody", tab: "Case & Parties", label: "Include Standard / Preliminary Submissions", description: "For Counter-Affidavit and Rejoinder (default true).", isList: false, kind: "boolean" },
+  { path: "filing.includeParaWise", tab: "Case & Parties", label: "Include Para-wise Reply / Rejoinder", description: "For Counter-Affidavit and Rejoinder.", isList: false, kind: "boolean" },
+  {
+    path: "filing.includePrayers",
+    tab: "Case & Parties",
+    label: "Include Prayers Section",
+    description: "Always true for IA. Defaults to FALSE for Counter-Affidavit, Rejoinder, Additional Affidavit, and Written Submissions — set true ONLY if prayers are needed.",
+    isList: false,
+    kind: "boolean",
+  },
+  { path: "filing.includeListOfDates", tab: "Case & Parties", label: "Include List of Dates", description: "Optional for Additional Affidavit and Written Submissions (default false).", isList: false, kind: "boolean" },
+  { path: "filing.includeAuthorities", tab: "Case & Parties", label: "Include Compilation of Authorities", description: "Optional for Written Submissions (default false).", isList: false, kind: "boolean" },
+  { path: "filing.includeVakalatnama", tab: "Case & Parties", label: "Include Vakalatnama", description: "Include Vakalatnama in Index and PDF Paperbook (e.g. Respondent entering appearance).", isList: false, kind: "boolean" },
+  {
+    path: "filing.includeCourtFee",
+    tab: "Case & Parties",
+    label: "Include Court Fee",
+    description: "Defaults to TRUE for IA and FALSE for Counter-Affidavit, Rejoinder, Additional Affidavit, and Written Submissions.",
+    isList: false,
+    kind: "boolean",
+  },
+  { path: "petitioners", tab: "Case & Parties", label: "Petitioners / Side 1 Parties", description: "Main case Side 1 parties.", isList: true, itemFields: WP_PARTY_FIELDS },
+  { path: "respondents", tab: "Case & Parties", label: "Respondents / Side 2 Parties", description: "Main case Side 2 parties.", isList: true, itemFields: WP_PARTY_FIELDS },
+  { path: "advocate.filingPlace", tab: "Case & Parties", label: "Filing Place", description: "Usually New Delhi.", isList: false, kind: "text" },
+  { path: "advocate.filingDate", tab: "Case & Parties", label: "Filing Date (ISO yyyy-mm-dd)", description: "", isList: false, kind: "date" },
+  { path: "deponent.name", tab: "Case & Parties", label: "Deponent Name", description: "Person swearing the Affidavit (not used for Written Submissions).", isList: false, kind: "text" },
+  { path: "deponent.fatherName", tab: "Case & Parties", label: "Deponent Father's / Spouse's Name", description: "", isList: false, kind: "text" },
+  { path: "deponent.age", tab: "Case & Parties", label: "Deponent Age", description: "", isList: false, kind: "text" },
+  { path: "deponent.address", tab: "Case & Parties", label: "Deponent Address", description: "", isList: false, kind: "longtext" },
+  { path: "deponent.location", tab: "Case & Parties", label: "Deponent Presently At (optional)", description: "", isList: false, kind: "text" },
+  { path: "deponent.relationship", tab: "Case & Parties", label: "Deponent Relationship", description: "", isList: false, kind: "enum", enumValues: ["son of", "daughter of", "wife of", "husband of"] },
+  { path: "deponent.role", tab: "Case & Parties", label: "Deponent Capacity / Designation", description: "Free text capacity, e.g. \"Respondent No. 1\", \"Authorised Signatory\", \"Under Secretary\".", isList: false, kind: "text" },
+  { path: "vakalatnamaWithBoardResolution", tab: "Case & Parties", label: "Vakalatnama includes Board Resolution", description: "", isList: false, kind: "boolean" },
+  { path: "vakalatnamaWithAuthorityLetter", tab: "Case & Parties", label: "Vakalatnama includes Authority Letter", description: "", isList: false, kind: "boolean" },
+
+  // ── Draft tab ──
+  { path: "filing.iaTitle", tab: "Draft", label: "IA / CM / MA Title", description: "Application title (only when filingType === 'ia').", isList: false, kind: "text" },
+  { path: "filing.iaProvision", tab: "Draft", label: "IA Statutory Provision (optional)", description: "e.g. \"Section 151 CPC\" or \"Order LV Rule 6 SCR\".", isList: false, kind: "text" },
+  { path: "filing.iaPara1Custom", tab: "Draft", label: "IA Para 1 Override (optional)", description: "Leave blank to use Drafto's automatic Para 1 referencing the pending main case.", isList: false, kind: "longtext" },
+  { path: "filing.iaPara2", tab: "Draft", label: "IA Para 2 — Purpose (optional)", description: "Short statement of what the IA prays for.", isList: false, kind: "longtext" },
+  {
+    path: "filing.bodyRows",
+    tab: "Draft",
+    label: "Main Body Paragraphs (Standard / Preliminary Submissions / IA Grounds / Averments / Written Submissions)",
+    description:
+      "Structured paragraphs (one paragraph per row in `event`, or a section heading with `isHeading: true` and `heading`). Supports inline `annexures` attached to any row — Drafto numbers annexures automatically across bodyRows -> paraWiseRows -> listOfDates.",
+    isList: true,
+    itemFields: [
+      { key: "event", label: "Paragraph text (HTML)", kind: "longtext" },
+      { key: "isHeading", label: "This row is a section heading", kind: "boolean" },
+      { key: "heading", label: "Heading text (heading rows only)", kind: "text" },
+      { key: "annexures", label: "Annexure(s) attached to this paragraph", kind: "longtext", itemFields: FILING_ANNEXURE_FIELDS },
+    ],
+  },
+  {
+    path: "filing.paraWiseRows",
+    tab: "Draft",
+    label: "Para-wise Reply / Para-wise Rejoinder Rows",
+    description:
+      "Active for Counter-Affidavit and Rejoinder when `filing.includeParaWise` is true. Put the paragraph/ground reference in `date` (e.g. \"Para 1\", \"Paras 2-4\", \"Ground A\") and the response in `event`. Supports headings and inline `annexures`.",
+    isList: true,
+    itemFields: [
+      { key: "date", label: "Para Reference (e.g. \"Para 1\", \"Paras 2-4\", \"Ground A\")", kind: "text" },
+      { key: "event", label: "Reply / Rejoinder text (HTML)", kind: "longtext" },
+      { key: "isHeading", label: "This row is a section heading", kind: "boolean" },
+      { key: "heading", label: "Heading text (heading rows only)", kind: "text" },
+      { key: "annexures", label: "Annexure(s) attached to this para response", kind: "longtext", itemFields: FILING_ANNEXURE_FIELDS },
+    ],
+  },
+  {
+    path: "filing.prayers",
+    tab: "Draft",
+    label: "Prayers",
+    description:
+      "Lettered prayers printed at the end of an IA, or at the end of Counter-Affidavit / Rejoinder / Additional Affidavit / Written Submissions ONLY when `filing.includePrayers` is true. One prayer per row, no lettering.",
+    isList: true,
+    itemFields: PARTICULARS_FIELDS,
+  },
+  {
+    path: "listOfDates",
+    tab: "Draft",
+    label: "List of Dates (Additional Affidavit / Written Submissions)",
+    description: "Optional chronological List of Dates rendered when `filing.includeListOfDates` is true. Shares continuous annexure numbering with bodyRows.",
+    isList: true,
+    itemFields: [
+      { key: "date", label: "Date (free text)", kind: "text" },
+      { key: "event", label: "Event / Particulars (HTML)", kind: "longtext" },
+      { key: "isHeading", label: "Heading row", kind: "boolean" },
+      { key: "heading", label: "Heading text", kind: "text" },
+      { key: "annexures", label: "Annexure(s) for this date", kind: "longtext", itemFields: FILING_ANNEXURE_FIELDS },
+    ],
+  },
+  {
+    path: "filing.authorities",
+    tab: "Draft",
+    label: "Compilation of Authorities (Written Submissions)",
+    description: "Judgments relied upon when `filing.includeAuthorities` is true. Use `drafto_attach_file` with target='filingAuthority' to attach PDFs.",
+    isList: true,
+    itemFields: [
+      { key: "citation", label: "Case Name & Citation (e.g. Maneka Gandhi v. Union of India, (1978) 1 SCC 248)", kind: "text" },
+      { key: "proposition", label: "Proposition / Relevant Paras", kind: "longtext" },
+    ],
+  },
+  { path: "filing.exemptOtActive", tab: "Draft", label: "Include Exemption from Official Translation IA", description: "Auto-triggered whenever any annexure is marked as a translated copy; can also be toggled manually.", isList: false, kind: "boolean" },
+  { path: "filing.exemptOtUserReason", tab: "Draft", label: "Reason for Not Obtaining Official Translation (optional)", description: "", isList: false, kind: "longtext" },
+];
+
 export function catalogFor(mode: DraftMode): CatalogEntry[] {
   if (mode === "WritPetitionDHC") return WP_FIELD_CATALOG;
   if (mode === "OriginalApplicationCAT") return OA_FIELD_CATALOG;
+  if (mode === "CustomCourt") return CUSTOM_COURT_FIELD_CATALOG;
+  if (mode === "ExistingMatterFiling") return FILING_FIELD_CATALOG;
   return FIELD_CATALOG;
 }
 
 // ── Validation map ────────────────────────────────────────────────────────────
-// Validation accepts the SUPERSET of both catalogs: shared paths (petitioners,
-// listOfDates, …) get their leaf fields merged so an op valid in either mode
-// passes. The mode-specific restriction happens at prompt time — the model only
-// SEES its own catalog; validation just guards types and the path allow-list.
+// Validation accepts the SUPERSET of all catalogs: shared paths (petitioners,
+// listOfDates, …) get their leaf fields merged so an op valid in any mode
+// passes. If one mode accepts free text where another uses an enum (e.g.
+// deponent.role), validation widens to text so Custom Court / Filings pass.
 
 function mergeLeafFields(a?: LeafField[], b?: LeafField[]): LeafField[] | undefined {
   if (!a) return b;
@@ -1433,7 +1942,10 @@ function mergeLeafFields(a?: LeafField[], b?: LeafField[]): LeafField[] | undefi
     const i = out.findIndex((x) => x.key === f.key);
     if (i < 0) { out.push({ ...f }); continue; }
     const merged = { ...out[i] };
-    if (out[i].enumValues || f.enumValues) {
+    if (out[i].kind === "text" || f.kind === "text" || out[i].kind === "longtext" || f.kind === "longtext") {
+      merged.kind = out[i].kind === "longtext" || f.kind === "longtext" ? "longtext" : "text";
+      merged.enumValues = undefined;
+    } else if (out[i].enumValues || f.enumValues) {
       merged.enumValues = Array.from(new Set([...(out[i].enumValues ?? []), ...(f.enumValues ?? [])]));
     }
     merged.itemFields = mergeLeafFields(out[i].itemFields, f.itemFields);
@@ -1444,14 +1956,23 @@ function mergeLeafFields(a?: LeafField[], b?: LeafField[]): LeafField[] | undefi
 
 function buildValidationMap(): Map<string, CatalogEntry> {
   const map = new Map<string, CatalogEntry>(FIELD_CATALOG.map((e) => [e.path, e]));
-  for (const e of [...WP_FIELD_CATALOG, ...OA_FIELD_CATALOG]) {
+  for (const e of [...WP_FIELD_CATALOG, ...OA_FIELD_CATALOG, ...CUSTOM_COURT_FIELD_CATALOG, ...FILING_FIELD_CATALOG]) {
     const existing = map.get(e.path);
     if (!existing) { map.set(e.path, e); continue; }
+    const widenToText =
+      !existing.isList &&
+      !e.isList &&
+      ((existing.kind === "enum" && (e.kind === "text" || e.kind === "longtext")) ||
+        (e.kind === "enum" && (existing.kind === "text" || existing.kind === "longtext")));
     map.set(e.path, {
       ...existing,
-      enumValues: existing.enumValues || e.enumValues
-        ? Array.from(new Set([...(existing.enumValues ?? []), ...(e.enumValues ?? [])]))
-        : undefined,
+      ...(widenToText
+        ? { kind: existing.kind === "longtext" || e.kind === "longtext" ? "longtext" : "text", enumValues: undefined }
+        : {
+            enumValues: existing.enumValues || e.enumValues
+              ? Array.from(new Set([...(existing.enumValues ?? []), ...(e.enumValues ?? [])]))
+              : undefined,
+          }),
       itemFields: mergeLeafFields(existing.itemFields, e.itemFields),
     });
   }

@@ -4,7 +4,13 @@ import React, { createContext, useContext, useEffect, useRef, useState } from "r
 import { useFormContext } from "react-hook-form";
 import type { DraftoProject } from "@/lib/schema";
 import { annexureRowsOf } from "@/lib/wp/facts-mode";
-import { annexPrefixFor } from "@/lib/annex-prefix";
+import {
+  annexPrefixFor,
+  annexSeriesForProject,
+  formatAnnexureLabel,
+  formatAnnexureShortTag,
+  type AnnexureSeriesConfig,
+} from "@/lib/annex-prefix";
 import { annexureNumbering } from "@/lib/annexure-numbering";
 
 export interface AnnexurePickerItem {
@@ -25,14 +31,22 @@ export interface AnnexureBadgeInfo {
 export interface AnnexureNumberingSnapshot {
   courtType: string;
   prefix: string;
+  series: AnnexureSeriesConfig;
+  formatLabel: (num: number, isColly?: boolean) => string;
+  formatShort: (num: number) => string;
   numberMap: Map<string, number>;
   items: AnnexurePickerItem[];
   byId: Map<string, AnnexureBadgeInfo>;
 }
 
+const DEFAULT_SERIES: AnnexureSeriesConfig = { style: "P", startNumber: 1 };
+
 const EMPTY_SNAPSHOT: AnnexureNumberingSnapshot = {
   courtType: "SLP",
   prefix: "P",
+  series: DEFAULT_SERIES,
+  formatLabel: (num, isColly) => formatAnnexureLabel(num, DEFAULT_SERIES, isColly),
+  formatShort: (num) => formatAnnexureShortTag(num, DEFAULT_SERIES),
   numberMap: new Map(),
   items: [],
   byId: new Map(),
@@ -46,11 +60,19 @@ function computeSnapshot(proj: Partial<DraftoProject>): {
 } {
   const courtType = proj.courtType || "SLP";
   const prefix = annexPrefixFor(courtType);
+  const series = annexSeriesForProject(proj);
   const activeRows = annexureRowsOf(proj);
 
   // Build a compact structural fingerprint covering ONLY annexure metadata
-  // (row order, ids, titles, dates, copyTypes, AD/IO flags) — never prose text.
-  const fpParts: string[] = [courtType, prefix];
+  // (series config, row order, ids, titles, dates, copyTypes, AD/IO flags) — never prose text.
+  const fpParts: string[] = [
+    courtType,
+    prefix,
+    series.style,
+    series.customPrefix || "",
+    String(series.respondentNo || 1),
+    String(series.startNumber || 1),
+  ];
   for (let r = 0; r < activeRows.length; r++) {
     const ann = activeRows[r]?.annexures;
     if (!ann || ann.length === 0) continue;
@@ -58,7 +80,7 @@ function computeSnapshot(proj: Partial<DraftoProject>): {
     for (let j = 0; j < ann.length; j++) {
       const a: any = ann[j];
       fpParts.push(
-        `${a?.id ?? ""}|${a?.title ?? a?.particulars ?? ""}|${a?.date ?? ""}|${a?.isAdditionalDocument ? 1 : 0}|${a?.isImpugnedOrder ? 1 : 0}`
+        `${a?.id ?? ""}|${a?.title ?? a?.particulars ?? ""}|${a?.date ?? ""}|${a?.isAdditionalDocument ? 1 : 0}|${a?.isImpugnedOrder ? 1 : 0}|${a?.isColly ? 1 : 0}`
       );
     }
   }
@@ -72,7 +94,7 @@ function computeSnapshot(proj: Partial<DraftoProject>): {
     for (const a of (row?.annexures || []) as any[]) {
       if (!a?.id) continue;
       const num = numberMap.get(a.id);
-      const label = num !== undefined ? `Annexure ${prefix}-${num}` : `Annexure ${prefix}-?`;
+      const label = num !== undefined ? formatAnnexureLabel(num, series, false) : `Annexure ${prefix}-?`;
       const rawTitle = (a.title || a.particulars || "").trim();
       const rawDate = (a.date || "").trim();
       const parts: string[] = [];
@@ -89,7 +111,16 @@ function computeSnapshot(proj: Partial<DraftoProject>): {
 
   return {
     fingerprint,
-    snapshot: { courtType, prefix, numberMap, items, byId },
+    snapshot: {
+      courtType,
+      prefix,
+      series,
+      formatLabel: (num, isColly) => formatAnnexureLabel(num, series, isColly),
+      formatShort: (num) => formatAnnexureShortTag(num, series),
+      numberMap,
+      items,
+      byId,
+    },
   };
 }
 
@@ -108,7 +139,21 @@ function couldAffectAnnexures(name?: string): boolean {
     name === "wp.annexureMode" ||
     name === "oa" ||
     name === "oa.factsRows" ||
-    name === "oa.annexureMode"
+    name === "oa.annexureMode" ||
+    name === "customCourt" ||
+    name === "customCourt.annexureSeries" ||
+    name === "customCourt.annexureCustomPrefix" ||
+    name === "filing" ||
+    name === "filing.filingType" ||
+    name === "filing.annexureSeries" ||
+    name === "filing.annexureCustomPrefix" ||
+    name === "filing.annexureRespondentNo" ||
+    name === "filing.annexureStartNumber" ||
+    name === "filing.includeStandardBody" ||
+    name === "filing.includeParaWise" ||
+    name === "filing.includeListOfDates" ||
+    name === "filing.bodyRows" ||
+    name === "filing.paraWiseRows"
   ) {
     return true;
   }

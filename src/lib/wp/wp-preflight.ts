@@ -9,6 +9,7 @@ import { lodFingerprint, transposableLodIds } from "./wp-facts";
 import { factsRowsOf } from "./facts-mode";
 import { wpActiveCms } from "./wp-actions";
 import { hasUsableFile, isRememberedButMissing, fileNameOf } from "@/lib/file-availability";
+import { resolveCourtFormat } from "@/lib/custom-court/court-format";
 
 export interface WpPreflightIssue {
   // error → the output would be defective (blank pages / placeholder text);
@@ -42,16 +43,23 @@ const missingHereNote = (entry: { file?: unknown; filePath?: string } | undefine
     : "";
 
 export function wpPreflight(project: DraftoProject): WpPreflightIssue[] {
+  const fmt = resolveCourtFormat(project);
   const issues: WpPreflightIssue[] = [];
   const err = (message: string, target?: string) => issues.push({ severity: "error", message, target });
   const warn = (message: string, target?: string) => issues.push({ severity: "warning", message, target });
 
-  // ── Parties ──
-  if (!project.petitioners?.some(p => String(p?.name ?? "").trim())) err("No Petitioner name has been entered (Preliminary → Parties).", "parties");
-  if (!project.respondents?.some(r => String(r?.name ?? "").trim())) err("No Respondent name has been entered (Preliminary → Parties).", "parties");
+  // ── Custom Court basics ──
+  if (fmt.isCustom) {
+    if (!fmt.courtName) err("No Court / Forum name has been entered (Preliminary → Court & Format).", "parties");
+    if (!fmt.documentType) err("No Document / Petition type has been entered (Preliminary → Court & Format).", "petition");
+  }
 
-  // ── Index Disclosures (Practice Directions No. 201/Rules/DHC) ──
-  if (!project.wp.indexDisclosures?.mainLawPoint?.trim()) {
+  // ── Parties ──
+  if (!project.petitioners?.some(p => String(p?.name ?? "").trim())) err(`No ${fmt.party1} name has been entered (Preliminary → Parties).`, "parties");
+  if (!project.respondents?.some(r => String(r?.name ?? "").trim())) err(`No ${fmt.party2} name has been entered (Preliminary → Parties).`, "parties");
+
+  // ── Index Disclosures (Delhi HC only) ──
+  if (fmt.includeIndexDisclosures && !project.wp.indexDisclosures?.mainLawPoint?.trim()) {
     warn("The main question of law in Index Disclosures is empty (Preliminary → Index Disclosures).", "synopsis");
   }
 
@@ -75,9 +83,9 @@ export function wpPreflight(project: DraftoProject): WpPreflightIssue[] {
       : "The List of Dates has changed since Facts were generated — review the Facts section for stale content.", "petition");
   }
 
-  // ── Annexures (P-series) ──
+  // ── Annexures ──
   for (const { annex, pNumber } of wpAnnexureOrder(project)) {
-    const label = annexLabel(pNumber, annex);
+    const label = annexLabel(pNumber, annex, fmt.annexureSeries);
     const title = annex.title?.trim() ? ` (${annex.title.trim()})` : "";
     if (annex.isColly) {
       const docs = annex.collyDocuments || [];
@@ -115,15 +123,15 @@ export function wpPreflight(project: DraftoProject): WpPreflightIssue[] {
   });
 
   // ── Filing details ──
-  if (!project.wp.listingDate) warn("No listing date is set (Preliminary → Petition Details) — the Notice of Motion would show a blank.", "notice");
+  if (fmt.includeNoticeOfMotion && !project.wp.listingDate) warn("No listing date is set (Preliminary) — the Notice of Motion would show a blank.", "notice");
   if (!hasFile(project.wp.uploads?.courtFee)) warn("Court Fee receipt not uploaded — the Index will reserve one page for it; insert the printed receipt at that page.", "courtFee");
   if (!hasFile(project.wp.uploads?.proofOfService)) warn("Proof of Service not uploaded — the Index will reserve one page for it; insert the printed acknowledgement at that page.", "proofOfService");
   if (!hasFile(project.wp.uploads?.signedAffidavit)) warn("No notarised affidavit uploaded — the clean generated affidavit will be used.", "affidavit");
   if (!hasFile(project.wp.uploads?.signedVakalatnama)) warn("No signed vakalatnama uploaded — the clean generated vakalatnama will be used.", "vakalatnama");
 
-  // ── e-filing compliance ──
+  // ── e-filing compliance (Delhi HC) ──
   const anyUpload = wpAnnexureOrder(project).length > 0 || hasFile(project.wp.uploads?.courtFee) || hasFile(project.wp.uploads?.proofOfService);
-  if (anyUpload) warn("The Index certifies an OCR (text-searchable) copy was served. Tick “Run OCR on the merged PDF” when generating (Windows only) if your scanned annexures are not already text-searchable.", "filing");
+  if (fmt.includeIndexDisclosures && anyUpload) warn("The Index certifies an OCR (text-searchable) copy was served. Tick “Run OCR on the merged PDF” when generating (Windows only) if your scanned annexures are not already text-searchable.", "filing");
 
   // Errors first, then warnings.
   return issues.sort((a, b) => (a.severity === b.severity ? 0 : a.severity === "error" ? -1 : 1));

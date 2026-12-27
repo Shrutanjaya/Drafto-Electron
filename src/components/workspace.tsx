@@ -12,6 +12,7 @@ import { AdvocateChecklistTab } from "./tabs/advocate-checklist-tab";
 import { WpWorkspace } from "./wp/wp-workspace";
 import { OaWorkspace } from "./oa/oa-workspace";
 import { ScWpWorkspace } from "./sc-wp/sc-wp-workspace";
+import { ExistingFilingWorkspace } from "./filing/filing-workspace";
 import { FIND_REVEAL_EVENT, getPendingReveal } from "@/lib/find-reveal";
 import { ErrorBoundary } from "./error-boundary";
 import type { DraftoProject } from "@/lib/schema";
@@ -81,11 +82,20 @@ export function Workspace() {
     );
   }
 
-  // Delhi HC writ-petition mode loads an entirely different interface.
-  if (courtType === "WritPetitionDHC") {
+  // Delhi HC writ-petition OR Custom Court mode loads WpWorkspace (which adapts cleanly for CustomCourt).
+  if (courtType === "WritPetitionDHC" || courtType === "CustomCourt") {
     return (
-      <ErrorBoundary fallbackTitle="Error loading Delhi High Court Writ Petition workspace">
+      <ErrorBoundary fallbackTitle={courtType === "CustomCourt" ? "Error loading Custom Court workspace" : "Error loading Delhi High Court Writ Petition workspace"}>
         <WpWorkspace />
+      </ErrorBoundary>
+    );
+  }
+
+  // Subsequent Filing in an Existing Matter mode (IA, Counter-Affidavit, Rejoinder, Addl. Affidavit, Written Submissions).
+  if (courtType === "ExistingMatterFiling") {
+    return (
+      <ErrorBoundary fallbackTitle="Error loading Existing-Matter Filing workspace">
+        <ExistingFilingWorkspace />
       </ErrorBoundary>
     );
   }

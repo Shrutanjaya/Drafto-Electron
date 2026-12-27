@@ -45,21 +45,21 @@ export interface DocxExportContext {
 
 import type { DraftoProject } from "@/lib/schema";
 import { annexureRowsOf } from "@/lib/wp/facts-mode";
-import { annexPrefixFor } from "@/lib/annex-prefix";
+import { annexSeriesForProject, formatAnnexureLabel } from "@/lib/annex-prefix";
 import { annexureNumbering } from "@/lib/annexure-numbering";
 
 export function buildDocxExportContext(project: Partial<DraftoProject>): DocxExportContext {
   const map = new Map<string, string>();
   const activeRows = annexureRowsOf(project as DraftoProject);
   const courtType = project.courtType || "SLP";
-  const prefix = annexPrefixFor(courtType);
+  const series = annexSeriesForProject(project);
   const numMap = annexureNumbering(activeRows, courtType);
 
   activeRows.forEach((r: any) => {
     (r.annexures || []).forEach((a: any) => {
       const num = numMap.get(a.id);
       if (num !== undefined) {
-        map.set(a.id, `Annexure ${prefix}-${num}`);
+        map.set(a.id, formatAnnexureLabel(num, series, false));
       }
     });
   });
@@ -80,7 +80,7 @@ export function buildDocxExportContext(project: Partial<DraftoProject>): DocxExp
         outputFontSizePt = parsed?.scWpOutputFontSizePt ?? parsed?.outputFontSizePt ?? 14;
         outputLineSpacing = parsed?.scWpOutputLineSpacing ?? parsed?.outputLineSpacing ?? 1.5;
         outputParaAfterPt = parsed?.scWpOutputParaAfterPt ?? parsed?.outputParaAfterPt ?? 12;
-      } else if (courtType === "WritPetitionDHC") {
+      } else if (courtType === "WritPetitionDHC" || courtType === "CustomCourt") {
         quoteSingleSpacing = parsed?.quoteLineSpacing === "single";
         quoteItalics = parsed?.quoteItalics !== false;
         outputFontSizePt = parsed?.wpOutputFontSizePt ?? 14;

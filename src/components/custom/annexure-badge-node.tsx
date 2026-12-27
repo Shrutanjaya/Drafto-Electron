@@ -4,7 +4,7 @@ import { ReactNodeViewRenderer, NodeViewWrapper, type NodeViewProps } from '@tip
 import { useFormContext } from 'react-hook-form';
 import type { DraftoProject } from '@/lib/schema';
 import { annexureRowsOf } from '@/lib/wp/facts-mode';
-import { annexPrefixFor } from '@/lib/annex-prefix';
+import { annexPrefixFor, annexSeriesForProject, formatAnnexureLabel } from '@/lib/annex-prefix';
 import { annexureNumbering } from '@/lib/annexure-numbering';
 import { useAnnexureNumbering } from '@/lib/annexure-numbering-context';
 import { Bookmark, AlertTriangle } from 'lucide-react';
@@ -41,7 +41,8 @@ export function resolveAnnexureBadgeInfo(project: Partial<DraftoProject>, annexu
   }
 
   const num = numberMap.get(annexureId);
-  const label = num !== undefined ? `Annexure ${prefix}-${num}` : `Annexure ${prefix}-?`;
+  const series = annexSeriesForProject(project);
+  const label = num !== undefined ? formatAnnexureLabel(num, series, false) : `Annexure ${prefix}-?`;
   const parts: string[] = [];
   const rawTitle = (foundAnnex.title || foundAnnex.particulars || '').trim();
   if (rawTitle) parts.push(rawTitle);

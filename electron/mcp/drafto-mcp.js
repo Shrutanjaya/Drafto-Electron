@@ -24,13 +24,14 @@ const SUPPORTED_PROTOCOL_VERSIONS = ["2025-03-26", "2024-11-05"];
 const BRIDGE_FILE = path.join(os.homedir(), ".drafto", "mcp-bridge.json");
 
 const SERVER_INSTRUCTIONS = [
-  "You are connected to Drafto, a desktop legal drafting application for Indian courts (Supreme Court SLP, Statutory Appeal, SC Writ Petition, SC PIL, Delhi High Court Writ Petition, and CAT Original Application).",
+  "You are connected to Drafto, a desktop legal drafting application for Indian courts: Supreme Court (SLP, Statutory Appeal, Art. 32 Writ Petition, PIL), Delhi High Court (Writ Petition), CAT (Original Application), Custom Court / Tribunal / Commission / Arbitral Forum (.custom), and Subsequent Filings in an Existing Matter (.filing — IA/CM/MA, Counter-Affidavit, Rejoinder, Additional Affidavit, Written Submissions).",
   "Workflow rules:",
-  "1. Always call `drafto_get_status` first to see whether a petition is open, its courtType, and which sections are already filled.",
+  "1. Always call `drafto_get_status` first to see whether a project is open, its courtType, and which sections are already filled.",
   "2. Always call `drafto_get_schema_and_instructions` before calling `drafto_update_fields` or `drafto_append_list_rows` so you use Drafto's exact field paths, row column names, HTML formatting tags, and court-specific drafting conventions.",
-  "3. When drafting Grounds, Questions of Law, Synopsis, or Applications based on an existing petition, call `drafto_read_petition` first so your citations, dates, party designations, and Annexure numbers (P-1, P-2 / A-1, A-2) match the open petition verbatim.",
-  "4. Never invent facts, dates, case numbers, or party names not present in the user's case files or the open petition.",
-  "5. Write drafted legal text directly into Drafto fields via `drafto_update_fields` or `drafto_append_list_rows` instead of pasting long drafts in chat. Keep chat replies concise summaries of what you populated in Drafto.",
+  "3. When drafting Grounds, Questions of Law, Synopsis, Applications, Counter-Affidavits, Rejoinders, or Written Submissions based on an existing matter, call `drafto_read_petition` first so your citations, dates, party designations, and Annexure labels (P-1 / A-1 / R-1 / R2-1 / RJ-1 / Annexure-1 / Annexure-A / custom) match verbatim.",
+  "4. For Subsequent Filings (Counter-Affidavit, Rejoinder, Additional Affidavit, Written Submissions), remember that Prayers (`filing.includePrayers`) and Court Fee (`filing.includeCourtFee`) default to FALSE — only enable them when the user asks or the filing genuinely requires them (for IA/CM/MA they default to TRUE).",
+  "5. Never invent facts, dates, case numbers, or party names not present in the user's case files or the open petition.",
+  "6. Write drafted legal text directly into Drafto fields via `drafto_update_fields` or `drafto_append_list_rows` instead of pasting long drafts in chat. Keep chat replies concise summaries of what you populated in Drafto.",
 ].join("\n");
 
 // ── Tool Definitions ─────────────────────────────────────────────────────────
@@ -39,7 +40,7 @@ const TOOLS = [
   {
     name: "drafto_get_status",
     description:
-      "Inspect the currently running Drafto window: whether a petition is open in the workspace or on the Welcome Hub, project name & file path, courtType (SLP, Appeal, WritPetitionSC, WritPetitionPIL, WritPetitionDHC, OriginalApplicationCAT), caseType, read-only status, and a compact count/summary of every populated section.",
+      "Inspect the currently running Drafto window: whether a project is open in the workspace or on the Welcome Hub, project name & file path, courtType (SLP, Appeal, WritPetitionSC, WritPetitionPIL, WritPetitionDHC, OriginalApplicationCAT, CustomCourt, ExistingMatterFiling), caseType, Custom Court / Existing-Matter Filing summary, read-only status, and a compact count of every populated section.",
     inputSchema: {
       type: "object",
       properties: {},
@@ -49,14 +50,14 @@ const TOOLS = [
   {
     name: "drafto_get_schema_and_instructions",
     description:
-      "Retrieve Drafto's exact allowed field paths, column schemas, HTML formatting rules, and court-specific legal drafting rules for the currently open petition (or a specified courtType). Always call this before writing to Drafto fields.",
+      "Retrieve Drafto's exact allowed field paths, column schemas, HTML formatting rules, and court-specific legal drafting rules for the currently open project (including CustomCourt and ExistingMatterFiling). Always call this before writing to Drafto fields.",
     inputSchema: {
       type: "object",
       properties: {
         section: {
           type: "string",
           description:
-            "Optional filter to return a smaller schema slice: 'all' (default), 'preliminary', 'parties', 'impugned', 'lod', 'synopsis', 'facts', 'qol', 'grounds', 'reliefs', 'interim', 'applications', 'proforma', 'checklist'.",
+            "Optional filter to return a smaller schema slice: 'all' (default), 'preliminary', 'parties', 'impugned', 'lod', 'synopsis', 'facts', 'qol', 'grounds', 'reliefs', 'interim', 'applications', 'proforma', 'checklist', 'customcourt', 'filing', 'case', 'draft'.",
         },
         includeDraftingRules: {
           type: "boolean",
@@ -70,7 +71,7 @@ const TOOLS = [
   {
     name: "drafto_read_petition",
     description:
-      "Read the current contents of the open petition in Drafto, along with the live chronological Annexure Map (exact Annexure numbers like P-1, P-2 or A-1, A-2 with titles and dates). Use `sections` to read only the parts you need.",
+      "Read the current contents of the open project in Drafto, along with the live chronological Annexure Map (exact Annexure labels like P-1, A-1, R-1, R2-1, RJ-1, Annexure-1, Annexure-A, or custom prefix with titles and dates). Use `sections` to read only the parts you need.",
     inputSchema: {
       type: "object",
       properties: {
@@ -96,10 +97,12 @@ const TOOLS = [
               "annexures",
               "appendix",
               "uploads",
+              "customCourt",
+              "filing",
             ],
           },
           description:
-            "Which sections of the open petition to return. Defaults to ['meta', 'parties', 'impugned', 'annexures', 'lod', 'synopsis']. Pass ['all'] for everything.",
+            "Which sections of the open project to return. Defaults to ['meta', 'parties', 'impugned', 'annexures', 'lod', 'synopsis'] (or ['meta', 'parties', 'filing', 'annexures'] for ExistingMatterFiling). Pass ['all'] for everything.",
         },
       },
       additionalProperties: false,
@@ -108,14 +111,14 @@ const TOOLS = [
   {
     name: "drafto_update_fields",
     description:
-      "Populate or replace one or more fields/tables in the live open Drafto petition. Every operation is validated against Drafto's field catalog, sanitized, and applied live with an automatic Undo snapshot (Ctrl+Z reverts it). For list fields, `items` replaces the full table; use `drafto_append_list_rows` to append without replacing.",
+      "Populate or replace one or more fields/tables in the live open Drafto project (including CustomCourt `customCourt.*` and ExistingMatterFiling `filing.*` fields). Every operation is validated against Drafto's field catalog, sanitized, and applied live with an automatic Undo snapshot (Ctrl+Z reverts it). For list fields, `items` replaces the full table; use `drafto_append_list_rows` to append without replacing.",
     inputSchema: {
       type: "object",
       properties: {
         summary: {
           type: "string",
           description:
-            "Short 1-sentence human-readable summary shown in Drafto's notification toast (e.g., 'Drafted 6 Grounds and 4 Questions of Law from List of Dates').",
+            "Short 1-sentence human-readable summary shown in Drafto's notification toast (e.g., 'Drafted Counter-Affidavit preliminary objections and para-wise reply').",
         },
         operations: {
           type: "array",
@@ -127,7 +130,7 @@ const TOOLS = [
               path: {
                 type: "string",
                 description:
-                  "Exact dot-path from drafto_get_schema_and_instructions (e.g., 'synopsis', 'listOfDates', 'grounds', 'questionsOfLaw', 'petitioners', 'respondents', 'wp.reliefs', 'wp.factsRows', 'oa.reliefs').",
+                  "Exact dot-path from drafto_get_schema_and_instructions (e.g., 'synopsis', 'listOfDates', 'grounds', 'questionsOfLaw', 'petitioners', 'respondents', 'wp.reliefs', 'wp.factsRows', 'oa.reliefs', 'customCourt.courtName', 'filing.bodyRows', 'filing.paraWiseRows', 'filing.prayers', 'filing.authorities', 'filing.includePrayers', 'filing.includeCourtFee').",
               },
               value: {
                 description:
@@ -151,13 +154,13 @@ const TOOLS = [
   {
     name: "drafto_append_list_rows",
     description:
-      "Append one or more new rows to an existing list/table in the open Drafto petition (such as 'listOfDates', 'grounds', 'questionsOfLaw', 'petitioners', 'respondents', 'wp.reliefs', 'wp.factsRows', 'oa.reliefs', 'oa.factsRows') without overwriting existing rows. Creates an automatic Undo snapshot.",
+      "Append one or more new rows to an existing list/table in the open Drafto project (such as 'listOfDates', 'grounds', 'questionsOfLaw', 'petitioners', 'respondents', 'wp.reliefs', 'wp.factsRows', 'oa.reliefs', 'oa.factsRows', 'filing.bodyRows', 'filing.paraWiseRows', 'filing.prayers', 'filing.authorities') without overwriting existing rows. Creates an automatic Undo snapshot.",
     inputSchema: {
       type: "object",
       properties: {
         path: {
           type: "string",
-          description: "Exact list field path (e.g., 'listOfDates', 'grounds', 'questionsOfLaw', 'wp.reliefs').",
+          description: "Exact list field path (e.g., 'listOfDates', 'grounds', 'filing.bodyRows', 'filing.paraWiseRows', 'filing.authorities').",
         },
         items: {
           type: "array",
@@ -177,7 +180,7 @@ const TOOLS = [
   {
     name: "drafto_attach_annexure_pdf",
     description:
-      "Link an existing local PDF file on disk to an annexure entry (main copy OR companion typed/translated copy) in the open petition's List of Dates or Facts table. Matched by annexureId, annexureTitle, or 0-based rowIndex.",
+      "Link an existing local PDF file on disk to an annexure entry (main copy OR companion typed/translated copy) in the open project's List of Dates, Facts table, or Existing-Matter Filing body/para-wise table. Matched by annexureId, annexureTitle, or 0-based rowIndex.",
     inputSchema: {
       type: "object",
       properties: {
@@ -193,9 +196,9 @@ const TOOLS = [
         },
         source: {
           type: "string",
-          enum: ["auto", "listOfDates", "wp.factsRows", "oa.factsRows"],
+          enum: ["auto", "listOfDates", "wp.factsRows", "oa.factsRows", "filing.bodyRows", "filing.paraWiseRows"],
           description:
-            "Which annexure table to target (default 'auto' — uses the active annexureMode table).",
+            "Which annexure table to target (default 'auto' — uses the active annexureMode table, or searches across filing.bodyRows / filing.paraWiseRows / listOfDates for ExistingMatterFiling).",
         },
         annexureId: {
           type: "string",
@@ -203,7 +206,7 @@ const TOOLS = [
         },
         rowIndex: {
           type: "integer",
-          description: "0-based index of the List of Dates / Facts row to attach to (optional if matching by annexureId or annexureTitle).",
+          description: "0-based index of the List of Dates / Facts / Filing row to attach to (optional if matching by annexureId or annexureTitle).",
         },
         annexureIndex: {
           type: "integer",
@@ -234,7 +237,7 @@ const TOOLS = [
   {
     name: "drafto_attach_file",
     description:
-      "Unified PDF attachment tool for ANY upload slot in Drafto: annexure main PDF, annexure typed/translated copy PDF, Delhi HC Colly constituent PDF, Appendix PDF, IA/CM/MA ground annexure PDF, Certified-Copy Exemption receipt PDF, signed CM/MA affidavit PDF, WP/CAT filing uploads (courtFee, proofOfService, signedAffidavit, signedLastPage, signedVakalatnama), or SC Paperbook merge slots (Impugned Order PDFs, executed SLP/Appeal Affidavit, Vakalatnama, Custody Certificate, FIR Details, Proof of Service).",
+      "Unified PDF attachment tool for ANY upload slot in Drafto: annexure main PDF, annexure typed/translated copy PDF, Colly constituent PDF, Appendix PDF, IA/CM/MA ground annexure PDF, Certified-Copy Exemption receipt PDF, signed CM/MA affidavit PDF, WP/Custom Court/CAT uploads, Existing-Matter Filing uploads (signedMain, signedAffidavit, otSignedAffidavit, proofOfService, courtFee, signedVakalatnama), Written Submissions Compilation of Authorities judgment PDFs (`filingAuthority`), or SC Paperbook merge slots.",
     inputSchema: {
       type: "object",
       properties: {
@@ -250,6 +253,8 @@ const TOOLS = [
             "signedAffidavit",
             "wpUpload",
             "oaUpload",
+            "filingUpload",
+            "filingAuthority",
             "pdfMergeItem",
           ],
           description: "Which Drafto file slot to attach the PDF to.",
@@ -260,7 +265,7 @@ const TOOLS = [
         },
         source: {
           type: "string",
-          enum: ["auto", "listOfDates", "wp.factsRows", "oa.factsRows"],
+          enum: ["auto", "listOfDates", "wp.factsRows", "oa.factsRows", "filing.bodyRows", "filing.paraWiseRows"],
           description: "For target='annexure'|'annexureTypedOrTranslated'|'collyDocument': table source (default 'auto').",
         },
         annexureId: {
@@ -269,7 +274,7 @@ const TOOLS = [
         },
         rowIndex: {
           type: "integer",
-          description: "0-based row index (for annexure, collyDocument, appendix, or iaAnnexure ground row).",
+          description: "0-based row index (for annexure, collyDocument, appendix, filingAuthority, or iaAnnexure ground row).",
         },
         annexureIndex: {
           type: "integer",
@@ -277,7 +282,7 @@ const TOOLS = [
         },
         title: {
           type: "string",
-          description: "Title/description to match (or set when creating a new annexure/appendix/colly entry).",
+          description: "Title/citation to match (or set when creating a new annexure/appendix/colly/filingAuthority entry).",
         },
         date: {
           type: "string",
@@ -314,8 +319,17 @@ const TOOLS = [
         },
         uploadKey: {
           type: "string",
-          enum: ["courtFee", "proofOfService", "signedAffidavit", "signedLastPage", "signedVakalatnama"],
-          description: "For target='wpUpload' or 'oaUpload': which upload slot to populate.",
+          enum: [
+            "courtFee",
+            "proofOfService",
+            "signedAffidavit",
+            "signedLastPage",
+            "signedVakalatnama",
+            "signedMain",
+            "otSignedAffidavit",
+          ],
+          description:
+            "For target='wpUpload', 'oaUpload', or 'filingUpload': which upload slot to populate. (filingUpload accepts signedMain, signedAffidavit, otSignedAffidavit, proofOfService, courtFee, signedVakalatnama.)",
         },
         mergeItemId: {
           type: "string",
@@ -328,7 +342,7 @@ const TOOLS = [
         },
         createIfMissing: {
           type: "boolean",
-          description: "If true, creates the annexure/appendix/colly/IA-annexure entry if it does not yet exist.",
+          description: "If true, creates the annexure/appendix/colly/filingAuthority/IA-annexure entry if it does not yet exist.",
         },
       },
       required: ["target", "filePath"],
@@ -338,13 +352,13 @@ const TOOLS = [
   {
     name: "drafto_patch_list_row",
     description:
-      "Surgically update, insert, or delete a SINGLE row in any Drafto list table (such as 'listOfDates', 'grounds', 'questionsOfLaw', 'petitioners', 'respondents', 'appeal.prayers', 'wp.reliefs', 'wp.factsRows', 'oa.reliefs', 'oa.factsRows', 'appendixItems', 'customIas', 'wp.customCms', 'oa.mas') without re-sending the entire table. Preserves existing row IDs and attached PDFs.",
+      "Surgically update, insert, or delete a SINGLE row in any Drafto list table (such as 'listOfDates', 'grounds', 'questionsOfLaw', 'petitioners', 'respondents', 'appeal.prayers', 'wp.reliefs', 'wp.factsRows', 'oa.reliefs', 'oa.factsRows', 'appendixItems', 'customIas', 'wp.customCms', 'oa.mas', 'filing.bodyRows', 'filing.paraWiseRows', 'filing.prayers', 'filing.authorities') without re-sending the entire table. Preserves existing row IDs and attached PDFs.",
     inputSchema: {
       type: "object",
       properties: {
         path: {
           type: "string",
-          description: "Exact list field path (e.g., 'listOfDates', 'grounds', 'appendixItems', 'customIas').",
+          description: "Exact list field path (e.g., 'listOfDates', 'grounds', 'filing.bodyRows', 'filing.paraWiseRows', 'filing.authorities').",
         },
         action: {
           type: "string",
@@ -375,7 +389,7 @@ const TOOLS = [
   {
     name: "drafto_sync_facts_from_lod",
     description:
-      "Regenerate the Facts narrative (wp.facts for SC Appeal / SC WP / DHC WP, or oa.facts for CAT OA) directly from the open petition's List of Dates using Drafto's built-in transposition engine with automatic Annexure sentences. Creates an Undo snapshot.",
+      "Regenerate the Facts narrative (wp.facts for SC Appeal / SC WP / DHC WP / Custom Court, or oa.facts for CAT OA) directly from the open petition's List of Dates using Drafto's built-in transposition engine with automatic Annexure sentences. Creates an Undo snapshot.",
     inputSchema: {
       type: "object",
       properties: {},
@@ -385,7 +399,7 @@ const TOOLS = [
   {
     name: "drafto_save_project",
     description:
-      "Immediately save the open petition to disk (atomic write + rolling backup), equivalent to pressing Ctrl+S in Drafto.",
+      "Immediately save the open project to disk (atomic write + rolling backup), equivalent to pressing Ctrl+S in Drafto.",
     inputSchema: {
       type: "object",
       properties: {},
@@ -395,7 +409,7 @@ const TOOLS = [
   {
     name: "drafto_list_projects",
     description:
-      "List recent Drafto petition projects and saved project files (.drafto, .dhcwp, .catoa, .scwp, .scpil, .scappeal) in the user's Drafto save folder.",
+      "List recent Drafto projects and saved project files (.drafto, .dhcwp, .catoa, .scwp, .scpil, .scappeal, .custom, .filing) in the user's Drafto save folder.",
     inputSchema: {
       type: "object",
       properties: {
@@ -416,7 +430,7 @@ const TOOLS = [
       properties: {
         filePath: {
           type: "string",
-          description: "Absolute path to the .drafto / .dhcwp / .catoa / .scwp / .scpil / .scappeal file.",
+          description: "Absolute path to the .drafto / .dhcwp / .catoa / .scwp / .scpil / .scappeal / .custom / .filing file.",
         },
       },
       required: ["filePath"],
@@ -426,7 +440,7 @@ const TOOLS = [
   {
     name: "drafto_new_petition",
     description:
-      "Create a brand-new blank petition in the live Drafto window for a specific court/document type.",
+      "Create a brand-new blank draft in the live Drafto window for a specific court/document type (including CustomCourt and ExistingMatterFiling).",
     inputSchema: {
       type: "object",
       properties: {
@@ -439,12 +453,82 @@ const TOOLS = [
             "WritPetitionPIL",
             "WritPetitionDHC",
             "OriginalApplicationCAT",
+            "CustomCourt",
+            "ExistingMatterFiling",
           ],
           description:
-            "Court & petition type: SLP (Supreme Court SLP), Appeal (SC Statutory Appeal), WritPetitionSC (SC Writ Petition Art. 32), WritPetitionPIL (SC PIL), WritPetitionDHC (Delhi High Court Writ Petition Art. 226/227), OriginalApplicationCAT (CAT OA Section 19).",
+            "Court & document type: SLP, Appeal, WritPetitionSC, WritPetitionPIL, WritPetitionDHC, OriginalApplicationCAT, CustomCourt (any custom High Court / Tribunal / Commission / Arbitral Forum), or ExistingMatterFiling (blank IA / Counter-Affidavit / Rejoinder / Additional Affidavit / Written Submissions).",
         },
       },
       required: ["courtType"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "drafto_new_filing",
+    description:
+      "Create a brand-new subsequent filing (.filing — IA/CM/MA, Counter-Affidavit, Rejoinder, Additional Affidavit, or Written Submissions) cloned directly from the currently open Drafto matter. Carries over court/forum, parties, advocate/AoR details, and smart annexure series (R- for sole Respondent, R1-/R2- for specific Respondent, RJ- for Rejoinder, or continuing annexure numbering). Leaves the original project file untouched.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        filingType: {
+          type: "string",
+          enum: ["ia", "counterAffidavit", "rejoinder", "additionalAffidavit", "writtenSubmissions"],
+          description: "Type of subsequent filing to create.",
+        },
+        filingSide: {
+          type: "string",
+          enum: ["petitioner", "respondent"],
+          description: "Which side is filing (defaults to 'respondent' for counterAffidavit, 'petitioner' for others).",
+        },
+        filingPartyMode: {
+          type: "string",
+          enum: ["sole", "all", "specific", "custom"],
+          description: "Scope of filing party (e.g. 'sole' -> Annexure R-1; 'specific' with filingPartyNumber=2 -> Annexure R2-1).",
+        },
+        filingPartyNumber: {
+          type: "integer",
+          description: "1-based party number when filingPartyMode is 'specific' (e.g. 2 for Respondent No. 2).",
+        },
+        filingPartyCustomLabel: {
+          type: "string",
+          description: "Custom filing party label when filingPartyMode is 'custom'.",
+        },
+        mainCaseNumber: {
+          type: "string",
+          description: "Optional existing pending case number (e.g. 'SLP (C) No. 12345 of 2026').",
+        },
+        continueAnnexures: {
+          type: "boolean",
+          description: "If true, continues the source draft's annexure series & next number (e.g. Annexure A-46 after 45 existing annexures).",
+        },
+      },
+      required: ["filingType"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "drafto_fork_project",
+    description:
+      "Fork the currently open Drafto draft to a different court/document type (e.g. forking an SC Appeal or DHC WP to CustomCourt, or DHC WP to SLP). Transfers Parties, List of Dates, Facts, Grounds, Reliefs, Advocate, and Deponent into a fresh unsaved draft while leaving the original file on disk untouched.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        targetCourtType: {
+          type: "string",
+          enum: [
+            "SLP",
+            "Appeal",
+            "WritPetitionSC",
+            "WritPetitionPIL",
+            "WritPetitionDHC",
+            "OriginalApplicationCAT",
+            "CustomCourt",
+          ],
+          description: "Target court/document type for the forked draft.",
+        },
+      },
+      required: ["targetCourtType"],
       additionalProperties: false,
     },
   },
@@ -482,6 +566,23 @@ const PROMPTS = [
     description:
       "Transcribe an existing Word/PDF petition draft verbatim into the open Drafto project while preserving bold/italic/underline, lists, headings, and annexures.",
     arguments: [],
+  },
+  {
+    name: "draft_subsequent_filing",
+    description:
+      "Clone the open matter into a Counter-Affidavit, Rejoinder, IA/CM/MA, Additional Affidavit, or Written Submissions and draft its contents directly in Drafto.",
+    arguments: [
+      {
+        name: "filingType",
+        description: "ia, counterAffidavit, rejoinder, additionalAffidavit, or writtenSubmissions",
+        required: true,
+      },
+      {
+        name: "instructions",
+        description: "Optional drafting instructions (e.g. para-wise vs standard, Respondent No. 2, include authorities).",
+        required: false,
+      },
+    ],
   },
 ];
 
@@ -535,6 +636,25 @@ function buildPromptMessages(name, args = {}) {
             text:
               "Please reproduce the petition draft I have shared **verbatim** into my open Drafto project without paraphrasing or dropping text. " +
               "Call `drafto_get_status` and `drafto_get_schema_and_instructions` first, preserve bold (`<strong>`), italics (`<em>`), underline (`<u>`), headings, blockquotes, and ordered/unordered lists in Drafto's exact HTML schema, and write every section directly into Drafto using `drafto_update_fields`.",
+          },
+        },
+      ],
+    };
+  }
+  if (name === "draft_subsequent_filing") {
+    const ft = args.filingType || "counterAffidavit";
+    const extra = args.instructions ? `\nAdditional instructions: ${args.instructions}` : "";
+    return {
+      description: `Draft a ${ft} in Drafto`,
+      messages: [
+        {
+          role: "user",
+          content: {
+            type: "text",
+            text:
+              `Please inspect my open Drafto matter (\`drafto_get_status\`), spin up a new \`${ft}\` using \`drafto_new_filing\` (or edit the open filing if already an ExistingMatterFiling), call \`drafto_get_schema_and_instructions\`, and draft the complete filing directly into Drafto using \`drafto_update_fields\`. ` +
+              "Remember that Prayers and Court Fee default to OFF for Counter-Affidavits, Rejoinders, Additional Affidavits, and Written Submissions (and ON for IA/CM/MA)." +
+              extra,
           },
         },
       ],

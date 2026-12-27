@@ -33,7 +33,7 @@ ipcMain.on("get-device-hostname", (event) => {
 // ── Project file extensions ───────────────────────────────────────────────────
 // .drafto = SLP; .scappeal = Statutory Appeal; .scwp = SC Writ Petition;
 // .scpil = SC PIL; .dhcwp = Delhi HC Writ Petition; .catoa = CAT OA.
-const PROJECT_EXTS = [".drafto", ".scappeal", ".scwp", ".scpil", ".dhcwp", ".catoa"];
+const PROJECT_EXTS = [".drafto", ".scappeal", ".scwp", ".scpil", ".dhcwp", ".catoa", ".custom", ".filing"];
 const isProjectFile = (f) => typeof f === "string" && PROJECT_EXTS.some((e) => f.toLowerCase().endsWith(e));
 const stripProjectExt = (f) => {
   for (const e of PROJECT_EXTS) {
@@ -1334,6 +1334,8 @@ function courtTypeFromExt(filePath) {
   if (ext === ".scpil") return "WritPetitionPIL";
   if (ext === ".dhcwp") return "WritPetitionDHC";
   if (ext === ".catoa") return "OriginalApplicationCAT";
+  if (ext === ".custom") return "CustomCourt";
+  if (ext === ".filing") return "ExistingMatterFiling";
   return "SLP";
 }
 
@@ -1391,7 +1393,7 @@ ipcMain.handle("delete-drafto-file", (_event, filePath) => {
 
 ipcMain.handle("save-project", (_event, { petitionerName, content, extension }) => {
   const dir = projectsDir();
-  const allowedExts = ["drafto", "scappeal", "scwp", "scpil", "dhcwp", "catoa"];
+  const allowedExts = ["drafto", "scappeal", "scwp", "scpil", "dhcwp", "catoa", "custom", "filing"];
   const ext = allowedExts.includes(extension) ? extension : "drafto";
   // This only ever creates a project — once one exists the app saves to its
   // path instead. So a name already in use belongs to a different matter, and
@@ -1552,7 +1554,7 @@ ipcMain.handle("open-drafto-file-dialog", async () => {
   const result = await dialog.showOpenDialog(mainWindow, {
     properties: ["openFile"],
     filters: [
-      { name: "Drafto Projects", extensions: ["drafto", "scappeal", "scwp", "scpil", "dhcwp", "catoa"] },
+      { name: "Drafto Projects", extensions: ["drafto", "scappeal", "scwp", "scpil", "dhcwp", "catoa", "custom", "filing"] },
       { name: "All Files", extensions: ["*"] },
     ],
   });

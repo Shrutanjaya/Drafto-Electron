@@ -8,7 +8,7 @@ import {
   DialogDescription,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
-import { Landmark, Scale, Building2, Lock } from "lucide-react";
+import { Landmark, Scale, Building2, Lock, Gavel, FilePenLine } from "lucide-react";
 import type { DraftoProject } from "@/lib/schema";
 import { OA_ENABLED } from "@/lib/oa/oa-enabled";
 import { useEntitlement, useCanDraft, useHasFreeForumSlot } from "@/providers/entitlement-provider";
@@ -83,6 +83,25 @@ const CAT_OPTION: ModeOption = {
   beta: true,
 };
 
+const OTHER_OPTIONS: ModeOption[] = [
+  {
+    courtType: "CustomCourt",
+    icon: Gavel,
+    title: "Custom Court / Petition",
+    forum: "Any Court, Tribunal, Commission, or Authority",
+    subtitle: "Define any court name, jurisdiction, salutation, and annexure style",
+    beta: true,
+  },
+  {
+    courtType: "ExistingMatterFiling",
+    icon: FilePenLine,
+    title: "Filing in an Existing Matter",
+    forum: "IA · Counter-Affidavit · Rejoinder · Written Submissions",
+    subtitle: "Subsequent pleading in any pending matter (SC, HC, CAT, or Custom)",
+    beta: true,
+  },
+];
+
 // Same chip as Mayur and Import tracked changes.
 const BetaChip = () => (
   <span className="rounded bg-amber-100 px-1 py-0.5 text-[8.5px] font-bold uppercase tracking-wider text-amber-700 dark:bg-amber-900/40 dark:text-amber-300">
@@ -108,6 +127,8 @@ export function ModeSelectDialog({ open, onSelect, dismissible = false, onClose 
   const canDraftPil = useCanDraft("WritPetitionPIL");
   const canDraftWp = useCanDraft("WritPetitionDHC");
   const canDraftOa = useCanDraft("OriginalApplicationCAT");
+  const canDraftCustom = useCanDraft("CustomCourt");
+  const canDraftFiling = useCanDraft("ExistingMatterFiling");
   const allowed: Record<CourtType, boolean> = {
     SLP: canDraftSlp,
     Appeal: canDraftAppeal,
@@ -115,6 +136,8 @@ export function ModeSelectDialog({ open, onSelect, dismissible = false, onClose 
     WritPetitionPIL: canDraftPil,
     WritPetitionDHC: canDraftWp,
     OriginalApplicationCAT: canDraftOa,
+    CustomCourt: canDraftCustom,
+    ExistingMatterFiling: canDraftFiling,
   };
 
   const renderOptionCard = (o: ModeOption) => {
@@ -215,6 +238,17 @@ export function ModeSelectDialog({ open, onSelect, dismissible = false, onClose 
                 </div>
               </div>
             )}
+          </div>
+
+          {/* Custom Court & Subsequent Filings */}
+          <div className="space-y-1.5 pt-1 border-t border-border/60">
+            <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
+              <Gavel className="h-3 w-3 text-violet-500" />
+              <span>Custom Court &amp; Subsequent Filings</span>
+            </div>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              {OTHER_OPTIONS.map(renderOptionCard)}
+            </div>
           </div>
           {dismissible && (
             <div className="flex justify-end pt-1">

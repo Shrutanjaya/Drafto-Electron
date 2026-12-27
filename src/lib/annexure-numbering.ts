@@ -12,14 +12,24 @@
 
 import type { Annexure } from "@/lib/schema";
 import { wpAnnexureOrderFromLods } from "@/lib/wp/wp-annexures";
-import { isScWpFamily } from "@/lib/court-family";
+import { isScWpFamily, isWpLikeFamily, isExistingFiling } from "@/lib/court-family";
 
 export interface AnnexureRow {
   annexures?: Annexure[];
 }
 
 export function annexureNumbering(rows: AnnexureRow[], courtType?: string): Map<string, number> {
-  if (courtType === "WritPetitionDHC" || courtType === "OriginalApplicationCAT" || isScWpFamily(courtType)) {
+  if (isExistingFiling(courtType)) {
+    const all: Annexure[] = (rows || []).flatMap(row => row?.annexures || []).filter(Boolean);
+    const map = new Map<string, number>();
+    let counter = 1;
+    all.forEach(annex => {
+      if (annex?.id) map.set(annex.id, counter++);
+    });
+    return map;
+  }
+
+  if (isWpLikeFamily(courtType) || courtType === "OriginalApplicationCAT" || isScWpFamily(courtType)) {
     return new Map<string, number>(
       wpAnnexureOrderFromLods(rows || [])
         .filter(e => e?.annex?.id)

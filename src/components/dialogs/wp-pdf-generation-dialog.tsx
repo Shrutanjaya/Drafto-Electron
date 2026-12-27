@@ -18,6 +18,7 @@ import type { DraftoProject } from "@/lib/schema";
 import { wpPreflight } from "@/lib/wp/wp-preflight";
 import { wpFrontMatterOrder, wpActiveCms, wpCmTitle } from "@/lib/wp/wp-actions";
 import { wpAnnexureOrder, annexLabel, cmAnnexLabel, cmAnnexIndexText } from "@/lib/wp/wp-annexures";
+import { resolveCourtFormat } from "@/lib/custom-court/court-format";
 import { getWpFiledBy } from "@/lib/wp/wp-settings";
 import { hasUsableFile, fileNameOf, refreshFileAvailability } from "@/lib/file-availability";
 import { annexureDetails } from "@/lib/annexure-details";
@@ -56,6 +57,7 @@ const stripHtmlText = (s: unknown) =>
   String(s ?? "").replace(/<[^>]*>/g, " ").replace(/&nbsp;/g, " ").replace(/\s+/g, " ").trim();
 
 function validateWpProjectForPdf(project: DraftoProject): WpValidationResult {
+  const fmt = resolveCourtFormat(project);
   const warnings: WpValidationResult["warnings"] = [];
   const issues: WpValidationResult["issues"] = [];
 
@@ -80,33 +82,43 @@ function validateWpProjectForPdf(project: DraftoProject): WpValidationResult {
 
   // 1. Preliminary
   const prelimItems: WpValidationItem[] = [];
+  if (fmt.isCustom) {
+    if (!fmt.courtName) {
+      prelimItems.push({ label: "Court & Format — Court / Forum Name", tabId: "preliminary", subSection: "courtFormat" });
+    }
+    if (!fmt.documentType) {
+      prelimItems.push({ label: "Court & Format — Document / Petition Type", tabId: "preliminary", subSection: "courtFormat" });
+    }
+  }
   if (!(project.petitioners || []).some((p) => p?.name?.trim())) {
-    prelimItems.push({ label: "Petitioner No. 1 Name", tabId: "preliminary", subSection: "parties" });
+    prelimItems.push({ label: `${fmt.party1} No. 1 Name`, tabId: "preliminary", subSection: "parties" });
   }
   if (!(project.respondents || []).some((r) => r?.name?.trim())) {
-    prelimItems.push({ label: "Respondent No. 1 Name", tabId: "preliminary", subSection: "parties" });
+    prelimItems.push({ label: `${fmt.party2} No. 1 Name`, tabId: "preliminary", subSection: "parties" });
   }
 
-  // Index Disclosures
-  const d = (project.wp as any)?.indexDisclosures || {};
-  if (!String(d.mainLawPoint || "").trim()) {
-    prelimItems.push({ label: "Index Disclosures — Main Law Point", tabId: "preliminary", subSection: "disclosures" });
-  }
-  if (d.caveatReceived && !String(d.caveatDetails || "").trim()) {
-    prelimItems.push({ label: "Index Disclosures — Caveat Details", tabId: "preliminary", subSection: "disclosures" });
-  }
-  if (d.constitutionalValidityChallenged && !String(d.constitutionalValidityDetails || "").trim()) {
-    prelimItems.push({ label: "Index Disclosures — Constitutional Validity Details", tabId: "preliminary", subSection: "disclosures" });
-  }
-  if (d.mpMlaInvolved && !String(d.mpMlaDetails || "").trim()) {
-    prelimItems.push({ label: "Index Disclosures — MP / MLA Details", tabId: "preliminary", subSection: "disclosures" });
-  }
-  if (!d.hardAndSoftCopySame) {
-    warnings.push({
-      text: "Index Disclosure Note (ix) (hard copy & soft copy identity certificate) is not ticked.",
-      tabId: "preliminary",
-      subSection: "disclosures",
-    });
+  // Index Disclosures (Delhi HC only)
+  if (fmt.includeIndexDisclosures) {
+    const d = (project.wp as any)?.indexDisclosures || {};
+    if (!String(d.mainLawPoint || "").trim()) {
+      prelimItems.push({ label: "Index Disclosures — Main Law Point", tabId: "preliminary", subSection: "disclosures" });
+    }
+    if (d.caveatReceived && !String(d.caveatDetails || "").trim()) {
+      prelimItems.push({ label: "Index Disclosures — Caveat Details", tabId: "preliminary", subSection: "disclosures" });
+    }
+    if (d.constitutionalValidityChallenged && !String(d.constitutionalValidityDetails || "").trim()) {
+      prelimItems.push({ label: "Index Disclosures — Constitutional Validity Details", tabId: "preliminary", subSection: "disclosures" });
+    }
+    if (d.mpMlaInvolved && !String(d.mpMlaDetails || "").trim()) {
+      prelimItems.push({ label: "Index Disclosures — MP / MLA Details", tabId: "preliminary", subSection: "disclosures" });
+    }
+    if (!d.hardAndSoftCopySame) {
+      warnings.push({
+        text: "Index Disclosure Note (ix) (hard copy & soft copy identity certificate) is not ticked.",
+        tabId: "preliminary",
+        subSection: "disclosures",
+      });
+    }
   }
 
   // Advocate Details (project value OR Settings default)
@@ -171,10 +183,10 @@ function validateWpProjectForPdf(project: DraftoProject): WpValidationResult {
     issues.push({ tab: "Petition", tabId: "petition", items: petItems });
   }
 
-  // 3. Applications (Custom CMs with missing essentials)
+  // 3. Applications (Custom CMs/IAs with missing essentials)
   const cmItems: WpValidationItem[] = [];
   ((project.wp as any)?.customCms || []).forEach((cm: any, idx: number) => {
-    const labelPrefix = cm?.title?.trim() || `Custom CM #${idx + 1}`;
+    const labelPrefix = cm?.title?.trim() || `Custom ${fmt.appShort} #${idx + 1}`;
     const targetSub = cm?.id || `custom-${idx}`;
     if (!String(cm?.title || "").trim()) {
       cmItems.push({ label: `${labelPrefix} — Application Title`, tabId: "cms", subSection: targetSub });
@@ -254,7 +266,8 @@ export function WpPdfGenerationDialog({
   };
 
   const { openManageSubscription } = useEntitlement();
-  const permission = useExportPermission("WritPetitionDHC");
+  const activeCourtType = form.watch("courtType");
+  const permission = useExportPermission(activeCourtType === "CustomCourt" ? "CustomCourt" : "WritPetitionDHC");
   const canExport = permission.allowed;
 
   // Cleanup on unmount
@@ -500,6 +513,7 @@ export function WpPdfGenerationDialog({
   };
 
   const project = form.watch();
+  const fmt = resolveCourtFormat(project as DraftoProject);
 
   // Front matter order
   const order = wpFrontMatterOrder(project as DraftoProject);
@@ -570,11 +584,11 @@ export function WpPdfGenerationDialog({
 
   initialItems.push({
     id: "petition",
-    label: "Writ Petition Affidavit",
+    label: `${fmt.documentType} Affidavit`,
     sNo: sNoCounter++,
-    particulars: "Writ Petition & Affidavit",
+    particulars: `${fmt.documentType} & Affidavit`,
     notes: getItemNotes(
-      "Petition auto-generated. Signed/notarized affidavit required.",
+      `${fmt.documentType} auto-generated. Signed/notarized affidavit required.`,
       ["petition", "affidavit"]
     ),
     status: hasPetitionAff ? "user_uploaded" : "mandatory_missing",
@@ -601,7 +615,7 @@ export function WpPdfGenerationDialog({
   annexures.forEach(({ annex, pNumber }) => {
     const isColly = !!annex.isColly;
     const aPath = annexurePath(annex.id);
-    const title = `${annexLabel(pNumber, annex)}: ${annexureDetails(annex)}`;
+    const title = `${annexLabel(pNumber, annex, fmt.annexureSeries)}: ${annexureDetails(annex)}`;
 
     if (isColly) {
       const constituents = annex.collyDocuments || [];
@@ -741,15 +755,15 @@ export function WpPdfGenerationDialog({
 
   const wpCmAffidavitLabel = (title: string): string => {
     const clean = (title || "").trim();
-    if (!clean) return "Affidavit for the CM";
+    if (!clean) return `Affidavit for the ${fmt.appShort}`;
     const stripped = clean.replace(
       /^Application\s+(?:under\s+.*?\s+)?(?=(?:seeking|for|to|praying|condoning|directing|staying)\b)/i,
       ""
     );
     if (stripped !== clean) {
-      return `Affidavit for the CM ${stripped}`;
+      return `Affidavit for the ${fmt.appShort} ${stripped}`;
     }
-    return `Affidavit for the CM (${clean})`;
+    return `Affidavit for the ${fmt.appShort} (${clean})`;
   };
 
   cms.forEach((cm, i) => {
@@ -762,7 +776,7 @@ export function WpPdfGenerationDialog({
 
     tailItems.push({
       id: `cm:${i}`,
-      label: `${wpCmTitle(cm)} — Affidavit`,
+      label: `${wpCmTitle(cm, project as DraftoProject)} — Affidavit`,
       sNo: sNoCounter++,
       particulars: wpCmAffidavitLabel(cm.title),
       notes: getItemNotes(
@@ -872,7 +886,7 @@ export function WpPdfGenerationDialog({
     }
   });
 
-  const customOptions = (
+  const customOptions = order.length > 1 ? (
     <div className="space-y-1 pb-1">
       <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
         Front matter order
@@ -910,7 +924,7 @@ export function WpPdfGenerationDialog({
         ))}
       </div>
     </div>
-  );
+  ) : undefined;
 
   const handleGo = async () => {
     setIsGenerating(true);
@@ -1052,7 +1066,7 @@ export function WpPdfGenerationDialog({
         open={open}
         onOpenChange={setOpen}
         title="Paperbook Generator"
-        description="Assemble the Writ Petition paperbook. Upload filing documents and any signed/executed copies."
+        description={`Assemble the ${fmt.documentType} paperbook. Upload filing documents and any signed/executed copies.`}
         sections={{
           initial: initialItems,
           annexures: annexureItems,

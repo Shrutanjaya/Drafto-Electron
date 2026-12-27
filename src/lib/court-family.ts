@@ -16,6 +16,8 @@
 
 import type { DraftoProject, LodTableItem, Annexure } from "@/lib/schema";
 import { newBlankProject } from "@/lib/project-defaults";
+import { factsRowsFromLod } from "@/lib/wp/facts-mode";
+import { annexSeriesForProject } from "@/lib/annex-prefix";
 
 export type ProjectCourtType = DraftoProject["courtType"];
 
@@ -49,7 +51,22 @@ export function isPil(courtType?: ProjectCourtType | string): boolean {
   return courtType === "WritPetitionPIL";
 }
 
-export type CourtForumId = "SC" | "DHC" | "CAT";
+/** Custom court & custom document type (reuses HC-WP engine without Index Disclosures). */
+export function isCustomCourt(courtType?: ProjectCourtType | string): boolean {
+  return courtType === "CustomCourt";
+}
+
+/** Subsequent filing in an existing matter (IA, Counter-Affidavit, Rejoinder, Addl. Affidavit, Written Submissions). */
+export function isExistingFiling(courtType?: ProjectCourtType | string): boolean {
+  return courtType === "ExistingMatterFiling";
+}
+
+/** Delhi HC Writ Petition OR Custom Court — both share the WP engine. */
+export function isWpLikeFamily(courtType?: ProjectCourtType | string): boolean {
+  return courtType === "WritPetitionDHC" || courtType === "CustomCourt";
+}
+
+export type CourtForumId = "SC" | "DHC" | "CAT" | "Custom" | "Filing";
 
 export interface DocumentTypeOption {
   type: ProjectCourtType;
@@ -58,7 +75,7 @@ export interface DocumentTypeOption {
   description: string;
   forumId: CourtForumId;
   forumName: string;
-  extension: "drafto" | "scappeal" | "scwp" | "scpil" | "dhcwp" | "catoa";
+  extension: "drafto" | "scappeal" | "scwp" | "scpil" | "dhcwp" | "catoa" | "custom" | "filing";
 }
 
 export const ALL_DOCUMENT_TYPES: DocumentTypeOption[] = [
@@ -116,11 +133,31 @@ export const ALL_DOCUMENT_TYPES: DocumentTypeOption[] = [
     forumName: "Central Administrative Tribunal",
     extension: "catoa",
   },
+  {
+    type: "CustomCourt",
+    label: "Custom Court / Petition",
+    badge: "Any Court or Tribunal",
+    description: "Specify any High Court, Tribunal, Commission, or Authority, custom petition type, salutation, and annexure series.",
+    forumId: "Custom",
+    forumName: "Custom Court / Forum",
+    extension: "custom",
+  },
+  {
+    type: "ExistingMatterFiling",
+    label: "Filing in an Existing Matter",
+    badge: "IA · Counter · Rejoinder · WS",
+    description: "Draft an IA, Counter-Affidavit, Rejoinder, Additional Affidavit, or Written Submissions in an ongoing matter.",
+    forumId: "Filing",
+    forumName: "Existing Matter Filing",
+    extension: "filing",
+  },
 ];
 
 export function getForumForCourtType(courtType?: ProjectCourtType | string): CourtForumId {
   if (courtType === "WritPetitionDHC") return "DHC";
   if (courtType === "OriginalApplicationCAT") return "CAT";
+  if (courtType === "CustomCourt") return "Custom";
+  if (courtType === "ExistingMatterFiling") return "Filing";
   return "SC";
 }
 
@@ -128,6 +165,8 @@ export function getForumName(courtType?: ProjectCourtType | string): string {
   const forum = getForumForCourtType(courtType);
   if (forum === "DHC") return "High Court of Delhi";
   if (forum === "CAT") return "Central Administrative Tribunal";
+  if (forum === "Custom") return "Custom Court / Forum";
+  if (forum === "Filing") return "Existing Matter Filing";
   return "Supreme Court of India";
 }
 
@@ -242,7 +281,7 @@ export function convertProjectCourtType(
 export function getDifferentCourtDocumentTypes(courtType?: ProjectCourtType | string): DocumentTypeOption[] {
   const currentCt = courtType ?? "SLP";
   const currentForum = getForumForCourtType(currentCt);
-  return ALL_DOCUMENT_TYPES.filter((d) => d.forumId !== currentForum);
+  return ALL_DOCUMENT_TYPES.filter((d) => d.forumId !== currentForum && d.type !== "ExistingMatterFiling");
 }
 
 /**
@@ -388,6 +427,7 @@ export function forkProjectToCourt(
     targetCourtType === "Appeal" ||
     isScWpFamily(targetCourtType) ||
     targetCourtType === "WritPetitionDHC" ||
+    targetCourtType === "CustomCourt" ||
     targetCourtType === "OriginalApplicationCAT";
 
   if (targetCourtType === "SLP" && sourceMode === "facts" && sourceFactsRows.some((r) => (r.annexures || []).length > 0)) {
@@ -413,6 +453,8 @@ export function forkProjectToCourt(
     if (sourceFactsRows.length > 0) {
       target.oa.factsRows = sourceFactsRows;
       if (sourceMode === "facts") target.oa.annexureMode = "facts";
+    } else if (dates.length > 0) {
+      target.oa.factsRows = factsRowsFromLod(target);
     }
   } else if (targetSupportsFactsTable) {
     target.wp = target.wp || ({} as any);
@@ -420,10 +462,125 @@ export function forkProjectToCourt(
     if (sourceFactsRows.length > 0) {
       target.wp.factsRows = sourceFactsRows;
       if (sourceMode === "facts") target.wp.annexureMode = "facts";
+    } else if (dates.length > 0) {
+      target.wp.factsRows = factsRowsFromLod(target);
     }
   }
 
-  // 5. Impugned Order slot — only for SLP and Statutory Appeal where challenged orders live
+  // 5. Grounds (preserved with headings intact across all courts)
+  if (cleanSource.grounds && cleanSource.grounds.length > 0) {
+    const validGrounds = cleanSource.grounds.filter(
+      (g) => g?.particulars?.trim() || g?.heading?.trim()
+    );
+    if (validGrounds.length > 0) {
+      target.grounds = validGrounds.map((g) => ({
+        ...g,
+        id: `item_${Math.random().toString(36).slice(2, 9)}`,
+      }));
+    }
+  }
+
+  // 6. Reliefs / Prayers (carry over from Appeal / SC WP / DHC WP / CAT OA / CustomCourt)
+  const rawSourceReliefs =
+    cleanSource.courtType === "Appeal"
+      ? (cleanSource.appeal?.prayers || [])
+      : cleanSource.courtType === "OriginalApplicationCAT"
+        ? (cleanSource.oa?.reliefs || [])
+        : (cleanSource.wp?.reliefs || []);
+  const validSourceReliefs = rawSourceReliefs.filter(
+    (r) => String(r?.particulars || "").replace(/<[^>]+>/g, "").trim() || String(r?.heading || "").trim()
+  );
+  if (validSourceReliefs.length > 0) {
+    const clonedReliefs = validSourceReliefs.map((r) => ({
+      ...r,
+      id: `item_${Math.random().toString(36).slice(2, 9)}`,
+    }));
+    if (targetCourtType === "OriginalApplicationCAT") {
+      target.oa = target.oa || ({} as any);
+      target.oa.reliefs = clonedReliefs;
+    } else if (targetCourtType === "Appeal") {
+      target.appeal = target.appeal || ({} as any);
+      target.appeal.prayers = clonedReliefs;
+    } else if (
+      isScWpFamily(targetCourtType) ||
+      targetCourtType === "WritPetitionDHC" ||
+      targetCourtType === "CustomCourt"
+    ) {
+      target.wp = target.wp || ({} as any);
+      target.wp.reliefs = clonedReliefs;
+    }
+  }
+
+  // 7. Deponent & Advocate details (bridge SC AoR / DHC Advocate / CAT Advocate cleanly)
+  if (cleanSource.deponent) {
+    const sd = cleanSource.deponent;
+    if (sd.name?.trim() || sd.fatherName?.trim() || sd.address?.trim()) {
+      target.deponent = { ...target.deponent, ...sd };
+    }
+  }
+  if (cleanSource.advocate) {
+    target.advocate = { ...target.advocate, ...cleanSource.advocate };
+  }
+  const srcAdvObj =
+    cleanSource.courtType === "OriginalApplicationCAT"
+      ? cleanSource.oa?.advocate
+      : cleanSource.wp?.advocate;
+  const bridgedAdv = {
+    name: srcAdvObj?.name?.trim() || cleanSource.advocate?.aorName?.trim() || "",
+    firm: srcAdvObj?.firm?.trim() || "",
+    address: srcAdvObj?.address?.trim() || "",
+    enrolmentNo: srcAdvObj?.enrolmentNo?.trim() || (cleanSource.advocate?.aorCode?.trim() ? `AoR Code: ${cleanSource.advocate.aorCode.trim()}` : ""),
+    email: srcAdvObj?.email?.trim() || cleanSource.listingProforma?.general?.petitionerEmail?.trim() || "",
+    phone: srcAdvObj?.phone?.trim() || cleanSource.listingProforma?.general?.petitionerPhone?.trim() || "",
+  };
+  if (targetCourtType === "OriginalApplicationCAT") {
+    target.oa = target.oa || ({} as any);
+    target.oa.advocate = {
+      name: bridgedAdv.name || target.oa.advocate?.name || "",
+      firm: bridgedAdv.firm || target.oa.advocate?.firm || "",
+      address: bridgedAdv.address || target.oa.advocate?.address || "",
+      enrolmentNo: bridgedAdv.enrolmentNo || target.oa.advocate?.enrolmentNo || "",
+      email: bridgedAdv.email || target.oa.advocate?.email || "",
+      phone: bridgedAdv.phone || target.oa.advocate?.phone || "",
+    };
+  } else if (targetCourtType === "WritPetitionDHC" || targetCourtType === "CustomCourt") {
+    target.wp = target.wp || ({} as any);
+    target.wp.advocate = {
+      name: bridgedAdv.name || target.wp.advocate?.name || "",
+      firm: bridgedAdv.firm || target.wp.advocate?.firm || "",
+      address: bridgedAdv.address || target.wp.advocate?.address || "",
+      enrolmentNo: bridgedAdv.enrolmentNo || target.wp.advocate?.enrolmentNo || "",
+      email: bridgedAdv.email || target.wp.advocate?.email || "",
+      phone: bridgedAdv.phone || target.wp.advocate?.phone || "",
+    };
+    if (cleanSource.wp?.petitionerSignaturePng) {
+      target.wp.petitionerSignaturePng = cleanSource.wp.petitionerSignaturePng;
+      target.wp.petitionerSignatureW = cleanSource.wp.petitionerSignatureW || 0;
+      target.wp.petitionerSignatureH = cleanSource.wp.petitionerSignatureH || 0;
+    }
+  }
+  if ((isSlpFamily(targetCourtType) || isScWpFamily(targetCourtType)) && !target.advocate.aorName && bridgedAdv.name) {
+    target.advocate.aorName = bridgedAdv.name;
+  }
+
+  // 8. Smart Custom Court defaults when forking into CustomCourt
+  if (targetCourtType === "CustomCourt") {
+    const srcSeries = annexSeriesForProject(cleanSource);
+    target.customCourt.annexureSeries = srcSeries.style;
+    target.customCourt.annexureCustomPrefix = srcSeries.customPrefix || "";
+    if (cleanSource.courtType === "Appeal") {
+      target.customCourt.petitionerNoun = "Appellant";
+      target.customCourt.documentType = cleanSource.caseType === "Criminal" ? "Criminal Appeal" : "Civil Appeal";
+    } else if (cleanSource.courtType === "OriginalApplicationCAT") {
+      target.customCourt.petitionerNoun = "Applicant";
+      target.customCourt.documentType = "Original Application";
+    } else {
+      target.customCourt.petitionerNoun = "Petitioner";
+      target.customCourt.documentType = cleanSource.caseType === "Criminal" ? "Writ Petition (Criminal)" : "Writ Petition (Civil)";
+    }
+  }
+
+  // 9. Impugned Order slot — only for SLP and Statutory Appeal where challenged orders live
   if (isSlpFamily(targetCourtType)) {
     target.impugnedOrders = [
       {
@@ -549,7 +706,8 @@ export function importProjectData(
     } else if (
       next.courtType === "Appeal" ||
       isScWpFamily(next.courtType) ||
-      next.courtType === "WritPetitionDHC"
+      next.courtType === "WritPetitionDHC" ||
+      next.courtType === "CustomCourt"
     ) {
       next.wp = next.wp || ({} as any);
       if (narrative) next.wp.facts = narrative;

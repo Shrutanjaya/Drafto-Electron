@@ -4,9 +4,11 @@ import React, { useEffect, useMemo, useRef, useState, useCallback } from "react"
 import {
   Building2,
   Clock,
+  FilePenLine,
   FilePlus2,
   FileText,
   FolderOpen,
+  Gavel,
   Landmark,
   Loader2,
   Lock,
@@ -63,7 +65,7 @@ interface HubProjectItem {
   courtType: CourtType;
 }
 
-type ForumFilter = "ALL" | "SC" | "HC-DEL" | "CAT";
+type ForumFilter = "ALL" | "SC" | "HC-DEL" | "CAT" | "OTHER";
 
 function inferCourtType(fileNameOrPath: string, rawCourtType?: string): CourtType {
   const valid: CourtType[] = [
@@ -73,6 +75,8 @@ function inferCourtType(fileNameOrPath: string, rawCourtType?: string): CourtTyp
     "WritPetitionPIL",
     "WritPetitionDHC",
     "OriginalApplicationCAT",
+    "CustomCourt",
+    "ExistingMatterFiling",
   ];
   if (rawCourtType && (valid as string[]).includes(rawCourtType)) {
     return rawCourtType as CourtType;
@@ -83,6 +87,8 @@ function inferCourtType(fileNameOrPath: string, rawCourtType?: string): CourtTyp
   if (lower.endsWith(".scpil")) return "WritPetitionPIL";
   if (lower.endsWith(".dhcwp")) return "WritPetitionDHC";
   if (lower.endsWith(".catoa")) return "OriginalApplicationCAT";
+  if (lower.endsWith(".custom")) return "CustomCourt";
+  if (lower.endsWith(".filing")) return "ExistingMatterFiling";
   return "SLP";
 }
 
@@ -127,6 +133,20 @@ function badgesForCourtType(ct: CourtType): {
         courtLabel: "CAT",
         courtClass: "bg-amber-50 text-amber-700 border-amber-200/80 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800/60",
         petitionLabel: "Original Application",
+      };
+    case "CustomCourt":
+      return {
+        forumKey: "OTHER",
+        courtLabel: "Custom Court",
+        courtClass: "bg-violet-50 text-violet-700 border-violet-200/80 dark:bg-violet-950/60 dark:text-violet-300 dark:border-violet-800/60",
+        petitionLabel: "Custom Petition",
+      };
+    case "ExistingMatterFiling":
+      return {
+        forumKey: "OTHER",
+        courtLabel: "Existing Matter",
+        courtClass: "bg-sky-50 text-sky-700 border-sky-200/80 dark:bg-sky-950/60 dark:text-sky-300 dark:border-sky-800/60",
+        petitionLabel: "Filing",
       };
     case "SLP":
     default:
@@ -222,6 +242,22 @@ const CAT_CARD: DraftTypeCard = {
   beta: true,
 };
 
+const CUSTOM_COURT_CARD: DraftTypeCard = {
+  courtType: "CustomCourt",
+  icon: Gavel,
+  title: "Custom Court / Petition",
+  subtitle: "Any High Court, Tribunal, Commission, or Authority",
+  beta: true,
+};
+
+const EXISTING_FILING_CARD: DraftTypeCard = {
+  courtType: "ExistingMatterFiling",
+  icon: FilePenLine,
+  title: "Filing in an Existing Matter",
+  subtitle: "IA, Counter-Affidavit, Rejoinder, Addl. Affidavit, Written Submissions",
+  beta: true,
+};
+
 const BetaChip = () => (
   <span className="rounded bg-amber-100 px-1 py-0.5 text-[8.5px] font-bold uppercase tracking-wider text-amber-700 dark:bg-amber-900/40 dark:text-amber-300">
     Beta
@@ -239,6 +275,8 @@ export function WelcomeHub({ onOpenPath, onOpenFile, onNewProject }: WelcomeHubP
   const canDraftPil = useCanDraft("WritPetitionPIL");
   const canDraftWp = useCanDraft("WritPetitionDHC");
   const canDraftOa = useCanDraft("OriginalApplicationCAT");
+  const canDraftCustom = useCanDraft("CustomCourt");
+  const canDraftFiling = useCanDraft("ExistingMatterFiling");
   const allowed: Record<CourtType, boolean> = {
     SLP: canDraftSlp,
     Appeal: canDraftAppeal,
@@ -246,6 +284,8 @@ export function WelcomeHub({ onOpenPath, onOpenFile, onNewProject }: WelcomeHubP
     WritPetitionPIL: canDraftPil,
     WritPetitionDHC: canDraftWp,
     OriginalApplicationCAT: canDraftOa,
+    CustomCourt: canDraftCustom,
+    ExistingMatterFiling: canDraftFiling,
   };
 
   const [recentItems, setRecentItems] = useState<HubProjectItem[]>([]);
@@ -690,6 +730,7 @@ export function WelcomeHub({ onOpenPath, onOpenFile, onNewProject }: WelcomeHubP
                   { id: "SC", label: "Supreme Court" },
                   { id: "HC-DEL", label: "Delhi HC" },
                   ...(OA_ENABLED ? [{ id: "CAT", label: "CAT" }] : []),
+                  { id: "OTHER", label: "Custom & Filings" },
                 ] as Array<{ id: ForumFilter; label: string }>
               ).map((tab) => (
                 <button
@@ -828,6 +869,18 @@ export function WelcomeHub({ onOpenPath, onOpenFile, onNewProject }: WelcomeHubP
                 <div>{renderDraftCard(CAT_CARD)}</div>
               </div>
             )}
+
+            {/* Any Other Court / Subsequent Filings */}
+            <div className="space-y-1.5 pt-1 border-t border-border/60">
+              <div className="flex items-center gap-1.5 text-[10.5px] font-bold uppercase tracking-wider text-muted-foreground">
+                <Gavel className="h-3 w-3 text-violet-500" />
+                <span>Custom Court &amp; Subsequent Filings</span>
+              </div>
+              <div className="space-y-1.5">
+                {renderDraftCard(CUSTOM_COURT_CARD)}
+                {renderDraftCard(EXISTING_FILING_CARD)}
+              </div>
+            </div>
           </aside>
         </div>
       </div>
@@ -836,7 +889,7 @@ export function WelcomeHub({ onOpenPath, onOpenFile, onNewProject }: WelcomeHubP
         type="file"
         ref={fileInputRef}
         onChange={handleBrowserFileChange}
-        accept=".drafto,.scappeal,.scwp,.scpil,.dhcwp,.catoa"
+        accept=".drafto,.scappeal,.scwp,.scpil,.dhcwp,.catoa,.custom,.filing"
         className="hidden"
       />
     </div>

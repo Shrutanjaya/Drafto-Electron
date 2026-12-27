@@ -4,6 +4,7 @@
 import type { DraftoProject, Annexure, CustomIa, IaAnnexure } from "@/lib/schema";
 import { annexureRowsOf } from "./facts-mode";
 import { cleanAnnexureTitle } from "@/lib/annexure-details";
+import { formatAnnexureLabel, type AnnexureSeriesConfig } from "@/lib/annex-prefix";
 
 // Ordered annexures with their P-numbers. Impugned-order annexures sort first
 // (P-1…), then the remaining annexures in List-of-Dates order. The array form
@@ -39,8 +40,12 @@ export function wpAnnexureOrder(project: DraftoProject): { annex: Annexure; pNum
   return wpAnnexureOrderFromLods(annexureRowsOf(project));
 }
 
-export function annexLabel(pNumber: number, annex: Annexure, prefix: string = "P"): string {
-  return `Annexure ${prefix}-${pNumber}${annex.isColly ? " (Colly)" : ""}`;
+export function annexLabel(
+  pNumber: number,
+  annex: Annexure,
+  prefixOrSeries: AnnexureSeriesConfig | string = "P"
+): string {
+  return formatAnnexureLabel(pNumber, prefixOrSeries, Boolean(annex?.isColly));
 }
 
 // ── Custom-CM annexures (A-series) ──────────────────────────────────────────

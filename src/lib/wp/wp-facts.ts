@@ -19,6 +19,7 @@ import { annexureNumbering } from "@/lib/annexure-numbering";
 import { annexureRowsOf } from "./facts-mode";
 import { isAppeal, isScWpFamily } from "@/lib/court-family";
 import { cleanAnnexureTitle } from "@/lib/annexure-details";
+import { formatAnnexureLabel, type AnnexureSeriesConfig } from "@/lib/annex-prefix";
 
 function stripHtml(html: string): string {
   return (html || "")
@@ -189,10 +190,10 @@ export function withAnnexureCustomText(sentence: string, annex: { customText?: s
 export function factsAnnexureSentenceParts(
   pNumber: number,
   annex: Annexure,
-  prefix: string = "P",
+  prefixOrSeries: AnnexureSeriesConfig | string = "P",
   pageRangeText?: string
 ): { label: string; rest: string } {
-  const baseLabel = annexLabel(pNumber, annex, prefix);
+  const baseLabel = annexLabel(pNumber, annex, prefixOrSeries);
   const label = pageRangeText ? `${baseLabel} ${pageRangeText}` : baseLabel;
   const dated = annex.date ? ` dated ${annex.date}` : "";
   const cleanTitle = cleanAnnexureTitle(annex.title, annex.date, { stripCopyPrefix: true });
@@ -205,10 +206,10 @@ export function factsAnnexureSentenceParts(
 export function factsAnnexureSentence(
   pNumber: number,
   annex: Annexure,
-  prefix: string = "P",
+  prefixOrSeries: AnnexureSeriesConfig | string = "P",
   pageRangeText?: string
 ): string {
-  const { label, rest } = factsAnnexureSentenceParts(pNumber, annex, prefix, pageRangeText);
+  const { label, rest } = factsAnnexureSentenceParts(pNumber, annex, prefixOrSeries, pageRangeText);
   return label + rest;
 }
 
@@ -216,10 +217,10 @@ export function factsAnnexureSentence(
 export function factsAnnexureSentenceHtml(
   pNumber: number,
   annex: Annexure,
-  prefix: string = "P",
+  prefixOrSeries: AnnexureSeriesConfig | string = "P",
   pageRangeText?: string
 ): string {
-  const { label, rest } = factsAnnexureSentenceParts(pNumber, annex, prefix, pageRangeText);
+  const { label, rest } = factsAnnexureSentenceParts(pNumber, annex, prefixOrSeries, pageRangeText);
   return `<b>${escapeHtml(label)}</b>${escapeHtml(rest)}`;
 }
 
@@ -228,7 +229,7 @@ export function injectAnnexurePageRangesIntoFacts(
   factsHtml: string,
   projectData: DraftoProject,
   annexurePageRanges?: Map<string, { start: number; end: number }>,
-  prefix: string = "P"
+  prefixOrSeries: AnnexureSeriesConfig | string = "P"
 ): string {
   if (!factsHtml) return "";
   let updated = factsHtml;
@@ -238,6 +239,7 @@ export function injectAnnexurePageRangesIntoFacts(
     .flatMap(r => r.annexures || [])
     .filter(a => a && numMap.has(a.id))
     .map(a => ({ annex: a, pNumber: numMap.get(a.id)! }));
+  const escapeRx = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   for (const { annex, pNumber } of ordered) {
     const pr = annexurePageRanges?.get(annex.id);
     const prText = pr
@@ -246,7 +248,8 @@ export function injectAnnexurePageRangesIntoFacts(
         : `(pp.${pr.start} to ${pr.end})`
       : "(pp.___ to ___)";
 
-    const basePattern = `Annexure\\s+${prefix}-${pNumber}(?!\\d)(?:\\s*\\(Colly\\))?`;
+    const exactLabel = formatAnnexureLabel(pNumber, prefixOrSeries, false);
+    const basePattern = `${escapeRx(exactLabel)}(?!\\d)(?:\\s*\\(Colly\\))?`;
 
     // 1. Existing page range inside tag or plain: e.g. "Annexure P-2 (pp.___ to ___)" or "<b>Annexure P-2 (pp.___ to ___)</b>"
     const regexParenInsideOrPlain = new RegExp(`(${basePattern})\\s*\\(pp?\\.?[^)]*\\)`, "gi");

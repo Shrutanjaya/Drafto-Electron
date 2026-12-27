@@ -142,6 +142,11 @@ function DraftoClientInner() {
     setViewMode("workspace");
   }, []);
 
+  const handleOpenPathFromMcp = useCallback((filePath: string) => {
+    setPendingOpen({ type: "path", filePath, skipConfirm: true });
+    setViewMode("workspace");
+  }, []);
+
   const handleOpenFileFromHub = useCallback((file: File) => {
     setPendingOpen({ type: "file", file });
     setViewMode("workspace");
@@ -149,7 +154,19 @@ function DraftoClientInner() {
 
   const handleNewProjectFromHub = useCallback(
     (ct: DraftoProject["courtType"]) => {
+      window.dispatchEvent(new CustomEvent("drafto-detach-file-path"));
       form.reset(newBlankProject(ct));
+      window.dispatchEvent(new CustomEvent("drafto-reset-history"));
+      setPendingOpen(null);
+      setViewMode("workspace");
+    },
+    [form]
+  );
+
+  const handleReplaceProjectForMcp = useCallback(
+    (nextProject: DraftoProject) => {
+      window.dispatchEvent(new CustomEvent("drafto-detach-file-path"));
+      form.reset(nextProject);
       window.dispatchEvent(new CustomEvent("drafto-reset-history"));
       setPendingOpen(null);
       setViewMode("workspace");
@@ -173,8 +190,9 @@ function DraftoClientInner() {
     viewMode,
     readOnly,
     undo,
-    onOpenPath: handleOpenPathFromHub,
+    onOpenPath: handleOpenPathFromMcp,
     onNewProject: handleNewProjectFromHub,
+    onReplaceProject: handleReplaceProjectForMcp,
   });
 
   if (viewMode === "welcome") {

@@ -216,7 +216,16 @@ export const draftoProjectSchema = z.object({
   // "WritPetitionDHC" selects the Delhi High Court writ-petition interface.
   // "WritPetitionSC" selects the Supreme Court writ-petition interface.
   // "WritPetitionPIL" selects the Supreme Court PIL writ-petition interface.
-  courtType: z.enum(["SLP", "Appeal", "WritPetitionSC", "WritPetitionPIL", "WritPetitionDHC", "OriginalApplicationCAT"]).default("SLP"),
+  courtType: z.enum([
+    "SLP",
+    "Appeal",
+    "WritPetitionSC",
+    "WritPetitionPIL",
+    "WritPetitionDHC",
+    "OriginalApplicationCAT",
+    "CustomCourt",
+    "ExistingMatterFiling",
+  ]).default("SLP"),
   isCommonOrder: z.boolean().default(false),
   commonOrderParties: z.array(commonOrderPartyGroupSchema).default([]),
   impugnedOrders: z.array(impugnedOrderSchema).default(() => [impugnedOrderSchema.parse({})]),
@@ -721,6 +730,119 @@ export const draftoProjectSchema = z.object({
       courtFee: collyDocumentSchema.pick({ file: true, filePath: true }).default({}),
       proofOfService: collyDocumentSchema.pick({ file: true, filePath: true }).default({}),
       signedAffidavit: collyDocumentSchema.pick({ file: true, filePath: true }).default({}),
+      signedVakalatnama: collyDocumentSchema.pick({ file: true, filePath: true }).default({}),
+    }).default({}),
+  }).default({}),
+
+  // ── Custom Court & Document Type ────────────────────────────────────────
+  // Active when courtType === "CustomCourt". Shares the HC-WP drafting data
+  // (wp.factsRows, wp.reliefs, wp.cms, wp.customCms, wp.advocate, wp.uploads,
+  // wp.petitionerSignaturePng) without Index Disclosures, with IAs instead of CMs.
+  customCourt: z.object({
+    courtName: z.string().default(""),
+    jurisdiction: z.string().default(""),
+    documentType: z.string().default("Writ Petition"),
+    caseNumberPlaceholder: z.string().default(""),
+    provisionSubtitle: z.string().default(""),
+    salutationHonorific: z.enum(["Hon'ble", "Ld.", "custom"]).default("Hon'ble"),
+    salutationHonorificCustom: z.string().default(""),
+    forumNoun: z.enum(["Court", "Tribunal", "Commission", "Authority", "Ombudsman", "Bench", "Arbitral Tribunal", "custom"]).default("Court"),
+    forumNounCustom: z.string().default(""),
+    petitionerNoun: z.enum(["Petitioner", "Appellant", "Applicant", "Plaintiff", "Complainant", "Claimant", "custom"]).default("Petitioner"),
+    petitionerNounCustom: z.string().default(""),
+    respondentNoun: z.enum(["Respondent", "Defendant", "Opposite Party", "Non-Applicant", "custom"]).default("Respondent"),
+    respondentNounCustom: z.string().default(""),
+    annexureSeries: z.enum(["P", "A", "R", "R-num", "RJ", "numeric", "alpha", "custom"]).default("P"),
+    annexureCustomPrefix: z.string().default(""),
+    applicationTerm: z.enum(["IA", "CM", "MA", "custom"]).default("IA"),
+    applicationTermCustom: z.string().default(""),
+    includeNoticeOfMotion: z.boolean().default(false),
+    includeUrgencyApplication: z.boolean().default(false),
+    includeSalutationBlock: z.boolean().default(false),
+    salutationLines: z.string().default(""),
+  }).default({}),
+
+  // ── Subsequent Filing in an Existing Matter ─────────────────────────────
+  // Active when courtType === "ExistingMatterFiling". Covers IA/CM/MA,
+  // Counter-Affidavit, Rejoinder, Additional Affidavit, and Written Submissions
+  // across Supreme Court, Delhi HC, CAT, and any Custom Court.
+  filing: z.object({
+    filingType: z.enum([
+      "ia",
+      "counterAffidavit",
+      "rejoinder",
+      "additionalAffidavit",
+      "writtenSubmissions",
+    ]).default("counterAffidavit"),
+    forumPreset: z.enum(["SC", "DHC", "CAT", "Custom"]).default("SC"),
+    mainCaseNumber: z.string().default(""),
+    mainCaseJurisdiction: z.string().default(""),
+    mainCourtName: z.string().default(""),
+    mainDocumentType: z.string().default(""),
+    // Filing party / side controls cause-title role, grammar, and default R-/R1- annexures
+    filingSide: z.enum(["petitioner", "respondent"]).default("respondent"),
+    filingPartyMode: z.enum(["sole", "all", "specific", "custom"]).default("sole"),
+    filingPartyNumber: z.number().int().min(1).default(1),
+    filingPartyCustomLabel: z.string().default(""),
+    replyingToLabel: z.string().default(""),
+    // Optional short cause-title suffixes ("& Anr." / "& Ors.") when full party list isn't entered
+    shortCausePetitionerSuffix: z.enum(["", "& Anr.", "& Ors."]).default(""),
+    shortCauseRespondentSuffix: z.enum(["", "& Anr.", "& Ors."]).default(""),
+    // Custom court phrase overrides when forumPreset === "Custom"
+    salutationHonorific: z.enum(["Hon'ble", "Ld.", "custom"]).default("Hon'ble"),
+    salutationHonorificCustom: z.string().default(""),
+    forumNoun: z.enum(["Court", "Tribunal", "Commission", "Authority", "Ombudsman", "Bench", "Arbitral Tribunal", "custom"]).default("Court"),
+    forumNounCustom: z.string().default(""),
+    petitionerNoun: z.string().default("Petitioner"),
+    respondentNoun: z.string().default("Respondent"),
+    // Annexure numbering (sole Respondent -> R-, multi-respondent -> R1-/R2-, etc.)
+    annexureSeries: z.enum(["P", "A", "R", "R-num", "RJ", "numeric", "alpha", "custom"]).default("R"),
+    annexureRespondentNo: z.number().int().min(1).default(1),
+    annexureCustomPrefix: z.string().default(""),
+    annexureStartNumber: z.number().int().min(1).default(1),
+    annexureSeriesManuallySet: z.boolean().default(false),
+    // IA / CM / MA specific fields
+    applicationTerm: z.enum(["IA", "CM", "MA", "custom"]).default("IA"),
+    applicationTermCustom: z.string().default(""),
+    iaTitle: z.string().default(""),
+    iaProvision: z.string().default(""),
+    iaPara1Custom: z.string().default(""),
+    iaPara2: z.string().default(""),
+    // Counter-Affidavit / Rejoinder toggles
+    includeStandardBody: z.boolean().default(true),
+    includeParaWise: z.boolean().default(true),
+    // Optional Prayers block (always on for IA; opt-in for Counter/Rejoinder/Additional Affidavit/Written Submissions)
+    includePrayers: z.boolean().optional(),
+    // Written Submissions / Additional Affidavit optional sections
+    includeListOfDates: z.boolean().default(false),
+    includeAuthorities: z.boolean().default(false),
+    // Main structured body rows (Standard/Preliminary Submissions, IA Grounds, Averments, Written Submissions)
+    // Uses LodTableItem shape so headings + inline annexures + live badges work natively!
+    bodyRows: z.array(lodTableItemSchema).default(() => [lodTableItemSchema.parse({})]),
+    // Para-wise Reply / Para-wise Rejoinder rows (uses `date` slot as Para Reference e.g. "Para 1", "Ground A")
+    paraWiseRows: z.array(lodTableItemSchema).default(() => []),
+    // Prayers (for IA; optional for Counter-Affidavit / Rejoinder / Additional Affidavit / Written Submissions)
+    prayers: z.array(aamTableItemSchema).default(() => []),
+    // Compilation of Authorities (for Written Submissions, with optional PDF per judgment)
+    authorities: z.array(z.object({
+      id: z.string().default(() => `auth_${Math.random().toString(36).slice(2, 10)}`),
+      citation: z.string().default(""),
+      proposition: z.string().default(""),
+      file: z.any().optional(),
+      filePath: z.string().optional(),
+    })).default([]),
+    // Accompanying auto-triggered Exemption from Official Translation IA
+    exemptOtActive: z.boolean().default(false),
+    exemptOtUserReason: z.string().default(""),
+    // Optional Index / Vakalatnama / Court Fee / Proof of Service / Signed Filing uploads for PDF Paperbook
+    includeVakalatnama: z.boolean().default(false),
+    includeCourtFee: z.boolean().optional(),
+    uploads: z.object({
+      signedMain: collyDocumentSchema.pick({ file: true, filePath: true }).default({}),
+      signedAffidavit: collyDocumentSchema.pick({ file: true, filePath: true }).default({}),
+      otSignedAffidavit: collyDocumentSchema.pick({ file: true, filePath: true }).default({}),
+      proofOfService: collyDocumentSchema.pick({ file: true, filePath: true }).default({}),
+      courtFee: collyDocumentSchema.pick({ file: true, filePath: true }).default({}),
       signedVakalatnama: collyDocumentSchema.pick({ file: true, filePath: true }).default({}),
     }).default({}),
   }).default({}),

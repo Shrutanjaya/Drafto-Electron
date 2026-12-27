@@ -165,12 +165,12 @@ export function LoadProjectDialog({ open, onOpenChange, onLoadFromPath }: LoadPr
     setDragOver(false);
     const f = e.dataTransfer.files?.[0] as (File & { path?: string }) | undefined;
     const p = f?.path;
-    const validExts = [".drafto", ".scappeal", ".scwp", ".scpil", ".dhcwp", ".catoa"];
+    const validExts = [".drafto", ".scappeal", ".scwp", ".scpil", ".dhcwp", ".catoa", ".custom", ".filing"];
     if (p && validExts.some((ext) => p.toLowerCase().endsWith(ext))) {
       onLoadFromPath(p);
       onOpenChange(false);
     } else if (f) {
-      toast({ variant: "destructive", title: "Not a Drafto file", description: "Drop a Drafto project file (.drafto, .scappeal, .scwp, .scpil, .dhcwp, .catoa)." });
+      toast({ variant: "destructive", title: "Not a Drafto file", description: "Drop a Drafto project file (.drafto, .scappeal, .scwp, .scpil, .dhcwp, .catoa, .custom, .filing)." });
     }
   };
 

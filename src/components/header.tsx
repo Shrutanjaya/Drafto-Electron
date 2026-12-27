@@ -22,6 +22,7 @@ import {
   Home,
   Archive,
   FolderKanban,
+  FilePenLine,
 } from "lucide-react";
 import { attachRelativePaths, resolveAgainstProject, baseNameOf, exportPortablePack } from "@/lib/utils/portable-paths";
 import { isSilentFormUpdate } from "@/lib/dirty-guard";
@@ -62,11 +63,23 @@ import { LoadProjectDialog } from "./dialogs/load-project-dialog";
 import { ConvertProjectDialog } from "./dialogs/convert-project-dialog";
 import { ForkProjectDialog } from "./dialogs/fork-project-dialog";
 import { ImportProjectDataDialog } from "./dialogs/import-project-data-dialog";
+import { NewFilingDialog } from "./dialogs/new-filing-dialog";
+import { FilingPdfGenerationDialog } from "./dialogs/filing-pdf-generation-dialog";
+import {
+  generateFilingIndex,
+  generateFilingMainDoc,
+  generateFilingIaAffidavit,
+  generateFilingOtIa,
+  generateFilingVakalatnama,
+  isFilingOtActive,
+} from "@/lib/filing/filing-actions";
+import { resolveFilingFormat } from "@/lib/filing/filing-helpers";
 import { getRecentProjects, pushRecentProject, removeRecentProject, type RecentProject } from "@/lib/recent-projects";
 import { ModeSelectDialog } from "./dialogs/mode-select-dialog";
 import { generateWpIndex, generateWpNoticeOfMotion, generateWpUrgencyApplication, generateWpMemoOfParties, generateWpSynopsisAndLod, generateWpPetition, generateWpVakalatnama, generateWpCms } from "@/lib/wp/wp-actions";
 import { generateWpPdf } from "@/lib/wp/wp-pdf";
 import { WpPdfGenerationDialog } from "./dialogs/wp-pdf-generation-dialog";
+import { resolveCourtFormat } from "@/lib/custom-court/court-format";
 import {
   generateScWpCiDocx,
   generateScWpSlodDocx,
@@ -193,6 +206,8 @@ export function projectExtensionFor(data: { courtType?: string }): string {
   if (data.courtType === "WritPetitionSC") return "scwp";
   if (data.courtType === "WritPetitionDHC") return "dhcwp";
   if (data.courtType === "OriginalApplicationCAT") return "catoa";
+  if (data.courtType === "CustomCourt") return "custom";
+  if (data.courtType === "ExistingMatterFiling") return "filing";
   return "drafto";
 }
 
@@ -304,7 +319,7 @@ function ProjectNameField({
 }
 
 export type PendingOpenAction =
-  | { type: "path"; filePath: string }
+  | { type: "path"; filePath: string; skipConfirm?: boolean }
   | { type: "file"; file: File }
   | null;
 
@@ -470,6 +485,7 @@ export function Header({
   }, [currentFilePath]);
   // Draft-type prompt (SLP vs Delhi HC writ petition). Opened from Project → New Project.
   const [modeDialog, setModeDialog] = useState<null | "startup" | "new">(null);
+  const [showNewFilingDialog, setShowNewFilingDialog] = useState(false);
 
   const hasMountedRef = useRef(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -951,31 +967,47 @@ export function Header({
     const action = pendingOpen;
     onPendingOpenConsumed?.();
     if (action.type === "path") {
-      handleLoadFromPathRef.current(action.filePath, { skipConfirm: isInitialMount });
+      handleLoadFromPathRef.current(action.filePath, { skipConfirm: Boolean(isInitialMount || action.skipConfirm) });
     } else if (action.type === "file") {
       loadBrowserFileRef.current(action.file, { skipConfirm: isInitialMount });
     }
   }, [pendingOpen, onPendingOpenConsumed]);
 
-  // Listen for programmatic save requests (e.g. before app restart/update)
+  // Listen for programmatic save requests (e.g. before app restart/update or via MCP)
   useEffect(() => {
     const handleSaveRequest = async (e: Event) => {
-      const customEvent = e as CustomEvent<{ handled?: boolean; callback?: (ok: boolean) => void }>;
+      const customEvent = e as CustomEvent<{ handled?: boolean; force?: boolean; callback?: (ok: boolean) => void }>;
       if (customEvent.detail) customEvent.detail.handled = true;
       let ok = true;
       try {
-        if (dirtyRevRef.current > savedRevRef.current) {
+        if (customEvent.detail?.force || dirtyRevRef.current > savedRevRef.current) {
           ok = await handleSaveRef.current({ silent: true });
         }
       } catch (err) {
-        console.error("Save before restart failed:", err);
+        console.error("Programmatic save failed:", err);
         ok = false;
       } finally {
         customEvent.detail?.callback?.(ok);
       }
     };
+    const handleDetachFilePath = () => {
+      setCurrentFilePath((prev) => {
+        if (prev && window.electron?.deleteLockFile) {
+          window.electron.deleteLockFile(prev).catch(() => {});
+        }
+        return null;
+      });
+      setNameOverride(null);
+      (window as unknown as { __draftoProjectPath?: string | null }).__draftoProjectPath = null;
+    };
     window.addEventListener("drafto-save-project", handleSaveRequest);
-    return () => window.removeEventListener("drafto-save-project", handleSaveRequest);
+    window.addEventListener("drafto-request-save", handleSaveRequest);
+    window.addEventListener("drafto-detach-file-path", handleDetachFilePath);
+    return () => {
+      window.removeEventListener("drafto-save-project", handleSaveRequest);
+      window.removeEventListener("drafto-request-save", handleSaveRequest);
+      window.removeEventListener("drafto-detach-file-path", handleDetachFilePath);
+    };
   }, []);
 
   const loadBrowserFile = (file: File, opts?: { skipConfirm?: boolean }) => {
@@ -1315,6 +1347,11 @@ export function Header({
     if (reason === "new") {
       const label = courtType === "WritPetitionDHC" ? "Writ Petition (Delhi HC)"
         : courtType === "OriginalApplicationCAT" ? "Original Application (CAT)"
+        : courtType === "CustomCourt" ? "Custom Court / Petition"
+        : courtType === "ExistingMatterFiling" ? "Filing in an Existing Matter"
+        : courtType === "Appeal" ? "Appeal"
+        : courtType === "WritPetitionSC" ? "Writ Petition (SC)"
+        : courtType === "WritPetitionPIL" ? "Writ Petition (PIL)"
         : "SLP";
       toast({ title: "New Project", description: `A new blank ${label} project has been created.` });
     }
@@ -1357,6 +1394,35 @@ export function Header({
         description: String(err),
       });
     }
+  };
+
+  const handleCreateFilingFromMatter = (filingProject: DraftoProject) => {
+    guardUnsaved(() => {
+      try {
+        if (currentFilePath && window.electron?.deleteLockFile) {
+          window.electron.deleteLockFile(currentFilePath).catch(() => {});
+        }
+        suppressDirtyRef.current = true;
+        setCurrentFilePath(null);
+        setNameOverride(null);
+        form.reset(filingProject);
+        suppressDirtyRef.current = false;
+        markClean();
+        window.dispatchEvent(new CustomEvent("drafto-reset-history"));
+        const fmt = resolveFilingFormat(filingProject);
+        toast({
+          title: `Created ${fmt.meta.shortLabel}`,
+          description: `Cloned court, parties, and advocate details into a new filing. Save with Ctrl+S.`,
+        });
+      } catch (err) {
+        console.error("Create filing error:", err);
+        toast({
+          variant: "destructive",
+          title: "Could not create filing",
+          description: String(err),
+        });
+      }
+    });
   };
 
   const handleForkProject = (targetCourtType: ProjectCourtType) => {
@@ -1505,17 +1571,23 @@ export function Header({
   };
 
 
-  // ── Writ Petition (Delhi HC) document generation ──────────────────────────
-  const wpGenerators: { id: string; label: string; fn: (d: DraftoProject) => Promise<{ success: boolean; docx?: string; fileName: string }> }[] = [
-    { id: "index", label: "Index", fn: generateWpIndex },
-    { id: "notice", label: "Notice of Motion", fn: generateWpNoticeOfMotion },
-    { id: "urgency", label: "Urgency Application", fn: generateWpUrgencyApplication },
-    { id: "memo", label: "Memo of Parties", fn: generateWpMemoOfParties },
-    { id: "slod", label: "Synopsis & List of Dates", fn: generateWpSynopsisAndLod },
-    { id: "petition", label: "Writ Petition (with Affidavit)", fn: generateWpPetition },
-    { id: "cms", label: "CM Applications", fn: generateWpCms },
-    { id: "vakalatnama", label: "Vakalatnama", fn: generateWpVakalatnama },
-  ];
+  // ── Writ Petition (Delhi HC) & Custom Court document generation ───────────
+  const getWpGenerators = (proj: DraftoProject): { id: string; label: string; fn: (d: DraftoProject) => Promise<{ success: boolean; docx?: string; fileName: string }> }[] => {
+    const fmt = resolveCourtFormat(proj);
+    const list: { id: string; label: string; fn: (d: DraftoProject) => Promise<{ success: boolean; docx?: string; fileName: string }> }[] = [
+      { id: "index", label: "Index", fn: generateWpIndex },
+    ];
+    if (fmt.includeNoticeOfMotion) list.push({ id: "notice", label: "Notice of Motion", fn: generateWpNoticeOfMotion });
+    if (fmt.includeUrgencyApplication) list.push({ id: "urgency", label: "Urgency Application", fn: generateWpUrgencyApplication });
+    list.push(
+      { id: "memo", label: "Memo of Parties", fn: generateWpMemoOfParties },
+      { id: "slod", label: "Synopsis & List of Dates", fn: generateWpSynopsisAndLod },
+      { id: "petition", label: `${fmt.documentType} (with Affidavit)`, fn: generateWpPetition },
+      { id: "cms", label: `Applications (${fmt.appPluralLabel})`, fn: generateWpCms },
+      { id: "vakalatnama", label: "Vakalatnama", fn: generateWpVakalatnama },
+    );
+    return list;
+  };
 
   // ── CAT Original Application ──
   // Make the finished paper-book text-searchable. Windows only (the bundled
@@ -1592,7 +1664,42 @@ export function Header({
       const target = await askBatchFolder();
       if (!target) return;
       const data = form.getValues();
-      for (const g of wpGenerators) {
+      for (const g of getWpGenerators(data)) {
+        const r = await g.fn(data);
+        if (r?.success && r.docx) await downloadDocx(r.docx, r.fileName, target.folder);
+      }
+    });
+  };
+
+  // ── Existing-Matter Filing document generation ────────────────────────────
+  const getFilingGenerators = (proj: DraftoProject): { id: string; label: string; fn: (d: DraftoProject) => Promise<{ success: boolean; docx?: string; fileName: string }> }[] => {
+    const fmt = resolveFilingFormat(proj);
+    const list: { id: string; label: string; fn: (d: DraftoProject) => Promise<{ success: boolean; docx?: string; fileName: string }> }[] = [
+      { id: "index", label: "Index", fn: generateFilingIndex },
+      {
+        id: "main",
+        label: fmt.filingType === "ia" ? `${fmt.appShort} (with Affidavit)` : fmt.meta.shortLabel,
+        fn: generateFilingMainDoc,
+      },
+    ];
+    if (fmt.filingType === "ia") {
+      list.push({ id: "ia-aff", label: `Standalone Affidavit (${fmt.appShort})`, fn: generateFilingIaAffidavit });
+    }
+    if (isFilingOtActive(proj)) {
+      list.push({ id: "otia", label: "Exemption from Official Translation IA", fn: generateFilingOtIa });
+    }
+    if (proj.filing?.includeVakalatnama) {
+      list.push({ id: "vakalatnama", label: "Vakalatnama", fn: generateFilingVakalatnama });
+    }
+    return list;
+  };
+
+  const handleGenerateAllFiling = () => {
+    startTransition(async () => {
+      const target = await askBatchFolder();
+      if (!target) return;
+      const data = form.getValues();
+      for (const g of getFilingGenerators(data)) {
         const r = await g.fn(data);
         if (r?.success && r.docx) await downloadDocx(r.docx, r.fileName, target.folder);
       }
@@ -1759,6 +1866,9 @@ export function Header({
         break;
       case "oa-applications":
         handleExportOa(generateOaApplicationsDoc);
+        break;
+      case "filing-main":
+        handleExportWp(generateFilingMainDoc);
         break;
     }
   };
@@ -1931,6 +2041,11 @@ export function Header({
               <FolderOpen className="mr-2" />Save As / Change Folder…
             </DropdownMenuItem>
             <DropdownMenuSeparator />
+            <DropdownMenuItem onSelect={() => setShowNewFilingDialog(true)}>
+              <FilePenLine className="mr-2 h-4 w-4" />
+              <span>New Filing in This Matter…</span>
+              <span className="ml-auto pl-2 rounded bg-amber-100 px-1 py-0.5 text-[9px] font-bold uppercase tracking-wider text-amber-700 dark:bg-amber-900/40 dark:text-amber-300">Beta</span>
+            </DropdownMenuItem>
             <DropdownMenuItem onSelect={() => setShowConvertDialog(true)}>
               <ArrowRightLeft className="mr-2" />Convert / Fork Draft…
             </DropdownMenuItem>
@@ -1996,24 +2111,56 @@ export function Header({
                     ))}
                 </DropdownMenuSubContent>
               </DropdownMenuSub>
-            ) : courtType === "WritPetitionDHC" ? (
-              <DropdownMenuSub>
-                <DropdownMenuSubTrigger>
-                    <FileDown className="mr-2" />
-                    <span>Writ Petition</span>
-                </DropdownMenuSubTrigger>
-                <DropdownMenuSubContent className="p-1">
-                    <DropdownMenuItem onSelect={handleGenerateAllWp}>
-                        <FileDown className="mr-2" />All Documents (.docx)
-                    </DropdownMenuItem>
-                    <DropdownMenuSeparator />
-                    {wpGenerators.map(g => (
-                        <DropdownMenuItem key={g.id} onSelect={() => handleExportWp(g.fn)}>
-                            {g.label}
+            ) : courtType === "ExistingMatterFiling" ? (
+              (() => {
+                const liveVals = form.getValues();
+                const fmt = resolveFilingFormat(liveVals);
+                const gens = getFilingGenerators(liveVals);
+                return (
+                  <DropdownMenuSub>
+                    <DropdownMenuSubTrigger>
+                        <FileDown className="mr-2" />
+                        <span>{fmt.meta.shortLabel}</span>
+                    </DropdownMenuSubTrigger>
+                    <DropdownMenuSubContent className="p-1">
+                        <DropdownMenuItem onSelect={handleGenerateAllFiling}>
+                            <FileDown className="mr-2" />All Documents (.docx)
                         </DropdownMenuItem>
-                    ))}
-                </DropdownMenuSubContent>
-              </DropdownMenuSub>
+                        <DropdownMenuSeparator />
+                        {gens.map(g => (
+                            <DropdownMenuItem key={g.id} onSelect={() => handleExportWp(g.fn)}>
+                                {g.label}
+                            </DropdownMenuItem>
+                        ))}
+                    </DropdownMenuSubContent>
+                  </DropdownMenuSub>
+                );
+              })()
+            ) : courtType === "WritPetitionDHC" || courtType === "CustomCourt" ? (
+              (() => {
+                const liveVals = form.getValues();
+                const fmt = resolveCourtFormat(liveVals);
+                const gens = getWpGenerators(liveVals);
+                return (
+                  <DropdownMenuSub>
+                    <DropdownMenuSubTrigger>
+                        <FileDown className="mr-2" />
+                        <span>{courtType === "CustomCourt" ? (fmt.documentType || "Petition") : "Writ Petition"}</span>
+                    </DropdownMenuSubTrigger>
+                    <DropdownMenuSubContent className="p-1">
+                        <DropdownMenuItem onSelect={handleGenerateAllWp}>
+                            <FileDown className="mr-2" />All Documents (.docx)
+                        </DropdownMenuItem>
+                        <DropdownMenuSeparator />
+                        {gens.map(g => (
+                            <DropdownMenuItem key={g.id} onSelect={() => handleExportWp(g.fn)}>
+                                {g.label}
+                            </DropdownMenuItem>
+                        ))}
+                    </DropdownMenuSubContent>
+                  </DropdownMenuSub>
+                );
+              })()
             ) : (
               <>
               <DropdownMenuSub
@@ -2130,6 +2277,15 @@ export function Header({
           );
           // A loaded writ petition uses the WP paper-book assembler; the same
           // button opens the SLP paper-book dialog otherwise.
+          if (courtType === "ExistingMatterFiling") {
+            return (
+              <FilingPdfGenerationDialog>
+                <Button variant="ghost" size="sm" className={pdfBtnClass} title="Generate Filing Paperbook (PDF)" disabled={isPending}>
+                  {pdfButtonInner}
+                </Button>
+              </FilingPdfGenerationDialog>
+            );
+          }
           if (courtType === "OriginalApplicationCAT") {
             return (
               <OaPdfGenerationDialog>
@@ -2139,9 +2295,9 @@ export function Header({
               </OaPdfGenerationDialog>
             );
           }
-          return courtType === "WritPetitionDHC" ? (
+          return courtType === "WritPetitionDHC" || courtType === "CustomCourt" ? (
             <WpPdfGenerationDialog>
-              <Button variant="ghost" size="sm" className={pdfBtnClass} title="Generate Writ Petition Paperbook (PDF)" disabled={isPending}>
+              <Button variant="ghost" size="sm" className={pdfBtnClass} title={courtType === "CustomCourt" ? "Generate Paperbook (PDF)" : "Generate Writ Petition Paperbook (PDF)"} disabled={isPending}>
                 {pdfButtonInner}
               </Button>
             </WpPdfGenerationDialog>
@@ -2222,7 +2378,7 @@ export function Header({
         type="file"
         ref={fileInputRef}
         onChange={handleLoad}
-        accept=".drafto,.scappeal,.scwp,.scpil,.dhcwp,.catoa"
+        accept=".drafto,.scappeal,.scwp,.scpil,.dhcwp,.catoa,.custom,.filing"
         className="hidden"
       />
       <LoadProjectDialog
@@ -2248,6 +2404,12 @@ export function Header({
         onOpenChange={setShowImportDialog}
         currentTargetProject={form.getValues()}
         onImport={handleImportData}
+      />
+      <NewFilingDialog
+        open={showNewFilingDialog}
+        onOpenChange={setShowNewFilingDialog}
+        sourceProject={form.getValues()}
+        onCreateFiling={handleCreateFilingFromMatter}
       />
       <ModeSelectDialog
         open={modeDialog !== null}

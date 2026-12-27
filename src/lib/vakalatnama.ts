@@ -47,10 +47,13 @@ export function vakalatnamaOpening(opts: {
   return `${I}, ${executants}, the ${partyLabel} in the captioned matter, do hereby appoint ${vakalatnamaAppointment(advocate)}, to be ${my} Advocate in the above-noted case and authorise ${him}:`;
 }
 
-// The lettered authorities. `forum` is the court or tribunal being addressed.
-export function vakalatnamaAuthorities(forum: "Court" | "Tribunal"): string[] {
+// The lettered authorities. `forum` is the court/tribunal/forum noun or full
+// salutation phrase (e.g. "Court", "Tribunal", "Ld. Commission", "Hon’ble Authority").
+export function vakalatnamaAuthorities(forum: string): string[] {
+  const f = (forum || "Court").trim();
+  const phrase = /^(?:hon['’]?ble|ld\.?|learned)\b/i.test(f) ? f : `Hon’ble ${f}`;
   return [
-    `To act, appear and plead in the above-noted case before this Hon’ble ${forum} or in any other Court or Tribunal in which the same may be tried or heard and also in appeal or revision.`,
+    `To act, appear and plead in the above-noted case before this ${phrase} or in any other Court or Tribunal in which the same may be tried or heard and also in appeal or revision.`,
     "To sign, file, verify and present pleadings, applications, replies, objections, affidavits or other documents as may be deemed necessary or proper for the prosecution of the said case in all its stages.",
     "To withdraw or compromise the said case or submit to arbitration any differences or disputes arising in the said case.",
     "To deposit, draw and receive moneys and grant receipts therefor and to do all other acts and things necessary for the prosecution of the said case.",
@@ -61,7 +64,7 @@ export function vakalatnamaAuthorities(forum: "Court" | "Tribunal"): string[] {
 export const VAKALATNAMA_FEES_LINE = "Agreed subject to the terms of fees.";
 
 // "PETITIONER" on its own, or "PETITIONER NO. 2" where there are several.
-export function vakalatnamaPartyLabel(noun: "Petitioner" | "Applicant", index?: number, total = 1): string {
+export function vakalatnamaPartyLabel(noun: string, index?: number, total = 1): string {
   return total > 1 && index !== undefined ? `${noun} No. ${index + 1}` : noun;
 }
 

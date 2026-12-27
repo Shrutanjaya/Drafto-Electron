@@ -42,6 +42,8 @@ import {
 } from "./wp-actions";
 import { cleanAnnexureTitle } from "@/lib/annexure-details";
 import { factsAnnexureSentence, withAnnexureCustomText } from "./wp-facts";
+import { resolveCourtFormat } from "@/lib/custom-court/court-format";
+import { formatAnnexureLabel } from "@/lib/annex-prefix";
 
 export function b64ToBytes(b64: string): Uint8Array {
   return Uint8Array.from(atob(b64), c => c.charCodeAt(0));
@@ -240,7 +242,8 @@ export async function generateWpPdf(
   onProgress?: (label: string) => void,
   signal?: AbortSignal,
 ): Promise<{ success: boolean; pdfBase64?: string; shortPdfBase64?: string; shortBookmarksFileName?: string; fileName: string; error?: string; annexureFirstPages?: Record<string, string | number> }> {
-  const fileName = getPaperbookFileName(project, "Writ Petition");
+  const fmt = resolveCourtFormat(project);
+  const fileName = getPaperbookFileName(project, fmt.isCustom ? fmt.documentType : "Writ Petition");
   try {
     if (signal?.aborted) throw new DOMException("Cancelled", "AbortError");
     const merged = await PDFDocument.create();
@@ -291,7 +294,8 @@ export async function generateWpPdf(
     };
     for (const k of wpFrontMatterOrder(project)) await genItem(frontGens[k].gen, k, frontGens[k].title);
     await genItem(generateWpSynopsisAndLod, "slod", "Synopsis and List of Dates");
-    await genItem((p) => generateWpPetition(p, { includeAffidavit: false, includeSignature: true }), "petition", `Writ Petition under Article ${project.wp.articleBasis}`);
+    const petBookmarkTitle = fmt.isCustom ? fmt.documentType : `Writ Petition under Article ${project.wp.articleBasis}`;
+    await genItem((p) => generateWpPetition(p, { includeAffidavit: false, includeSignature: true }), "petition", petBookmarkTitle);
     if (!(await uploadItem(uploads.signedAffidavit, "affidavit", "Affidavit"))) {
       await genItem(generateWpAffidavit, "affidavit", "Affidavit");
     }
@@ -311,12 +315,14 @@ export async function generateWpPdf(
     const annexCopiesMeta: Record<string, { typedOffset: number; trueOffset: number }> = {};
     for (const { annex, pNumber } of wpAnnexureOrder(project)) {
       if (signal?.aborted) throw new DOMException("Cancelled", "AbortError");
-      onProgress?.(`Annexure P-${pNumber}…`);
+      const aLabelBase = formatAnnexureLabel(pNumber, fmt.annexureSeries, false);
+      const aLabelColly = formatAnnexureLabel(pNumber, fmt.annexureSeries, true);
+      onProgress?.(`${aLabelBase}…`);
       let src: PDFDocument | null = null;
       const collyChildren: { title: string; offset: number }[] = [];
       const altAnnex = findMatchingAnnex(annex.id);
 
-      const baseTitle = factsAnnexureSentence(pNumber, annex).replace(/\.\s*$/, "");
+      const baseTitle = factsAnnexureSentence(pNumber, annex, fmt.annexureSeries).replace(/\.\s*$/, "");
       if (annex.isColly && (annex.collyDocuments?.length ?? 0) > 0) {
         src = await PDFDocument.create();
         for (let cIdx = 0; cIdx < annex.collyDocuments.length; cIdx++) {
@@ -342,7 +348,7 @@ export async function generateWpPdf(
           pdf: src,
           paginated: true,
           colly: collyChildren.length ? collyChildren : undefined,
-          label: `Annexure P-${pNumber} (Colly)`,
+          label: aLabelColly,
           trueCopy: true,
         });
       } else {
@@ -378,18 +384,18 @@ export async function generateWpPdf(
 
           const origItem: BodyItem = {
             key: `annex:${annex.id}`,
-            title: `Annexure P-${pNumber}: True copy of ${cleanDesc}`,
+            title: `${aLabelBase}: True copy of ${cleanDesc}`,
             pdf: origPdf,
             paginated: true,
-            label: `Annexure P-${pNumber}`,
+            label: aLabelBase,
             trueCopy: true,
           };
           const typedItem: BodyItem = {
             key: `annex:${annex.id}:typed`,
-            title: `${copyKind} of Annexure P-${pNumber}: ${cleanDesc}`,
+            title: `${copyKind} of ${aLabelBase}: ${cleanDesc}`,
             pdf: typedPdf,
             paginated: true,
-            label: `${copyKind} of Annexure P-${pNumber}`,
+            label: `${copyKind} of ${aLabelBase}`,
             trueCopy: true,
           };
           if (translatedFirst) {
@@ -402,10 +408,10 @@ export async function generateWpPdf(
           if (!src || src.getPageCount() === 0) { src = await PDFDocument.create(); src.addPage(); }
           items.push({
             key: `annex:${annex.id}`,
-            title: `Annexure P-${pNumber}: ${copyKind.toLowerCase().replace(/^./, (c) => c.toUpperCase())} of ${cleanDesc}`,
+            title: `${aLabelBase}: ${copyKind.toLowerCase().replace(/^./, (c) => c.toUpperCase())} of ${cleanDesc}`,
             pdf: src,
             paginated: true,
-            label: `${copyKind} of Annexure P-${pNumber}`,
+            label: `${copyKind} of ${aLabelBase}`,
             trueCopy: true,
           });
         } else {
@@ -414,35 +420,34 @@ export async function generateWpPdf(
           const singleCopy = (annex.copyType || "true copy").replace(/^./, (c) => c.toUpperCase());
           items.push({
             key: `annex:${annex.id}`,
-            title: `Annexure P-${pNumber}: ${singleCopy} of ${cleanDesc}`,
+            title: `${aLabelBase}: ${singleCopy} of ${cleanDesc}`,
             pdf: src,
             paginated: true,
-            label: `Annexure P-${pNumber}`,
+            label: aLabelBase,
             trueCopy: true,
           });
         }
       }
     }
 
-    // CM applications (each separately bookmarked, immediately followed by its
+    // CM/IA applications (each separately bookmarked, immediately followed by its
     // own A-series annexures), then Vakalatnama, Court Fee, Proof of Service.
     const cms = wpActiveCms(project);
     for (let i = 0; i < cms.length; i++) {
       if (signal?.aborted) throw new DOMException("Cancelled", "AbortError");
-      onProgress?.(`CM Application ${i + 1}…`);
-      // A signed affidavit uploaded for this application replaces the clean one
-      // the generator would otherwise print at the end of it.
+      onProgress?.(`${fmt.appShort} Application ${i + 1}…`);
       const signed = wpCmSignedAffidavit(project, cms[i].key);
       const signedBytes = signed ? await fileBytes(signed.file, signed.filePath) : null;
       const signedPdf = signedBytes ? await pdfFromBytes(signedBytes) : null;
 
+      const cmBookmarkTitle = wpCmTitle(cms[i], project);
       const res = await generateWpSingleCm(project, i, true, !!signedPdf);
-      queueDocx(res.docx, `cm:${i}`, wpCmTitle(cms[i]));
+      queueDocx(res.docx, `cm:${i}`, cmBookmarkTitle);
       if (signedPdf) {
-        items.push({ key: `cmaff:${i}`, title: `${wpCmTitle(cms[i])} — Affidavit (signed)`, pdf: signedPdf, paginated: true });
+        items.push({ key: `cmaff:${i}`, title: `${cmBookmarkTitle} — Affidavit (signed)`, pdf: signedPdf, paginated: true });
       }
       for (const { annex, aNumber } of cms[i].annexures) {
-        onProgress?.(`CM ${i + 1} — Annexure A-${aNumber}…`);
+        onProgress?.(`${fmt.appShort} ${i + 1} — Annexure A-${aNumber}…`);
         const bytes = await fileBytes(annex.file, annex.filePath);
         let src = bytes ? await pdfFromBytes(bytes) : null;
         if (!src || src.getPageCount() === 0) { src = await PDFDocument.create(); src.addPage(); }
@@ -518,9 +523,9 @@ export async function generateWpPdf(
       rangeByKey[it.key] = { s: calc, e: calc + n - 1 };
       calc += n;
     }
-    const fmt = (r: { s: number; e: number }) => (r.s === r.e ? `${r.s}` : `${r.s}-${r.e}`);
+    const fmtRange = (r: { s: number; e: number }) => (r.s === r.e ? `${r.s}` : `${r.s}-${r.e}`);
     const pageRanges: Record<string, string> = {};
-    for (const k in rangeByKey) pageRanges[k] = fmt(rangeByKey[k]);
+    for (const k in rangeByKey) pageRanges[k] = fmtRange(rangeByKey[k]);
     // Combine split annex + typed/translated ranges into one Index row range.
     for (const k in rangeByKey) {
       if (k.endsWith(":typed")) {
@@ -528,7 +533,7 @@ export async function generateWpPdf(
         const rBase = rangeByKey[baseKey];
         const rTyped = rangeByKey[k];
         if (rBase && rTyped) {
-          pageRanges[baseKey] = fmt({ s: Math.min(rBase.s, rTyped.s), e: Math.max(rBase.e, rTyped.e) });
+          pageRanges[baseKey] = fmtRange({ s: Math.min(rBase.s, rTyped.s), e: Math.max(rBase.e, rTyped.e) });
         }
       }
     }
@@ -554,10 +559,10 @@ export async function generateWpPdf(
     }
     // The Index "Writ Petition … with affidavit" row spans petition + affidavit.
     if (rangeByKey["petition"]) {
-      pageRanges["petition"] = fmt({ s: rangeByKey["petition"].s, e: (rangeByKey["affidavit"] ?? rangeByKey["petition"]).e });
+      pageRanges["petition"] = fmtRange({ s: rangeByKey["petition"].s, e: (rangeByKey["affidavit"] ?? rangeByKey["petition"]).e });
       for (let i = 0; i < cms.length; i++) {
         if (rangeByKey[`cm:${i}`] && rangeByKey[`cmaff:${i}`]) {
-          pageRanges[`cm:${i}`] = fmt({ s: rangeByKey[`cm:${i}`].s, e: rangeByKey[`cmaff:${i}`].e });
+          pageRanges[`cm:${i}`] = fmtRange({ s: rangeByKey[`cm:${i}`].s, e: rangeByKey[`cmaff:${i}`].e });
         }
       }
     }
@@ -758,35 +763,31 @@ export async function generateWpPdf(
             pageIndex: b.pageIndex + wpLodOffset,
           });
         }
-      } else if (b.title.startsWith("Writ Petition")) {
-        shortBookmarks.push({ title: `Writ Petition @${b.startPage || 1}`, pageIndex: b.pageIndex });
+      } else if (b.title.startsWith("Writ Petition") || (fmt.isCustom && b.title === fmt.documentType)) {
+        shortBookmarks.push({ title: `${fmt.isCustom ? fmt.documentType : "Writ Petition"} @${b.startPage || 1}`, pageIndex: b.pageIndex });
       } else if (b.title === "PRAYER" || b.title.startsWith("PRAYER [pg.")) {
         shortBookmarks.push({
           title: b.title === "PRAYER" && b.startPage !== undefined ? `PRAYER [pg.${b.startPage}]` : b.title,
           pageIndex: b.pageIndex,
         });
-      } else if (b.title.startsWith("Annexure P-") || /^(?:Typed|Translated) Copy of Annexure P-/i.test(b.title)) {
+      } else if (/^(?:(?:Typed|Translated) Copy of )?(?:Annexure|Ex\.|Exhibit)/i.test(b.title)) {
         const isTyped = /^Typed Copy of |\bTyped copy\b|\(Typed Copy\)/i.test(b.title);
         const isTranslated = /^Translated Copy of |\bTranslated copy\b|\(Translated Copy\)/i.test(b.title);
         const cleanTitle = b.title
           .replace(/^(?:Typed|Translated) Copy of /i, "")
           .replace(/\s*\((Typed|Translated) Copy\)\s*$/i, "");
-        const colonMatch = cleanTitle.match(/^Annexure P-(\d+)(?:\s*\(Colly\))?:\s*(.+)$/i);
+        const colonMatch = cleanTitle.match(/^((?:Annexure|Ex\.|Exhibit)[^:]+?)(?:\s*\(Colly\))?:\s*(.+)$/i);
         const proseMatch = cleanTitle.match(
-          /^Annexure P-(\d+)(?:\s*\(Colly\))?\s+(?:is|are)\s+(?:a\s+(?:true(?:\s+and\s+(?:typed|translated))?|typed|translated)\s+copy|(?:Typed|Translated)\s+Copy|true\s+copies)\s+of\s+(.+)$/i
+          /^((?:Annexure|Ex\.|Exhibit)\s*\S+?)(?:\s*\(Colly\))?\s+(?:is|are)\s+(?:a\s+(?:true(?:\s+and\s+(?:typed|translated))?|typed|translated)\s+copy|(?:Typed|Translated)\s+Copy|true\s+copies)\s+of\s+(.+)$/i
         );
         const m = colonMatch || proseMatch;
-        const pNum = m ? m[1] : "";
+        const shortTag = m ? m[1].replace(/^Annexure[\s-]*/i, "").trim() : "";
         const desc = m ? shortAnnexureTitle(m[2]) : "Annexure";
         const suffix = isTranslated ? " (Translated)" : isTyped ? " (Typed)" : "";
-        shortBookmarks.push({ title: `${pNum ? `P-${pNum}: ` : ""}${desc}${suffix} @${b.startPage || ""}`, pageIndex: b.pageIndex });
-      } else if (b.title.startsWith("Annexure A-")) {
-        const m = b.title.match(/^Annexure A-(\d+):\s*(.+)$/i);
-        const desc = m ? shortAnnexureTitle(m[2]) : "Annexure";
-        shortBookmarks.push({ title: `${m ? `A-${m[1]}: ` : ""}${desc} @${b.startPage || ""}`, pageIndex: b.pageIndex });
-      } else if ((b.title.startsWith("CM Appl.") || b.title.startsWith("CM Application")) && !b.title.endsWith("— Affidavit (signed)")) {
-        const desc = shortAnnexureTitle(b.title.replace(/^CM Appl(?:ication)?\.?\s*(?:No\.?\s*[^\s]+\s*of\s*\d+:|\d+:)\s*/i, ""));
-        shortBookmarks.push({ title: `CM: ${desc} @${b.startPage || ""}`, pageIndex: b.pageIndex });
+        shortBookmarks.push({ title: `${shortTag ? `${shortTag}: ` : ""}${desc}${suffix} @${b.startPage || ""}`, pageIndex: b.pageIndex });
+      } else if ((b.title.startsWith("CM Appl.") || b.title.startsWith("CM Application") || b.title.startsWith(`${fmt.appNoPrefix} No.`)) && !b.title.endsWith("— Affidavit (signed)")) {
+        const desc = shortAnnexureTitle(b.title.replace(/^(?:CM Appl(?:ication)?|I\.A\.|C\.M\. Appl\.|M\.A\.|[^:]+?)\.?\s*(?:No\.?\s*[^\s]+\s*of\s*\d+:|\d+:)\s*/i, ""));
+        shortBookmarks.push({ title: `${fmt.appShort}: ${desc} @${b.startPage || ""}`, pageIndex: b.pageIndex });
       } else if (b.title.startsWith("Vakalatnama") || b.title === "Court Fee" || b.title === "Proof of Service") {
         shortBookmarks.push({ title: `${b.title} @${b.startPage || ""}`, pageIndex: b.pageIndex });
       }

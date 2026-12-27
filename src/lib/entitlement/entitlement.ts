@@ -60,14 +60,22 @@ export const FORUM_LABEL: Record<Forum, string> = {
 };
 
 /** Project court types the app can draft. Mirrors DraftoProject['courtType']. */
-export type CourtType = 'SLP' | 'Appeal' | 'WritPetitionSC' | 'WritPetitionPIL' | 'WritPetitionDHC' | 'OriginalApplicationCAT';
+export type CourtType =
+  | 'SLP'
+  | 'Appeal'
+  | 'WritPetitionSC'
+  | 'WritPetitionPIL'
+  | 'WritPetitionDHC'
+  | 'OriginalApplicationCAT'
+  | 'CustomCourt'
+  | 'ExistingMatterFiling';
 
 /**
  * Which forum a document type belongs to. Document types are grouped by forum
  * on purpose: a customer who has bought the Delhi High Court gets the replies
  * and rejoinders added there later without buying anything again.
  */
-const FORUM_OF: Record<CourtType, Forum> = {
+const FORUM_OF: Partial<Record<CourtType, Forum>> = {
   SLP: 'SC',
   // Statutory appeals and PIL writs are Supreme Court documents, so they ride on
   // the Supreme Court forum a customer already holds — exactly as the writ
@@ -227,6 +235,10 @@ function fullAccess(
 
 /** May this entitlement draft the given document type? */
 export function allowsCourtType(e: Entitlement, courtType: CourtType): boolean {
+  // Custom Court & Subsequent Filings in Existing Matters are included with any active forum plan.
+  if (courtType === 'CustomCourt' || courtType === 'ExistingMatterFiling') {
+    return e.forums.length > 0;
+  }
   const forum = forumOf(courtType);
   if (!forum) return false; // unknown document type → deny, never guess
   return e.forums.includes(forum);

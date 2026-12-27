@@ -1,5 +1,6 @@
 import type { DraftoProject } from "./schema";
 import { annexureModeOf } from "./wp/facts-mode";
+import { effectiveIncludePrayers } from "./filing/filing-helpers";
 
 // Find & Replace operates on the form data model (the single source of truth),
 // so it reaches every tab whether or not it is currently on screen. Each
@@ -51,6 +52,9 @@ export function buildSearchableFields(values: DraftoProject): FieldDescriptor[] 
   const isScWp = ct === 'WritPetitionSC' || ct === 'WritPetitionPIL';
   const isPilCt = ct === 'WritPetitionPIL';
   const isDhcWp = ct === 'WritPetitionDHC';
+  const isCustomCt = ct === 'CustomCourt';
+  const isWpLike = isDhcWp || isCustomCt;
+  const isFilingCt = ct === 'ExistingMatterFiling';
   const isCatOa = ct === 'OriginalApplicationCAT';
 
   // ── Basic Details (plain text & preliminary HTML) ──
@@ -99,10 +103,23 @@ export function buildSearchableFields(values: DraftoProject): FieldDescriptor[] 
     push('advocate.filingPlace', 'Basic Details');
   }
 
-  if (isDhcWp) {
+  if (isWpLike) {
     ['name', 'firm', 'address', 'enrolmentNo', 'email', 'phone'].forEach((k) => push(`wp.advocate.${k}`, 'Basic Details'));
-    push('wp.urgencyGrounds', 'Basic Details', true);
-    pushStringLeaves((values as any).wp?.indexDisclosures, 'wp.indexDisclosures', 'Basic Details');
+    if (isDhcWp) {
+      push('wp.urgencyGrounds', 'Basic Details', true);
+      pushStringLeaves((values as any).wp?.indexDisclosures, 'wp.indexDisclosures', 'Basic Details');
+    }
+    if (isCustomCt) {
+      pushStringLeaves((values as any).customCourt, 'customCourt', 'Basic Details');
+    }
+  }
+
+  if (isFilingCt) {
+    ['aorName', 'aorCode', 'filingPlace', 'drawnByName', 'drawnByPlace', 'settledByName', 'settledByPlace']
+      .forEach((k) => push(`advocate.${k}`, 'Basic Details'));
+    ['name', 'firm', 'address', 'enrolmentNo', 'email', 'phone'].forEach((k) => push(`wp.advocate.${k}`, 'Basic Details'));
+    ['mainCaseNumber', 'mainCaseJurisdiction', 'mainCourtName', 'mainDocumentType', 'filingPartyCustomLabel', 'replyingToLabel', 'iaTitle', 'iaProvision', 'iaPara1Custom', 'iaPara2', 'exemptOtUserReason']
+      .forEach((k) => push(`filing.${k}`, 'Basic Details'));
   }
 
   if (isCatOa) {
@@ -114,23 +131,58 @@ export function buildSearchableFields(values: DraftoProject): FieldDescriptor[] 
   ['name', 'fatherName', 'address', 'location', 'age'].forEach((k) => push(`deponent.${k}`, 'Basic Details'));
 
   // ── Synopsis (HTML) ──
-  push('synopsis', 'Synopsis', true);
+  if (!isFilingCt) {
+    push('synopsis', 'Synopsis', true);
+  }
 
   // ── List of Dates ──
   const activeAnnexMode = isSlpCt ? 'lod' : annexureModeOf(values);
-  (values.listOfDates ?? []).forEach((row, i) => {
-    push(`listOfDates.${i}.date`, 'List of Dates');
-    push(`listOfDates.${i}.event`, 'List of Dates', true);
-    if (activeAnnexMode === 'lod') {
-      (row.annexures ?? []).forEach((_, j) => {
-        push(`listOfDates.${i}.annexures.${j}.title`, 'List of Dates');
-        push(`listOfDates.${i}.annexures.${j}.customText`, 'List of Dates');
+  if (!isFilingCt || (values as any)?.filing?.includeListOfDates) {
+    (values.listOfDates ?? []).forEach((row, i) => {
+      push(`listOfDates.${i}.date`, 'List of Dates');
+      push(`listOfDates.${i}.event`, 'List of Dates', true);
+      if (activeAnnexMode === 'lod' || isFilingCt) {
+        (row.annexures ?? []).forEach((_, j) => {
+          push(`listOfDates.${i}.annexures.${j}.title`, 'List of Dates');
+          push(`listOfDates.${i}.annexures.${j}.customText`, 'List of Dates');
+        });
+      }
+    });
+  }
+
+  // ── Existing-Matter Filing body, para-wise reply/rejoinder, prayers, authorities ──
+  if (isFilingCt) {
+    const fl = (values as any).filing || {};
+    (fl.bodyRows ?? []).forEach((row: any, i: number) => {
+      if (row?.isHeading) push(`filing.bodyRows.${i}.heading`, 'Facts');
+      else push(`filing.bodyRows.${i}.event`, 'Facts', true);
+      (row?.annexures ?? []).forEach((_: any, j: number) => {
+        push(`filing.bodyRows.${i}.annexures.${j}.title`, 'Facts');
+        push(`filing.bodyRows.${i}.annexures.${j}.customText`, 'Facts');
+      });
+    });
+    (fl.paraWiseRows ?? []).forEach((row: any, i: number) => {
+      push(`filing.paraWiseRows.${i}.date`, 'Grounds');
+      if (row?.isHeading) push(`filing.paraWiseRows.${i}.heading`, 'Grounds');
+      else push(`filing.paraWiseRows.${i}.event`, 'Grounds', true);
+      (row?.annexures ?? []).forEach((_: any, j: number) => {
+        push(`filing.paraWiseRows.${i}.annexures.${j}.title`, 'Grounds');
+        push(`filing.paraWiseRows.${i}.annexures.${j}.customText`, 'Grounds');
+      });
+    });
+    if (effectiveIncludePrayers(values)) {
+      (fl.prayers ?? []).forEach((row: any, i: number) => {
+        push(`filing.prayers.${i}.particulars`, 'Main Prayers', true);
       });
     }
-  });
+    (fl.authorities ?? []).forEach((_: any, i: number) => {
+      push(`filing.authorities.${i}.citation`, 'Appendix');
+      push(`filing.authorities.${i}.proposition`, 'Appendix');
+    });
+  }
 
-  // ── Facts (Appeal, SC WP/PIL, DHC WP, CAT OA) ──
-  if (isAppealCt || isScWp || isDhcWp) {
+  // ── Facts (Appeal, SC WP/PIL, DHC WP, Custom Court, CAT OA) ──
+  if (isAppealCt || isScWp || isWpLike) {
     const fRows = (values as any).wp?.factsRows ?? [];
     if (fRows.length === 0) {
       push('wp.facts', 'Facts', true);
@@ -167,18 +219,20 @@ export function buildSearchableFields(values: DraftoProject): FieldDescriptor[] 
   if (isSlpFam) {
     (values.questionsOfLaw ?? []).forEach((_, i) => push(`questionsOfLaw.${i}.particulars`, 'Questions of Law', true));
   }
-  (values.grounds ?? []).forEach((row, i) => {
-    // A grounds heading keeps its text in its own plain-text field.
-    if ((row as any)?.isHeading) push(`grounds.${i}.heading`, 'Grounds');
-    else push(`grounds.${i}.particulars`, 'Grounds', true);
-  });
+  if (!isFilingCt) {
+    (values.grounds ?? []).forEach((row, i) => {
+      // A grounds heading keeps its text in its own plain-text field.
+      if ((row as any)?.isHeading) push(`grounds.${i}.heading`, 'Grounds');
+      else push(`grounds.${i}.particulars`, 'Grounds', true);
+    });
+  }
   if (isAppealCt) {
     ((values as any).appeal?.prayers ?? []).forEach((row: any, i: number) => {
       if (row?.isHeading) push(`appeal.prayers.${i}.heading`, 'Main Prayers');
       else push(`appeal.prayers.${i}.particulars`, 'Main Prayers', true);
     });
   }
-  if (isScWp || isDhcWp) {
+  if (isScWp || isWpLike) {
     ((values as any).wp?.reliefs ?? []).forEach((row: any, i: number) => {
       if (row?.isHeading) push(`wp.reliefs.${i}.heading`, 'Main Prayers');
       else push(`wp.reliefs.${i}.particulars`, 'Main Prayers', true);
@@ -256,7 +310,7 @@ export function buildSearchableFields(values: DraftoProject): FieldDescriptor[] 
     });
   }
 
-  if (isDhcWp) {
+  if (isWpLike) {
     const wpCms = (values as any).wp?.cms || {};
     (['stay', 'lengthySynopsis', 'exemptionCopies'] as const).forEach((k) => {
       const cm = wpCms[k];
@@ -438,17 +492,43 @@ export function resolveRevealRoute(
   values?: DraftoProject
 ): { tab: string; section?: string; subSection?: string } {
   const { group, path } = match;
-  if (courtType === 'WritPetitionDHC') {
+  if (courtType === 'ExistingMatterFiling') {
     if (group === 'Basic Details') {
-      const subSection = path.startsWith('wp.indexDisclosures.')
-        ? 'disclosures'
+      if (path.startsWith('filing.iaTitle') || path.startsWith('filing.iaProvision') || path.startsWith('filing.iaPara')) {
+        return { tab: 'draft', section: 'body' };
+      }
+      if (path.startsWith('filing.exemptOt')) {
+        return { tab: 'draft', section: 'otIa' };
+      }
+      const subSection = path.startsWith('petitioners.') || path.startsWith('respondents.')
+        ? 'parties'
         : path.startsWith('wp.advocate.') || path.startsWith('advocate.')
           ? 'advocate'
           : path.startsWith('deponent.')
             ? 'deponent'
-            : path.startsWith('wp.urgency')
-              ? 'details'
-              : 'parties';
+            : 'setup';
+      return { tab: 'case', subSection };
+    }
+    if (group === 'Facts') return { tab: 'draft', section: 'body' };
+    if (group === 'Grounds') return { tab: 'draft', section: 'paraWise' };
+    if (group === 'Main Prayers') return { tab: 'draft', section: 'prayers' };
+    if (group === 'List of Dates') return { tab: 'draft', section: 'listOfDates' };
+    if (group === 'Appendix') return { tab: 'draft', section: 'authorities' };
+    return { tab: 'draft', section: 'body' };
+  }
+  if (courtType === 'WritPetitionDHC' || courtType === 'CustomCourt') {
+    if (group === 'Basic Details') {
+      const subSection = path.startsWith('customCourt.')
+        ? 'courtFormat'
+        : path.startsWith('wp.indexDisclosures.')
+          ? 'disclosures'
+          : path.startsWith('wp.advocate.') || path.startsWith('advocate.')
+            ? 'advocate'
+            : path.startsWith('deponent.')
+              ? 'deponent'
+              : path.startsWith('wp.urgency')
+                ? 'details'
+                : 'parties';
       return { tab: 'preliminary', subSection };
     }
     if (group === 'Synopsis') return { tab: 'petition', section: 'synopsis' };

@@ -6,7 +6,13 @@
 // must emit, and the hard safety rules.
 
 import { catalogByTab, type CatalogEntry, type DraftMode, type LeafField } from "./field-catalog";
-import { MASTER_INSTRUCTIONS, WP_MASTER_INSTRUCTIONS, OA_MASTER_INSTRUCTIONS } from "./master-instructions";
+import {
+  MASTER_INSTRUCTIONS,
+  WP_MASTER_INSTRUCTIONS,
+  OA_MASTER_INSTRUCTIONS,
+  CUSTOM_COURT_MASTER_INSTRUCTIONS,
+  FILING_MASTER_INSTRUCTIONS,
+} from "./master-instructions";
 import { isAppeal } from "@/lib/court-family";
 
 function describeColumn(f: LeafField, indent: string): string {
@@ -67,6 +73,18 @@ const MODE_TEXT: Record<DraftMode, { persona: string; docName: string; instructi
       "You are **Mayur**, an assistant built into **Drafto**, a desktop app that helps advocates assemble Original Applications under Section 19 of the Administrative Tribunals Act, 1985 for the Central Administrative Tribunal.",
     docName: "one Original Application (CAT)",
     instructions: OA_MASTER_INSTRUCTIONS,
+  },
+  CustomCourt: {
+    persona:
+      "You are **Mayur**, an assistant built into **Drafto**, a desktop app that helps advocates assemble petitions, complaints, claims, and appeals for any custom Indian High Court, Tribunal, Commission, Statutory Authority, or Arbitral Tribunal.",
+    docName: "one Custom Court Petition",
+    instructions: CUSTOM_COURT_MASTER_INSTRUCTIONS,
+  },
+  ExistingMatterFiling: {
+    persona:
+      "You are **Mayur**, an assistant built into **Drafto**, a desktop app that helps advocates assemble subsequent filings in pending cases — Interlocutory/Misc. Applications (IA/CM/MA), Counter-Affidavits/Replies, Rejoinder Affidavits, Additional Affidavits, and Written Submissions — across Supreme Court, High Courts, CAT, and Custom Tribunals.",
+    docName: "one Subsequent Filing in an Existing Matter",
+    instructions: FILING_MASTER_INSTRUCTIONS,
   },
 };
 

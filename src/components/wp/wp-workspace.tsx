@@ -12,10 +12,14 @@ import { wpIsIoWrit } from "@/lib/wp/wp-annexures";
 import {
   WP_STD_CM_TITLES,
   WP_CM_PRAYER_LEAD,
+  wpCmPrayerLead,
+  wpStdCmDefaultTitle,
   wpCmPara1Plain,
   wpStdCmPara2,
   wpCmGoodFaithClosing,
 } from "@/lib/wp/wp-actions";
+import { resolveCourtFormat } from "@/lib/custom-court/court-format";
+import { CustomCourtFormatPanel } from "@/components/custom-court/custom-court-format-panel";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ResizablePanelGroup, ResizablePanel, ResizableHandle } from "@/components/ui/resizable";
 import { Button } from "@/components/ui/button";
@@ -118,6 +122,13 @@ export function WpWorkspace() {
   const watchedLengthyBody = useWatch({ control: form.control, name: "wp.cms.lengthySynopsis.body" as any }) || [];
   const watchedExemptionBody = useWatch({ control: form.control, name: "wp.cms.exemptionCopies.body" as any }) || [];
   const watchedPetSigPng = useWatch({ control: form.control, name: "wp.petitionerSignaturePng" as any }) as string | undefined;
+  const watchedCourtType = useWatch({ control: form.control, name: "courtType" });
+  const watchedCustomCourt = useWatch({ control: form.control, name: "customCourt" as any });
+  const isCustom = watchedCourtType === "CustomCourt";
+  const customFmt = useMemo(
+    () => resolveCourtFormat({ courtType: watchedCourtType, customCourt: watchedCustomCourt }),
+    [watchedCourtType, watchedCustomCourt]
+  );
 
   const handleUploadPetitionerSignature = (file: File | undefined) => {
     if (!file || !canEdit) return;
@@ -203,6 +214,10 @@ export function WpWorkspace() {
       prelimDetailsReady: !!vals.caseType && !!vals.wp?.articleBasis && listingIsFuture,
       prelimAdvocateReady: !!(String(wpAdv?.name ?? "").trim() && String(wpAdv?.address ?? "").trim()),
       prelimDisclosuresReady: Boolean(wpDisclosures?.mainLawPoint?.trim()),
+      prelimCourtFormatReady: Boolean(
+        String((vals as any)?.customCourt?.courtName ?? "").trim() &&
+        String((vals as any)?.customCourt?.documentType ?? "").trim()
+      ),
       prelimDeponentReady: (["name", "relationship", "fatherName", "age", "address", "role"] as const)
         .every((k) => Boolean(String(deponent?.[k] ?? "").trim())),
       caveatReceived: !!wpDisclosures?.caveatReceived,
@@ -229,6 +244,11 @@ export function WpWorkspace() {
 
   const [wpTab, setWpTab] = useState<"preliminary" | "petition" | "cms">(() => {
     const vals = form.getValues();
+    // Fresh Custom Court draft (e.g. just forked from another court) with blank
+    // courtName: open Preliminary -> Court & Format first so the user names the forum.
+    if (vals?.courtType === "CustomCourt" && !String(vals?.customCourt?.courtName ?? "").trim()) {
+      return "preliminary";
+    }
     const hasParties = Boolean(
       vals?.petitioners?.some((p) => p?.name?.trim()) ||
       vals?.respondents?.some((r) => r?.name?.trim()) ||
@@ -301,6 +321,7 @@ export function WpWorkspace() {
     const isInitial = !partyGrammarSyncedRef.current;
     partyGrammarSyncedRef.current = true;
     const vals = form.getValues();
+    if (vals.courtType === "CustomCourt") return;
     const g = getPartyGrammar({ petitioners: vals.petitioners, respondents: vals.respondents, courtType: "dhc" });
     const paths = [
       "wp.cms.stay.body",
@@ -386,7 +407,7 @@ export function WpWorkspace() {
         label: "Grounds",
         active: active.grounds,
         mayurSection: "grounds",
-        docxExport: { action: "wp-petition", tooltip: "Download Writ Petition (.docx)" },
+        docxExport: { action: "wp-petition", tooltip: `Download ${customFmt.documentType} (.docx)` },
         tune: { preset: "grounds", court: "wp", title: "Grounds settings" },
       },
       {
@@ -402,7 +423,7 @@ export function WpWorkspace() {
         label: "Facts",
         active: active.facts,
         mayurSection: "facts",
-        docxExport: { action: "wp-petition", tooltip: "Download Writ Petition (.docx)" },
+        docxExport: { action: "wp-petition", tooltip: `Download ${customFmt.documentType} (.docx)` },
         tune: { preset: "facts", court: "wp", title: "Facts settings" },
       },
       {
@@ -410,29 +431,27 @@ export function WpWorkspace() {
         label: "Reliefs",
         active: active.reliefs,
         mayurSection: "reliefs",
-        docxExport: { action: "wp-petition", tooltip: "Download Writ Petition (.docx)" },
-        tune: { preset: "reliefs-wp", court: "wp", title: "Writ Title & Reliefs style" },
+        docxExport: { action: "wp-petition", tooltip: `Download ${customFmt.documentType} (.docx)` },
+        tune: { preset: "reliefs-wp", court: "wp", title: "Title & Reliefs style" },
       },
     ],
-    [active.listOfDates, active.grounds, active.synopsis, active.facts, active.reliefs]
+    [active.listOfDates, active.grounds, active.synopsis, active.facts, active.reliefs, customFmt.documentType]
   );
 
   // ── Petition tab (collapsible section rail + drag-and-drop panes) ───────────
   const petitionTab = (
     <PetitionPaneWorkspace<EditorSection>
-      workspaceId="wp"
+      workspaceId={isCustom ? "custom-wp" : "wp"}
       sections={editorSectionsList}
       defaultOrder={["listOfDates", "grounds", "synopsis"]}
       revealTab="petition"
       heightClass={PANEL_H}
-      topBarLeft={<SectionPageStats court="wp" />}
+      topBarLeft={isCustom ? undefined : <SectionPageStats court="wp" />}
       renderSection={(sec) => editorContent[sec]}
     />
   );
 
   // ── Preliminary content ─────────────────────────────────────────────────────
-  // The line under the name means different things on the two sides: a
-  // petitioner describes themselves, a respondent is served through an officer.
   const petitionerThrough = 'E.g., working as Senior Accounts Officer (Group-A)';
   const respondentThrough = 'E.g., "Through the Secretary, Ministry of Home Affairs"';
   const partiesContent = (
@@ -442,8 +461,18 @@ export function WpWorkspace() {
         <MayurButton section="parties" />
       </div>
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-        <div><p className="mb-1 text-xs font-medium">{petitionerCount > 1 ? "Petitioners" : "Petitioner"}</p><VaadiTable name="petitioners" showPosition={false} showThrough throughPlaceholder={petitionerThrough} /></div>
-        <div><p className="mb-1 text-xs font-medium">{respondentCount > 1 ? "Respondents" : "Respondent"}</p><VaadiTable name="respondents" showPosition={false} showThrough throughPlaceholder={respondentThrough} /></div>
+        <div>
+          <p className="mb-1 text-xs font-medium">
+            {petitionerCount > 1 ? customFmt.party1Plural : customFmt.party1}
+          </p>
+          <VaadiTable name="petitioners" showPosition={false} showThrough throughPlaceholder={petitionerThrough} />
+        </div>
+        <div>
+          <p className="mb-1 text-xs font-medium">
+            {respondentCount > 1 ? customFmt.party2Plural : customFmt.party2}
+          </p>
+          <VaadiTable name="respondents" showPosition={false} showThrough throughPlaceholder={respondentThrough} />
+        </div>
       </div>
     </div>
   );
@@ -557,13 +586,13 @@ export function WpWorkspace() {
       )} />.
       </span>
 
-      {/* Petitioner Signature (placed above PETITIONER / THROUGH on Index, Memo of Parties, and Writ Petition) */}
+      {/* Party Signature (placed above PARTY / THROUGH on Index, Memo of Parties, and main Petition) */}
       <div className="mt-4 w-full rounded-lg border border-border/75 bg-muted/15 p-3 space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <p className="text-xs font-semibold text-foreground">Petitioner Signature</p>
+            <p className="text-xs font-semibold text-foreground">{customFmt.party1} Signature</p>
             <p className="text-[11px] text-muted-foreground">
-              Placed automatically above &ldquo;PETITIONER / THROUGH&rdquo; on the Index, Memo of Parties, and Writ Petition when generating the PDF.
+              Placed automatically above &ldquo;{(petitionerCount > 1 ? customFmt.party1Plural : customFmt.party1).toUpperCase()} / THROUGH&rdquo; on the Index, Memo of Parties, and {customFmt.documentType} when generating the PDF.
             </p>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
@@ -612,7 +641,7 @@ export function WpWorkspace() {
               className="max-h-12 max-w-[180px] object-contain"
             />
             <span className="mt-0.5 text-[10px] font-bold tracking-wide text-slate-800">
-              {petitionerCount > 1 ? "PETITIONERS" : "PETITIONER"}
+              {(petitionerCount > 1 ? customFmt.party1Plural : customFmt.party1).toUpperCase()}
             </span>
             <span className="text-[9px] font-semibold tracking-wide text-slate-600">
               THROUGH
@@ -937,13 +966,16 @@ export function WpWorkspace() {
     const vals = form.getValues();
     return {
       ...vals,
+      courtType: watchedCourtType ?? vals.courtType,
+      customCourt: watchedCustomCourt ?? (vals as any).customCourt,
       wp: { ...(vals.wp || {}), reliefs: watchedWpReliefs ?? vals.wp?.reliefs },
     } as DraftoProject;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [watchedWpReliefs, petitionerCount, respondentCount]);
+  }, [watchedWpReliefs, watchedCourtType, watchedCustomCourt, petitionerCount, respondentCount]);
 
   const cmPara1Preview = useMemo(() => wpCmPara1Plain(liveWpProjectSnap), [liveWpProjectSnap]);
   const cmClosingPreview = useMemo(() => wpCmGoodFaithClosing(liveWpProjectSnap), [liveWpProjectSnap]);
+  const cmPrayerLeadPreview = useMemo(() => wpCmPrayerLead(liveWpProjectSnap), [liveWpProjectSnap]);
 
   const cmToggle = (name: any, id: string, label: string) => (
     <FormField control={form.control} name={name} render={({ field }) => (
@@ -964,11 +996,12 @@ export function WpWorkspace() {
     const showTitleBox = Boolean(editingTitleKeys[key] || (customTitleVal && customTitleVal.trim()));
     const bodyCount = Math.max(1, (bodyRows || []).length);
     const para2Text = wpStdCmPara2(key, liveWpProjectSnap);
+    const defaultTitle = wpStdCmDefaultTitle(key, liveWpProjectSnap);
     return (
       <ApplicationSheet>
         <ApplicationHeader
           title={customTitleVal?.trim() || heading}
-          subtitle="Under Section 151 of the Code of Civil Procedure, 1908"
+          subtitle={isCustom ? `${customFmt.appTitleWord} (${customFmt.appNoPrefix})` : "Under Section 151 of the Code of Civil Procedure, 1908"}
           right={
             <div className="flex items-center gap-2.5">
               <button
@@ -987,7 +1020,7 @@ export function WpWorkspace() {
         {showTitleBox && (
           <ApplicationInputCard label="Custom Application Title" hint="(leave blank to use standard title)">
             <FormField control={form.control} name={`wp.cms.${key}.title` as any} render={({ field }) => (
-              <Textarea {...field} rows={2} placeholder={WP_STD_CM_TITLES[key]} className="text-xs" />
+              <Textarea {...field} rows={2} placeholder={defaultTitle} className="text-xs" />
             )} />
           </ApplicationInputCard>
         )}
@@ -996,7 +1029,7 @@ export function WpWorkspace() {
           <AamTable name={`wp.cms.${key}.body`} labelMode="numeric" numericStart={3} />
         </ApplicationInputCard>
         <ApplicationClauseBlock startNum={3 + bodyCount} paras={[cmClosingPreview]} />
-        <ApplicationClauseBlock startNum={4 + bodyCount} paras={[`PRAYERS: ${WP_CM_PRAYER_LEAD}`]} />
+        <ApplicationClauseBlock startNum={4 + bodyCount} paras={[`PRAYERS: ${cmPrayerLeadPreview}`]} />
         <ApplicationInputCard label="Prayers">
           <AamTable name={`wp.cms.${key}.prayers`} labelMode="lower-alpha-parens" />
         </ApplicationInputCard>
@@ -1051,7 +1084,7 @@ export function WpWorkspace() {
             <IaGroundTable name={`wp.customCms.${customIdx}.grounds`} />
           </ApplicationInputCard>
           <ApplicationClauseBlock startNum={3 + groundsCount} paras={[cmClosingPreview]} />
-          <ApplicationClauseBlock startNum={4 + groundsCount} paras={[`PRAYERS: ${WP_CM_PRAYER_LEAD}`]} />
+          <ApplicationClauseBlock startNum={4 + groundsCount} paras={[`PRAYERS: ${cmPrayerLeadPreview}`]} />
           <ApplicationInputCard label="Prayers">
             <AamTable name={`wp.customCms.${customIdx}.prayers`} labelMode="lower-alpha-parens" />
           </ApplicationInputCard>
@@ -1072,8 +1105,8 @@ export function WpWorkspace() {
             variant="ghost"
             size="icon"
             className="h-5 w-5 text-muted-foreground hover:text-destructive cursor-pointer"
-            title="Delete this custom CM"
-            aria-label="Delete custom CM"
+            title={`Delete this custom ${customFmt.appShort}`}
+            aria-label={`Delete custom ${customFmt.appShort}`}
           >
             <Trash2 className="h-3 w-3" />
           </Button>
@@ -1100,7 +1133,7 @@ export function WpWorkspace() {
         active: derived.cmStayActive,
         included: derived.cmStayActive,
         locked: !isIoWrit,
-        lockedReason: "Mark at least one annexure as an Impugned Order (IO) to enable Stay CM.",
+        lockedReason: `Mark at least one annexure as an Impugned Order (IO) to enable Stay ${customFmt.appShort}.`,
         mayurSection: "cm:stay",
       },
       {
@@ -1122,15 +1155,15 @@ export function WpWorkspace() {
       const title = String((watchedCustomCms[index] as any)?.title || "").trim();
       list.push({
         id: field.id || field._rhfId,
-        label: title || `Custom CM ${index + 1}`,
+        label: title || `Custom ${customFmt.appShort} ${index + 1}`,
         active: true,
         included: true,
         mayurSection: `cm:custom:${index}` as any,
-        mayurLabel: title || `Custom CM #${index + 1}`,
+        mayurLabel: title || `Custom ${customFmt.appShort} #${index + 1}`,
       });
     });
     return list;
-  }, [derived.cmStayActive, derived.cmLengthyActive, derived.cmExemptionActive, isIoWrit, customCms.fields, watchedCustomCms]);
+  }, [derived.cmStayActive, derived.cmLengthyActive, derived.cmExemptionActive, isIoWrit, customCms.fields, watchedCustomCms, customFmt.appShort]);
 
   const cmDefaultOpen = useMemo<string[]>(() => {
     if (isIoWrit && derived.cmStayActive) return ["stay"];
@@ -1143,15 +1176,28 @@ export function WpWorkspace() {
     return [isIoWrit ? "stay" : "lengthySynopsis"];
   }, [isIoWrit, derived.cmStayActive, derived.cmLengthyActive, derived.cmExemptionActive, customCms.fields]);
 
-  const prelimSections = useMemo<WorkspaceSectionDef<"parties" | "details" | "disclosures" | "advocate" | "deponent">[]>(() => [
-    { id: "parties", label: "Parties", active: prelimPartiesReady, mayurSection: "parties" },
-    { id: "details", label: "Petition Details", active: prelimDetailsReady },
-    { id: "disclosures", label: "Index Disclosures", active: prelimDisclosuresReady },
-    { id: "advocate", label: "Advocate Details", active: prelimAdvocateReady },
-    { id: "deponent", label: "Deponent", active: prelimDeponentReady, mayurSection: "deponent" },
-  ], [prelimPartiesReady, prelimDetailsReady, prelimDisclosuresReady, prelimAdvocateReady, prelimDeponentReady]);
+  type PrelimId = "courtFormat" | "parties" | "details" | "disclosures" | "advocate" | "deponent";
 
-  const prelimContentMap: Record<"parties" | "details" | "disclosures" | "advocate" | "deponent", React.ReactNode> = {
+  const prelimSections = useMemo<WorkspaceSectionDef<PrelimId>[]>(() => {
+    if (isCustom) {
+      return [
+        { id: "courtFormat", label: "Court & Format", active: derived.prelimCourtFormatReady },
+        { id: "parties", label: "Parties", active: prelimPartiesReady, mayurSection: "parties" },
+        { id: "advocate", label: "Advocate Details", active: prelimAdvocateReady },
+        { id: "deponent", label: "Deponent", active: prelimDeponentReady, mayurSection: "deponent" },
+      ];
+    }
+    return [
+      { id: "parties", label: "Parties", active: prelimPartiesReady, mayurSection: "parties" },
+      { id: "details", label: "Petition Details", active: prelimDetailsReady },
+      { id: "disclosures", label: "Index Disclosures", active: prelimDisclosuresReady },
+      { id: "advocate", label: "Advocate Details", active: prelimAdvocateReady },
+      { id: "deponent", label: "Deponent", active: prelimDeponentReady, mayurSection: "deponent" },
+    ];
+  }, [isCustom, derived.prelimCourtFormatReady, prelimPartiesReady, prelimDetailsReady, prelimDisclosuresReady, prelimAdvocateReady, prelimDeponentReady]);
+
+  const prelimContentMap: Record<PrelimId, React.ReactNode> = {
+    courtFormat: <CustomCourtFormatPanel />,
     parties: partiesContent,
     details: detailsContent,
     disclosures: disclosuresContent,
@@ -1162,13 +1208,13 @@ export function WpWorkspace() {
   const wpCauseTitleText = (() => {
     const pets = (form.getValues("petitioners") || []).filter((p: any) => p?.name?.trim());
     const ress = (form.getValues("respondents") || []).filter((r: any) => r?.name?.trim());
-    const fmt = (arr: any[], fallback: string) => {
+    const fmtName = (arr: any[], fallback: string) => {
       if (arr.length === 0) return fallback;
       if (arr.length === 1) return arr[0].name.trim();
       if (arr.length === 2) return `${arr[0].name.trim()} & Anr.`;
       return `${arr[0].name.trim()} & Ors.`;
     };
-    return `${fmt(pets, "[Petitioners]")} v. ${fmt(ress, "[Respondents]")}`;
+    return `${fmtName(pets, `[${customFmt.party1Plural}]`)} v. ${fmtName(ress, `[${customFmt.party2Plural}]`)}`;
   })();
 
   const wpCauseTitleBadge = (
@@ -1184,16 +1230,16 @@ export function WpWorkspace() {
     <Tabs value={wpTab} onValueChange={(v) => handleWpTabChange(v as any)} className="p-1">
       <TabsList className="grid w-full grid-cols-3">
         <TabsTrigger value="preliminary">Preliminary</TabsTrigger>
-        <TabsTrigger value="petition">Petition</TabsTrigger>
-        <TabsTrigger value="cms">Applications</TabsTrigger>
+        <TabsTrigger value="petition">{isCustom ? (customFmt.documentType || "Petition") : "Petition"}</TabsTrigger>
+        <TabsTrigger value="cms">{isCustom ? `Applications (${customFmt.appPluralLabel})` : "Applications"}</TabsTrigger>
       </TabsList>
 
       <TabsContent value="preliminary" forceMount className="mt-1 data-[state=inactive]:hidden">
         {visitedTabs.has("preliminary") && (
-          <PetitionPaneWorkspace<"parties" | "details" | "disclosures" | "advocate" | "deponent">
-            workspaceId="wp-prelim"
+          <PetitionPaneWorkspace<PrelimId>
+            workspaceId={isCustom ? "custom-prelim" : "wp-prelim"}
             sections={prelimSections}
-            defaultOpen={["parties"]}
+            defaultOpen={isCustom ? ["courtFormat"] : ["parties"]}
             showToolbar={false}
             revealTab="preliminary"
             revealField="subSection"
@@ -1213,7 +1259,7 @@ export function WpWorkspace() {
       <TabsContent value="cms" forceMount className="mt-1 data-[state=inactive]:hidden">
         {visitedTabs.has("cms") && (
           <PetitionPaneWorkspace<string>
-            workspaceId="wp-cms"
+            workspaceId={isCustom ? "custom-cms" : "wp-cms"}
             sections={cmSections}
             defaultOpen={cmDefaultOpen}
             showToolbar={true}
@@ -1232,11 +1278,11 @@ export function WpWorkspace() {
                   if (!canEdit) return;
                   customCms.append(customIaSchema.parse({}));
                 }}
-                title="Add a custom Civil Miscellaneous Application"
+                title={`Add a custom ${customFmt.appTitleWord}`}
                 className="inline-flex items-center gap-0.5 h-6 px-2 rounded-full border border-dashed border-primary/40 text-[11px] font-medium text-primary hover:bg-primary/10 transition-colors cursor-pointer disabled:opacity-40 disabled:pointer-events-none shrink-0"
               >
                 <Plus className="h-3 w-3" />
-                <span>Custom CM</span>
+                <span>Custom {customFmt.appShort}</span>
               </button>
             }
             renderSection={renderCmSection}
