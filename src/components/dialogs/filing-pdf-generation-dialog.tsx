@@ -801,7 +801,14 @@ export function FilingPdfGenerationDialog({ children }: { children: React.ReactN
       <PaperbookGeneratorView
         open={open}
         onOpenChange={setOpen}
-        title="Filing Paperbook Generator"
+        title={
+          <span className="inline-flex items-center gap-2">
+            <span>Filing Paperbook Generator</span>
+            <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider text-amber-700 dark:bg-amber-900/40 dark:text-amber-300">
+              Beta
+            </span>
+          </span>
+        }
         description={(() => {
           const parts = ["paginated Index", "annexures", "Proof of Service"];
           if (includeVak || hasVak) parts.push("Vakalatnama");

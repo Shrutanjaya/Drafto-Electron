@@ -2038,7 +2038,7 @@ export function Header({
             <DropdownMenuItem onSelect={() => setShowNewFilingDialog(true)}>
               <FilePenLine className="mr-2 h-4 w-4" />
               <span>New Filing in This Matter…</span>
-              <span className="ml-auto pl-2 rounded bg-amber-100 px-1 py-0.5 text-[9px] font-bold uppercase tracking-wider text-amber-700 dark:bg-amber-900/40 dark:text-amber-300">Beta</span>
+              <span className="ml-auto rounded bg-amber-100 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider text-amber-700 dark:bg-amber-900/40 dark:text-amber-300">Beta</span>
             </DropdownMenuItem>
             <DropdownMenuItem onSelect={() => setShowConvertDialog(true)}>
               <ArrowRightLeft className="mr-2" />Convert / Fork Draft…
@@ -2115,6 +2115,7 @@ export function Header({
                     <DropdownMenuSubTrigger>
                         <FileDown className="mr-2" />
                         <span>{fmt.meta.shortLabel}</span>
+                        <span className="ml-2 rounded bg-amber-100 px-1 py-0.5 text-[9px] font-bold uppercase tracking-wider text-amber-700 dark:bg-amber-900/40 dark:text-amber-300">Beta</span>
                     </DropdownMenuSubTrigger>
                     <DropdownMenuSubContent className="p-1">
                         <DropdownMenuItem onSelect={handleGenerateAllFiling}>

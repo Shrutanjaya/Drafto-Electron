@@ -118,23 +118,34 @@ function SectionTogglePill({
 
 function CardBox({
   title,
+  badge,
   subtitle,
   children,
 }: {
   title: string;
+  badge?: React.ReactNode;
   subtitle?: string;
   children: React.ReactNode;
 }) {
   return (
     <div className="rounded-lg border border-border/75 bg-card p-3 space-y-2.5">
       <div>
-        <h4 className="text-xs font-semibold text-foreground">{title}</h4>
+        <div className="flex items-center gap-1.5">
+          <h4 className="text-xs font-semibold text-foreground">{title}</h4>
+          {badge}
+        </div>
         {subtitle && <p className="text-[11px] text-muted-foreground mt-0.5">{subtitle}</p>}
       </div>
       {children}
     </div>
   );
 }
+
+const FilingBetaChip = () => (
+  <span className="inline-flex items-center rounded bg-amber-100 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider text-amber-700 dark:bg-amber-900/40 dark:text-amber-300 shrink-0">
+    Beta
+  </span>
+);
 
 function AuthoritiesPanel() {
   const form = useFormContext<DraftoProject>();
@@ -563,6 +574,7 @@ export function ExistingFilingWorkspace() {
         {/* 1. Filing Type */}
         <CardBox
           title="What are you filing?"
+          badge={<FilingBetaChip />}
           subtitle={fmt.meta.description}
         >
           <PillGroup<FilingTypeId>
@@ -1674,9 +1686,10 @@ export function ExistingFilingWorkspace() {
 
   const causeTitleBadge = (
     <div
-      className="rounded-md border bg-muted/60 px-2.5 py-1 text-center max-w-[440px] truncate"
+      className="inline-flex items-center gap-1.5 rounded-md border bg-muted/60 px-2.5 py-1 max-w-[460px]"
       title={`${fmt.mainCaseLine} — ${petHeaderPreview} v. ${resHeaderPreview}`}
     >
+      <FilingBetaChip />
       <p className="font-semibold text-[11px] truncate">
         {fmt.meta.shortLabel} · {petHeaderPreview} v. {resHeaderPreview}
       </p>

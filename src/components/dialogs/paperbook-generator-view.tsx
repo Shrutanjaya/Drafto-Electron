@@ -83,7 +83,7 @@ export interface PaperbookGeneratorViewProps {
   children?: React.ReactNode;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  title?: string;
+  title?: React.ReactNode;
   description?: string;
   sections: {
     initial: PaperbookItem[];
