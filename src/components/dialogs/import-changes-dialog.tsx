@@ -158,16 +158,16 @@ export function ImportChangesDialog({ open: controlledOpen, onOpenChange }: Impo
           </Button>
         </DialogTrigger>
       )}
-      <DialogContent className="max-w-2xl">
-        <DialogHeader>
+      <DialogContent className="flex flex-col max-w-2xl w-[calc(100vw-2rem)] overflow-hidden p-4 gap-3">
+        <DialogHeader className="min-w-0">
           <DialogTitle>Import Review Changes &amp; Word Comments</DialogTitle>
           <DialogDescription className="text-xs">
             Upload a .docx returned from review. Drafto reads Word Track Changes, margin comments, and even compares untracked prose edits against your draft.
           </DialogDescription>
         </DialogHeader>
 
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
+        <div className="flex items-center justify-between gap-2 min-w-0">
+          <div className="flex items-center gap-2 min-w-0 flex-1">
             <Button type="button" variant="outline" size="sm" className="h-8 text-xs gap-1.5 cursor-pointer shrink-0" onClick={() => fileRef.current?.click()} disabled={loading}>
               {loading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />}
               Choose .docx
@@ -204,7 +204,7 @@ export function ImportChangesDialog({ open: controlledOpen, onOpenChange }: Impo
         </div>
 
         {results !== null && activeTab === "revisions" && (
-          <div className="space-y-2">
+          <div className="space-y-2 min-w-0">
             {usedUntrackedDiff && (
               <div className="rounded-md border border-blue-500/30 bg-blue-500/10 px-2.5 py-1.5 text-[11px] text-blue-800 dark:text-blue-300">
                 No Word Track Changes were enabled in this file — Drafto compared paragraphs against your current fields and found {results.length} untracked edit{results.length === 1 ? "" : "s"}.
@@ -218,17 +218,17 @@ export function ImportChangesDialog({ open: controlledOpen, onOpenChange }: Impo
                 : `${results.length} change${results.length === 1 ? "" : "s"} found · ${matched.length} matched to fields${unmatched.length ? ` · ${unmatched.length} not matched` : ""}${authors.length ? ` · by ${authors.join(", ")}` : ""}.`}
             </p>
 
-            <div className="max-h-80 overflow-y-auto space-y-1.5 pr-1">
+            <div className="max-h-80 overflow-y-auto overflow-x-hidden space-y-1.5 pr-1 min-w-0">
               {matched.map((r) => {
                 const checked = selectedIds.has(r.id);
                 return (
-                  <label key={r.id} className="flex items-start gap-2 rounded-md border p-2 text-[11px] leading-relaxed cursor-pointer hover:bg-muted/30">
+                  <label key={r.id} className="flex items-start gap-2 rounded-md border p-2 text-[11px] leading-relaxed cursor-pointer hover:bg-muted/30 min-w-0">
                     <Checkbox
                       checked={checked}
                       onCheckedChange={() => toggleId(r.id)}
                       className="mt-0.5 shrink-0"
                     />
-                    <div className="min-w-0 flex-1">
+                    <div className="min-w-0 flex-1 break-words [overflow-wrap:anywhere]">
                       <div className="text-[10px] font-medium text-muted-foreground mb-0.5">
                         {r.group}{r.isNewParagraph ? " (New paragraph)" : ""}
                       </div>
@@ -239,10 +239,10 @@ export function ImportChangesDialog({ open: controlledOpen, onOpenChange }: Impo
                 );
               })}
               {unmatched.length > 0 && (
-                <div className="rounded-md border border-amber-300 dark:border-amber-800/60 bg-amber-50 dark:bg-amber-900/20 p-2 text-[10px] text-amber-800 dark:text-amber-200 space-y-1">
+                <div className="rounded-md border border-amber-300 dark:border-amber-800/60 bg-amber-50 dark:bg-amber-900/20 p-2 text-[10px] text-amber-800 dark:text-amber-200 space-y-1 min-w-0">
                   <p className="font-medium">Couldn't locate {unmatched.length} change{unmatched.length === 1 ? "" : "s"} in your project:</p>
                   {unmatched.map((r) => (
-                    <div key={r.id} className="truncate">• {r.accepted || r.original}</div>
+                    <div key={r.id} className="line-clamp-2 break-words [overflow-wrap:anywhere]">• {r.accepted || r.original}</div>
                   ))}
                 </div>
               )}
@@ -251,18 +251,18 @@ export function ImportChangesDialog({ open: controlledOpen, onOpenChange }: Impo
         )}
 
         {results !== null && activeTab === "comments" && (
-          <div className="space-y-2">
+          <div className="space-y-2 min-w-0">
             <p className="text-xs text-muted-foreground">
               {comments.length} margin comment{comments.length === 1 ? "" : "s"} extracted from Word ({resolvedComments.size} marked addressed).
             </p>
-            <div className="max-h-80 overflow-y-auto space-y-1.5 pr-1">
+            <div className="max-h-80 overflow-y-auto overflow-x-hidden space-y-1.5 pr-1 min-w-0">
               {comments.map((c) => {
                 const done = resolvedComments.has(c.id);
                 return (
                   <label
                     key={c.id}
                     className={cn(
-                      "flex items-start gap-2 rounded-md border p-2.5 text-xs cursor-pointer transition-colors",
+                      "flex items-start gap-2 rounded-md border p-2.5 text-xs cursor-pointer transition-colors min-w-0",
                       done ? "bg-muted/20 opacity-60" : "bg-card hover:bg-muted/30"
                     )}
                   >
@@ -272,13 +272,13 @@ export function ImportChangesDialog({ open: controlledOpen, onOpenChange }: Impo
                       className="mt-0.5 shrink-0"
                     />
                     <div className="min-w-0 flex-1 space-y-1">
-                      <div className="flex items-center justify-between gap-2 text-[10px] text-muted-foreground">
-                        <span className="font-semibold text-foreground">{c.author}</span>
-                        <span>{c.group || "Document"}</span>
+                      <div className="flex items-center justify-between gap-2 text-[10px] text-muted-foreground min-w-0">
+                        <span className="font-semibold text-foreground truncate">{c.author}</span>
+                        <span className="shrink-0">{c.group || "Document"}</span>
                       </div>
-                      <p className={cn("leading-relaxed", done && "line-through")}>{c.text}</p>
+                      <p className={cn("leading-relaxed whitespace-normal break-words [overflow-wrap:anywhere]", done && "line-through")}>{c.text}</p>
                       {c.anchorText && (
-                        <p className="text-[10px] text-muted-foreground italic truncate border-l-2 pl-2">
+                        <p className="text-[10px] text-muted-foreground italic border-l-2 pl-2 whitespace-normal break-words [overflow-wrap:anywhere] line-clamp-3">
                           &ldquo;{c.anchorText}&rdquo;
                         </p>
                       )}
@@ -290,7 +290,7 @@ export function ImportChangesDialog({ open: controlledOpen, onOpenChange }: Impo
           </div>
         )}
 
-        <DialogFooter>
+        <DialogFooter className="min-w-0">
           <Button type="button" onClick={applyAll} disabled={selectedMatched.length === 0}>
             Apply {selectedMatched.length} selected change{selectedMatched.length === 1 ? "" : "s"}
           </Button>
