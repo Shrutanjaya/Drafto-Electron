@@ -20,7 +20,8 @@ import { getPartyHeader, smartTextRun, convertToSmartQuotes, isLodRowNonEmpty } 
 import { parseHtml } from "@/lib/html-to-docx";
 import type { DraftoProject, Annexure } from "@/lib/schema";
 import { parseLegalDate } from "@/lib/annexure-chronology";
-import { annexurePrefix, isSlpFamily } from "@/lib/court-family";
+import { isSlpFamily } from "@/lib/court-family";
+import { annexSeriesForProject, formatAnnexureLabel } from "@/lib/annex-prefix";
 import { annexureModeOf, annexureRowsOf, factsRowsOf } from "@/lib/wp/facts-mode";
 import { cleanProjectName } from "@/lib/project-name";
 import { annexureDetails } from "@/lib/annexure-details";
@@ -169,13 +170,19 @@ function buildBriefingTimeline(
 
   // 1. Build Annexure Numbering Map using the single source of truth
   const activeLodRows = annexureRowsOf(project);
-  const mode = annexureModeOf(project);
-  const prefix = annexurePrefix(project.courtType);
+  // SLPs and Existing-Matter Filings never use Facts-mode lookup (guards against
+  // stale wp.annexureMode === "facts" carried over from a converted Appeal/WP).
+  const mode =
+    project.courtType === "SLP" || project.courtType === "ExistingMatterFiling"
+      ? "lod"
+      : annexureModeOf(project);
+  const series = annexSeriesForProject(project);
   const annexureNumberingMap = annexureNumbering(activeLodRows, project.courtType);
 
   const formatAnnexParagraph = (annex: Annexure): Paragraph => {
     const pNum = annexureNumberingMap.get(annex.id);
-    const label = pNum ? `Annexure ${prefix}-${pNum}${annex.isColly ? " (Colly)" : ""}` : "Annexure";
+    const baseLabel = pNum ? formatAnnexureLabel(pNum, series) : "Annexure";
+    const label = `${baseLabel}${annex.isColly ? " (Colly)" : ""}`;
     const details = annexureDetails(annex);
     return new Paragraph({
       spacing: BRIEFING_SPACING,
@@ -188,9 +195,48 @@ function buildBriefingTimeline(
 
   // 2. Process List of Dates rows (incorporating Facts-mode annexures if active)
   const validLods = (project.listOfDates || []).filter(isLodRowNonEmpty);
-  const factsRows = factsRowsOf(project);
+  const factsRows = factsRowsOf(project).filter((r) => !r?.isHeading);
   const factsById = new Map(factsRows.map((r) => [r.id, r]));
   const consumedFactIds = new Set<string>();
+  const consumedFactsAnnexIds = new Set<string>();
+
+  // In Facts mode, also build a safe date-based fallback map for Facts rows whose
+  // ids do not match listOfDates ids (e.g. authored independently, forked, or AI-edited).
+  const dateKeyOf = (rawDate: any): string | null => {
+    const disp = toDisplayDate(rawDate).trim();
+    if (!disp) return null;
+    const ts = parseLegalDate(disp);
+    return ts !== null ? `ts:${ts}` : `str:${disp.toLowerCase()}`;
+  };
+
+  const lodDateCounts = new Map<string, number>();
+  for (const lod of validLods) {
+    const dk = dateKeyOf(lod.date);
+    if (dk) lodDateCounts.set(dk, (lodDateCounts.get(dk) ?? 0) + 1);
+  }
+
+  // First pass: record which Facts rows match directly by lod.id
+  if (mode === "facts") {
+    for (const lod of validLods) {
+      if (factsById.has(lod.id)) consumedFactIds.add(lod.id);
+    }
+  }
+
+  // Group annexures from unmatched Facts rows by annexure date for unambiguous
+  // 1-to-1 date matching against LoD rows that had no exact lod.id match.
+  const unmatchedFactsAnnexByDate = new Map<string, Annexure[]>();
+  if (mode === "facts") {
+    for (const fRow of factsRows) {
+      if (consumedFactIds.has(fRow.id)) continue;
+      for (const annex of fRow.annexures || []) {
+        const dk = dateKeyOf(annex.date);
+        if (!dk) continue;
+        const list = unmatchedFactsAnnexByDate.get(dk) || [];
+        list.push(annex);
+        unmatchedFactsAnnexByDate.set(dk, list);
+      }
+    }
+  }
 
   // Sentinel timestamps for undated rows (MAX_SAFE_INTEGER range so undated
   // entries sort AFTER modern 2020s timestamps ~1.7e12, never back in 2001).
@@ -204,8 +250,18 @@ function buildBriefingTimeline(
     const rowEvent = (lod.event || "").trim();
     let annexes: Annexure[];
     if (mode === "facts") {
-      consumedFactIds.add(lod.id);
-      annexes = factsById.get(lod.id)?.annexures || [];
+      if (factsById.has(lod.id)) {
+        annexes = factsById.get(lod.id)?.annexures || [];
+      } else {
+        const dk = dateKeyOf(lod.date);
+        const byDate = dk && lodDateCounts.get(dk) === 1 ? unmatchedFactsAnnexByDate.get(dk) : undefined;
+        if (byDate && byDate.length > 0) {
+          annexes = byDate;
+          byDate.forEach((a) => consumedFactsAnnexIds.add(a.id));
+        } else {
+          annexes = [];
+        }
+      }
     } else {
       annexes = lod.annexures || [];
     }
@@ -250,12 +306,11 @@ function buildBriefingTimeline(
           originalIndex: itemIdx++,
         });
       } else {
-        // Single row with both particulars AND bold Annexure description
+        // v2.0.20 behaviour: single row with event particulars only (no redundant
+        // "Annexure P-X: True copy of ..." repeated underneath) and the page no. in Col. 3.
         entries.push({
           date: rowDate || annexDate,
-          particulars: rowEvent
-            ? [...eventParagraphs, formatAnnexParagraph(annex)]
-            : [formatAnnexParagraph(annex)],
+          particulars: rowEvent ? eventParagraphs : [formatAnnexParagraph(annex)],
           pageText,
           sortTimestamp: rowTs !== UNDATED_EARLY ? rowTs : (annexTs ?? UNDATED_EARLY),
           originalIndex: itemIdx++,
@@ -289,11 +344,12 @@ function buildBriefingTimeline(
     }
   }
 
-  // Emit any annexures attached solely to Facts-mode rows that were not matched by LoD row id
+  // Emit any annexures attached solely to Facts-mode rows that were not matched by LoD row id or date
   if (mode === "facts") {
     for (const fRow of factsRows) {
       if (consumedFactIds.has(fRow.id)) continue;
       for (const annex of fRow.annexures || []) {
+        if (consumedFactsAnnexIds.has(annex.id)) continue;
         const annexDate = toDisplayDate(annex.date);
         const annexTs = parseLegalDate(annexDate) ?? UNDATED_FACTS_ANNEX;
         const pageText = formatPageValue(pageByAnnexId[annex.id]);
@@ -341,7 +397,9 @@ function buildBriefingTimeline(
     }
   }
 
-  // 4. Append Date of Filing of the present case
+  // 4. Append Date of Filing of the present case — ONLY when an explicit
+  //    advocate.filingDate is set (never fall back to today's date) AND no
+  //    existing timeline entry already carries that calendar date.
   const isCrl = project.caseType === "Criminal";
   let caseDocName = "Special Leave Petition";
   if (project.courtType === "Appeal") caseDocName = isCrl ? "Criminal Appeal" : "Civil Appeal";
@@ -351,24 +409,39 @@ function buildBriefingTimeline(
   else if (project.courtType === "CustomCourt") caseDocName = (project as any).customCourt?.documentType?.trim() || "Petition";
   else if (project.courtType === "ExistingMatterFiling") caseDocName = (project as any).filing?.iaTitle?.trim() || "Filing";
 
-  const filingDate = toDisplayDate(project.advocate?.filingDate) || format(new Date(), "dd.MM.yyyy");
-  const petitionPage = pageByAnnexId["petition"] ?? pageByAnnexId["slp"] ?? pageByAnnexId["oa"] ?? "";
+  const filingDate = toDisplayDate(project.advocate?.filingDate);
+  const petitionPage = formatPageValue(pageByAnnexId["petition"] ?? pageByAnnexId["slp"] ?? pageByAnnexId["oa"] ?? "");
 
-  entries.push({
-    date: filingDate,
-    particulars: [
-      new Paragraph({
-        spacing: BRIEFING_SPACING,
-        children: [
-          smartTextRun({ text: "Filing: ", bold: true }),
-          smartTextRun(convertToSmartQuotes(`Filing of the accompanying ${caseDocName}.`)),
+  if (filingDate) {
+    const filingKey = dateKeyOf(filingDate);
+    const existingFilingEntry = entries.find((e) => {
+      const ek = dateKeyOf(e.date);
+      return ek !== null && ek === filingKey;
+    });
+
+    if (existingFilingEntry) {
+      // Do not duplicate the filing date row; attach petition page no. if Col. 3 is blank.
+      if (!existingFilingEntry.pageText && petitionPage) {
+        existingFilingEntry.pageText = petitionPage;
+      }
+    } else {
+      entries.push({
+        date: filingDate,
+        particulars: [
+          new Paragraph({
+            spacing: BRIEFING_SPACING,
+            children: [
+              smartTextRun({ text: "Filing: ", bold: true }),
+              smartTextRun(convertToSmartQuotes(`Filing of the accompanying ${caseDocName}.`)),
+            ],
+          }),
         ],
-      }),
-    ],
-    pageText: formatPageValue(petitionPage),
-    sortTimestamp: parseLegalDate(filingDate) ?? UNDATED_FILING,
-    originalIndex: itemIdx++,
-  });
+        pageText: petitionPage,
+        sortTimestamp: parseLegalDate(filingDate) ?? UNDATED_FILING,
+        originalIndex: itemIdx++,
+      });
+    }
+  }
 
   // 5. Strict Chronological Sort with stable index tiebreaker
   entries.sort((a, b) => {
