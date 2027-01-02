@@ -39,8 +39,11 @@ import {
   Loader2,
   X,
   Lock,
+  Copy,
+  Check,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import type { FriendlyPdfError } from "@/lib/pdf-error-message";
 
 export type PaperbookItemStatus =
   | "mandatory_missing" // Red: Upload button, tooltip "Please upload a PDF here."
@@ -112,6 +115,8 @@ export interface PaperbookGeneratorViewProps {
   onGo: () => void;
   missingMandatoryLabels?: string[];
   maxHeight?: string;
+  pdfError?: FriendlyPdfError | null;
+  onClearError?: () => void;
 }
 
 function ItemInfoTooltip({ item }: { item: PaperbookItem }) {
@@ -327,9 +332,12 @@ export function PaperbookGeneratorView({
   onBack,
   onGo,
   missingMandatoryLabels,
+  pdfError = null,
+  onClearError,
 }: PaperbookGeneratorViewProps) {
   const [showCancelConfirm, setShowCancelConfirm] = useState(false);
   const [showIncompleteWarning, setShowIncompleteWarning] = useState(false);
+  const [copiedError, setCopiedError] = useState(false);
   const [leftWrap, setLeftWrap] = useState(true);
   const [rightWrap, setRightWrap] = useState(true);
   const [annexFilter, setAnnexFilter] = useState<"all" | "pending">("all");
@@ -841,6 +849,80 @@ export function PaperbookGeneratorView({
             </AlertDialogCancel>
             <AlertDialogAction onClick={handleConfirmCancel}>
               Continue
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog
+        open={!!pdfError}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) {
+            setCopiedError(false);
+            onClearError?.();
+          }
+        }}
+      >
+        <AlertDialogContent className="max-w-md">
+          <AlertDialogHeader>
+            <AlertDialogTitle className="text-base font-semibold text-destructive flex items-center gap-2">
+              <AlertCircle className="h-5 w-5 shrink-0" />
+              <span>{pdfError?.title || "Could Not Generate PDF Paperbook"}</span>
+            </AlertDialogTitle>
+            <AlertDialogDescription className="text-xs text-foreground leading-relaxed pt-1">
+              {pdfError?.summary}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          {pdfError?.suggestion && (
+            <div className="rounded-md border bg-muted/40 px-3 py-2.5 text-xs text-muted-foreground leading-relaxed">
+              <strong className="font-medium text-foreground">What you can try: </strong>
+              {pdfError.suggestion}
+            </div>
+          )}
+          {pdfError?.technicalDetail && (
+            <details className="rounded-md border border-border/60 bg-muted/20 px-3 py-2 text-[11px] text-muted-foreground">
+              <summary className="cursor-pointer select-none font-medium text-muted-foreground hover:text-foreground">
+                Technical details (for support)
+              </summary>
+              <div className="mt-2 space-y-2">
+                <pre className="max-h-32 overflow-y-auto whitespace-pre-wrap break-words rounded bg-muted/60 p-2 font-mono text-[10.5px] text-foreground/80">
+                  {pdfError.technicalDetail}
+                </pre>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="h-6 px-2 text-[11px] cursor-pointer"
+                  onClick={() => {
+                    navigator.clipboard?.writeText(pdfError.technicalDetail || "");
+                    setCopiedError(true);
+                    setTimeout(() => setCopiedError(false), 2000);
+                  }}
+                >
+                  {copiedError ? (
+                    <>
+                      <Check className="mr-1 h-3 w-3 text-green-600" />
+                      Copied
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="mr-1 h-3 w-3" />
+                      Copy details
+                    </>
+                  )}
+                </Button>
+              </div>
+            </details>
+          )}
+          <AlertDialogFooter>
+            <AlertDialogAction
+              onClick={() => {
+                setCopiedError(false);
+                onClearError?.();
+              }}
+              className="text-xs h-8 cursor-pointer"
+            >
+              OK
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

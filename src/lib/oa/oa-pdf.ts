@@ -29,8 +29,8 @@ import { getOaStampSettings } from "@/lib/oa/oa-settings";
 import { getSettings } from "@/components/dialogs/settings-dialog";
 import {
   generateOaIndexDoc, generateOaMemoDoc, generateOaSynopsisDoc, generateOaBodyOnly,
-  generateOaLastPageDoc, generateOaMaDoc, generateOaMaAffidavitForDoc, generateOaVakalatnamaDoc,
-  generateOaVakalatnamaForDoc, generateOaAuthorityLetterDoc, oaAnnexLabel, oaMaAnnexureOrder, oaSigning,
+  generateOaLastPagesBundleDoc, generateOaMaDoc, generateOaMaAffidavitsBundleDoc,
+  generateOaVakalatnamaBundleDoc, oaAnnexLabel, oaMaAnnexureOrder, oaSigning,
 } from "@/lib/oa/oa-actions";
 
 interface Item {
@@ -99,10 +99,8 @@ export async function generateOaPdf(
       if (signedPdf) {
         items.push({ key, title: `${title} — Affidavit (signed)`, pdf: signedPdf, paginated: true });
       } else {
-        for (const idx of swearers) {
-          const suffix = idx != null && swearers.length > 1 ? ` — Applicant No. ${idx + 1}` : "";
-          await add((await generateOaMaAffidavitForDoc(project, ma, idx)).docx, key, `${title} — Affidavit${suffix}`);
-        }
+        const affLabel = swearers.length > 1 ? `${title} — Affidavits` : `${title} — Affidavit`;
+        await add((await generateOaMaAffidavitsBundleDoc(project, ma, swearers)).docx, key, affLabel);
       }
       // Application-specific annexures (Annexure-A, Annexure-B, … — fresh per application).
       for (const e of maAnnexEntries) {
@@ -140,19 +138,16 @@ export async function generateOaPdf(
     onProgress?.("Generating the Original Application…");
     await add((await generateOaBodyOnly(project)).docx, "oa", "Original Application");
 
-    // Last page(s): one per applicant when several sign, else a single copy. An
-    // uploaded signed last page replaces the generated one.
+    // Last page(s): combined into one DOCX (one page per applicant when separate),
+    // or replaced by an uploaded signed last page PDF.
     const applicants = (project.petitioners || []).filter((p) => p.name?.trim());
     const signedLast = await fileBytes(uploads.signedLastPage?.file, uploads.signedLastPage?.filePath);
     if (signedLast) {
       const src = await pdfFromBytes(signedLast);
       if (src) items.push({ key: "oa", title: "Last Page (signed)", pdf: src, paginated: true });
-    } else if (applicants.length > 1 && sg.separateLastPages) {
-      for (let i = 0; i < applicants.length; i++) {
-        await add((await generateOaLastPageDoc(project, i, true)).docx, "oa", `Last Page — Applicant No. ${i + 1}`);
-      }
     } else {
-      await add((await generateOaLastPageDoc(project, null, true)).docx, "oa", "Last Page");
+      const lastPageTitle = applicants.length > 1 && sg.separateLastPages ? "Last Page(s)" : "Last Page";
+      await add((await generateOaLastPagesBundleDoc(project, true)).docx, "oa", lastPageTitle);
     }
 
     // ── Annexures (in A-order), each stamped and True-Copy marked ──
@@ -291,28 +286,18 @@ export async function generateOaPdf(
       }
     }
 
-    // ── Vakalatnama (uploaded signed copy wins), Authority Letters ──
-    // Vakalatnama(s), each followed by that Applicant's Authority Letter. They
-    // share one Index key ("Vakalatnama(s) and Authority Letter(s)"), so the
-    // page range spans the whole group.
+    // ── Vakalatnama(s) & Authority Letter(s) ──
+    // Uploaded signed copy wins; otherwise all Vakalatnama(s) and Authority
+    // Letter(s) are generated in one combined DOCX under a single bookmark.
     const signedVak = await fileBytes(uploads.signedVakalatnama?.file, uploads.signedVakalatnama?.filePath);
     if (signedVak) {
       const src = await pdfFromBytes(signedVak);
       if (src) items.push({ key: "vakalatnama", title: "Vakalatnama (signed)", pdf: src, paginated: true });
-    } else if (sg.separateVakalatnamas) {
-      for (let i = 0; i < sg.count; i++) {
-        await add((await generateOaVakalatnamaForDoc(project, i)).docx, "vakalatnama", `Vakalatnama — Applicant No. ${i + 1}`);
-        if (sg.authorityLetters && i > 0) {
-          await add((await generateOaAuthorityLetterDoc(project, i)).docx, "vakalatnama", `Authority Letter — Applicant No. ${i + 1}`);
-        }
-      }
     } else {
-      await add((await generateOaVakalatnamaDoc(project)).docx, "vakalatnama", "Vakalatnama");
-      if (sg.authorityLetters) {
-        for (let i = 1; i < sg.count; i++) {
-          await add((await generateOaAuthorityLetterDoc(project, i)).docx, "vakalatnama", `Authority Letter — Applicant No. ${i + 1}`);
-        }
-      }
+      const vakBookmarkTitle = sg.authorityLetters
+        ? (sg.separateVakalatnamas ? "Vakalatnama(s) and Authority Letter(s)" : "Vakalatnama and Authority Letter(s)")
+        : (sg.separateVakalatnamas ? "Vakalatnama(s)" : "Vakalatnama");
+      await add((await generateOaVakalatnamaBundleDoc(project)).docx, "vakalatnama", vakBookmarkTitle);
     }
     for (const [enabled, entry, extraTitle] of [
       [project.vakalatnamaWithBoardResolution, project.vakalatnamaBoardResolution, "Board Resolution"],

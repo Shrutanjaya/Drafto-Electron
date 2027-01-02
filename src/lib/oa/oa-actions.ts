@@ -999,6 +999,21 @@ export async function generateOaLastPageDoc(project: DraftoProject, applicantIdx
   const children = buildLastPage(project, applicantIdx, numbering, { pageBreak: false, includeSignature });
   return pack(oaDoc(children, numbering), "OA-LastPage.docx");
 }
+/** All per-applicant Last Pages combined into a single DOCX (one page per applicant). */
+export async function generateOaLastPagesBundleDoc(project: DraftoProject, includeSignature = false) {
+  const applicants = (project.petitioners || []).filter((p) => p.name?.trim());
+  const sg = oaSigning(project);
+  const numbering: any[] = [];
+  const children: Child[] = [];
+  if (applicants.length > 1 && sg.separateLastPages) {
+    for (let i = 0; i < applicants.length; i++) {
+      children.push(...buildLastPage(project, i, numbering, { pageBreak: i > 0, includeSignature }));
+    }
+  } else {
+    children.push(...buildLastPage(project, null, numbering, { pageBreak: false, includeSignature }));
+  }
+  return pack(oaDoc(children, numbering), "OA-LastPages.docx");
+}
 export async function generateOaMaDoc(project: DraftoProject, ma: OaMa, opts?: { includeAffidavit?: boolean; annexPageRanges?: Record<string, string>; includeSignature?: boolean }) {
   initOaExportContext(project);
   const numbering: any[] = [];
@@ -1008,12 +1023,48 @@ export async function generateOaMaAffidavitDoc(project: DraftoProject, ma: OaMa)
   const numbering: any[] = [];
   return pack(oaDoc(buildMaAffidavit(project, ma, numbering), numbering), "OA-MA-Affidavit.docx");
 }
+/** All affidavits for a single MA combined into one DOCX (one per swearing applicant). */
+export async function generateOaMaAffidavitsBundleDoc(project: DraftoProject, ma: OaMa, swearers: (number | undefined)[]) {
+  const numbering: any[] = [];
+  const children: Child[] = [];
+  const list = swearers.length ? swearers : [undefined];
+  for (let i = 0; i < list.length; i++) {
+    if (i > 0) children.push(new Paragraph({ children: [new PageBreak()] }));
+    children.push(...buildMaAffidavit(project, ma, numbering, list[i]));
+  }
+  return pack(oaDoc(children, numbering), "OA-MA-Affidavits.docx");
+}
 export async function generateOaVakalatnamaDoc(project: DraftoProject) {
   const numbering: any[] = [];
   return pack(oaDoc(buildOaVakalatnama(project, numbering), numbering, { vak: true }), "OA-Vakalatnama.docx");
 }
 export async function generateOaAuthorityLetterDoc(project: DraftoProject, applicantIdx: number) {
   return pack(oaDoc(buildAuthorityLetter(project, applicantIdx)), "OA-AuthorityLetter.docx");
+}
+/** Combined Vakalatnama(s) and Authority Letter(s) in filing order as a single DOCX. */
+export async function generateOaVakalatnamaBundleDoc(project: DraftoProject) {
+  const sg = oaSigning(project);
+  const numbering: any[] = [];
+  const children: Child[] = [];
+  const addBlock = (block: Child[]) => {
+    if (children.length) children.push(new Paragraph({ children: [new PageBreak()] }));
+    children.push(...block);
+  };
+  if (sg.separateVakalatnamas) {
+    for (let i = 0; i < sg.count; i++) {
+      addBlock(buildOaVakalatnama(project, numbering, i));
+      if (sg.authorityLetters && i > 0) addBlock(buildAuthorityLetter(project, i));
+    }
+  } else {
+    addBlock(buildOaVakalatnama(project, numbering));
+    if (sg.authorityLetters) {
+      for (let i = 1; i < sg.count; i++) addBlock(buildAuthorityLetter(project, i));
+    }
+  }
+  // Use compact vakalatnama document style when only vakalatnamas are present;
+  // when authority letters are included, use normal OA style (vakalatnamas already
+  // carry their own compact paragraph/run formatting inline, matching generateOaAll).
+  return pack(oaDoc(children, numbering, { vak: !sg.authorityLetters }), "OA-Vakalatnama-Bundle.docx");
 }
 
 /** All Miscellaneous Applications and the Petition for Transfer, each with its

@@ -207,46 +207,104 @@ async function convertBatchWithSoffice(items, sofficeCommand, onItemDone) {
   if (!items.length) return;
 
   const outDir = path.dirname(items[0].pdfPath);
-  const profileDir = path.join(os.tmpdir(), `drafto_lo_batch_${Date.now()}_${Math.random().toString(36).slice(2)}`);
-  const profileUrl = pathToFileURL(profileDir).href;
-  const args = [
-    `-env:UserInstallation=${profileUrl}`,
-    "--headless",
-    "--norestore",
-    "--convert-to",
-    "pdf",
-    "--outdir",
-    outDir,
-    ...items.map((it) => it.docxPath),
-  ];
+  // Process in bounded chunks so large multi-applicant / multi-IA filings never
+  // overload a single LibreOffice process or hit OS command-line limits.
+  const CHUNK_SIZE = 20;
 
-  try {
-    await new Promise((resolve, reject) => {
-      const child = spawn(sofficeCommand, args, { windowsHide: true });
-      let stderr = "";
-      const timer = setTimeout(() => {
-        try { child.kill(); } catch {}
-        reject(new Error("LibreOffice batch conversion timed out."));
-      }, Math.max(120000, items.length * 30000));
+  for (let offset = 0; offset < items.length; offset += CHUNK_SIZE) {
+    const chunk = items.slice(offset, offset + CHUNK_SIZE);
+    const itemByStem = new Map();
+    for (const it of chunk) {
+      const stem = path.basename(it.docxPath, path.extname(it.docxPath));
+      itemByStem.set(stem, it);
+    }
+    const notified = new Set();
 
-      child.stderr.on("data", (chunk) => { stderr += chunk.toString(); });
-      child.on("error", (err) => { clearTimeout(timer); reject(err); });
-      child.on("close", (code) => {
-        clearTimeout(timer);
-        if (code === 0) resolve();
-        else reject(new Error(`LibreOffice batch exited with code ${code}: ${stderr.trim()}`));
+    const profileDir = path.join(
+      os.tmpdir(),
+      `drafto_lo_batch_${Date.now()}_${Math.random().toString(36).slice(2)}`
+    );
+    const profileUrl = pathToFileURL(profileDir).href;
+    const args = [
+      `-env:UserInstallation=${profileUrl}`,
+      "--headless",
+      "--norestore",
+      "--convert-to",
+      "pdf",
+      "--outdir",
+      outDir,
+      ...chunk.map((it) => it.docxPath),
+    ];
+
+    try {
+      await new Promise((resolve, reject) => {
+        const child = spawn(sofficeCommand, args, {
+          windowsHide: true,
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+        let stdoutBuf = "";
+        let stderr = "";
+        const timer = setTimeout(() => {
+          try { child.kill(); } catch {}
+          reject(new Error("LibreOffice batch conversion timed out."));
+        }, Math.max(120000, chunk.length * 30000));
+
+        const handleStdoutLine = (line) => {
+          // Always drain stdout so the OS pipe buffer (4 KB on Windows, 64 KB on macOS)
+          // can never fill up and deadlock soffice, and parse conversion lines for live progress.
+          const m = line.match(/->\s*(.+?\.pdf)\s+using\s+filter/i);
+          if (m) {
+            const stem = path.basename(m[1].trim(), ".pdf");
+            const matched = itemByStem.get(stem);
+            if (matched && !notified.has(matched.id)) {
+              notified.add(matched.id);
+              if (typeof onItemDone === "function") {
+                try { onItemDone(matched.id); } catch {}
+              }
+            }
+          }
+        };
+
+        if (child.stdout) {
+          child.stdout.on("data", (data) => {
+            stdoutBuf += data.toString();
+            let nl;
+            while ((nl = stdoutBuf.indexOf("\n")) >= 0) {
+              handleStdoutLine(stdoutBuf.slice(0, nl));
+              stdoutBuf = stdoutBuf.slice(nl + 1);
+            }
+          });
+        }
+        if (child.stderr) {
+          child.stderr.on("data", (data) => {
+            stderr += data.toString();
+          });
+        }
+        child.on("error", (err) => {
+          clearTimeout(timer);
+          reject(err);
+        });
+        child.on("close", (code) => {
+          clearTimeout(timer);
+          if (stdoutBuf.trim()) handleStdoutLine(stdoutBuf);
+          if (code === 0) resolve();
+          else reject(new Error(`LibreOffice batch exited with code ${code}: ${stderr.trim()}`));
+        });
       });
-    });
-  } finally {
-    try { fs.rmSync(profileDir, { recursive: true, force: true }); } catch {}
-  }
+    } finally {
+      try { fs.rmSync(profileDir, { recursive: true, force: true }); } catch {}
+    }
 
-  for (const it of items) {
-    const stem = path.basename(it.docxPath, path.extname(it.docxPath));
-    const produced = path.join(outDir, stem + ".pdf");
-    if (fs.existsSync(produced)) {
-      if (produced !== it.pdfPath) fs.renameSync(produced, it.pdfPath);
-      if (typeof onItemDone === "function") onItemDone(it.id);
+    for (const it of chunk) {
+      const stem = path.basename(it.docxPath, path.extname(it.docxPath));
+      const produced = path.join(outDir, stem + ".pdf");
+      if (fs.existsSync(produced)) {
+        if (produced !== it.pdfPath) fs.renameSync(produced, it.pdfPath);
+        if (!notified.has(it.id) && typeof onItemDone === "function") {
+          notified.add(it.id);
+          onItemDone(it.id);
+        }
+      }
     }
   }
 }

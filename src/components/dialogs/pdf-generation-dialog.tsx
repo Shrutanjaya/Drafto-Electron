@@ -56,7 +56,8 @@ import { incrementGenerationCount } from "@/lib/firebase/usage-service";
 import { cleanProjectName } from "@/lib/project-name";
 import { checkAnnexureChronology } from "@/lib/annexure-chronology";
 import { FIND_REVEAL_EVENT, setPendingReveal } from "@/lib/find-reveal";
-import { Upload, Loader2, Info, Lock, CheckCircle2, AlertCircle, Settings2, AlertTriangle, X, ChevronRight } from "lucide-react";
+import { Upload, Loader2, Info, Lock, CheckCircle2, AlertCircle, Settings2, AlertTriangle, X, ChevronRight, Copy, Check } from "lucide-react";
+import { formatFriendlyPdfError } from "@/lib/pdf-error-message";
 import { cn } from "@/lib/utils";
 import { Checkbox } from "@/components/ui/checkbox";
 import { FormControl, FormField, FormItem } from "@/components/ui/form";
@@ -455,6 +456,7 @@ function PdfGenerationDialogContent({ onClose, onGeneratingChange }: { onClose: 
     const [activeUploadIndex, setActiveUploadIndex] = useState<number | null>(null);
     const [errorDialogOpen, setErrorDialogOpen] = useState(false);
     const [errorMessage, setErrorMessage] = useState("");
+    const [copiedError, setCopiedError] = useState(false);
 
     const mainFormValues = useWatch({ control: mainForm.control });
     
@@ -2363,22 +2365,82 @@ function PdfGenerationDialogContent({ onClose, onGeneratingChange }: { onClose: 
                 </AlertDialogContent>
             </AlertDialog>
 
-             <AlertDialog open={errorDialogOpen} onOpenChange={setErrorDialogOpen}>
-                <AlertDialogContent>
-                    <AlertDialogHeader>
-                        <AlertDialogTitle>PDF Generation Failed</AlertDialogTitle>
-                        <AlertDialogDescription>
-                            The following error occurred. Please copy the text and report it.
-                        </AlertDialogDescription>
-                    </AlertDialogHeader>
-                    <div className="mt-2 w-full rounded-md bg-slate-950 p-4 max-h-60 overflow-y-auto">
-                        <pre className="text-white text-xs whitespace-pre-wrap break-words">{errorMessage}</pre>
-                    </div>
-                    <AlertDialogAction asChild>
-                       <Button onClick={() => setErrorDialogOpen(false)}>Close</Button>
-                    </AlertDialogAction>
-                </AlertDialogContent>
-            </AlertDialog>
+            {(() => {
+                const friendlyError = errorDialogOpen ? formatFriendlyPdfError(errorMessage) : null;
+                return (
+                    <AlertDialog
+                        open={errorDialogOpen}
+                        onOpenChange={(next) => {
+                            setErrorDialogOpen(next);
+                            if (!next) setCopiedError(false);
+                        }}
+                    >
+                        <AlertDialogContent className="max-w-md">
+                            <AlertDialogHeader>
+                                <AlertDialogTitle className="text-base font-semibold text-destructive flex items-center gap-2">
+                                    <AlertCircle className="h-5 w-5 shrink-0" />
+                                    <span>{friendlyError?.title || "Could Not Generate PDF Paperbook"}</span>
+                                </AlertDialogTitle>
+                                <AlertDialogDescription className="text-xs text-foreground leading-relaxed pt-1">
+                                    {friendlyError?.summary}
+                                </AlertDialogDescription>
+                            </AlertDialogHeader>
+                            {friendlyError?.suggestion && (
+                                <div className="rounded-md border bg-muted/40 px-3 py-2.5 text-xs text-muted-foreground leading-relaxed">
+                                    <strong className="font-medium text-foreground">What you can try: </strong>
+                                    {friendlyError.suggestion}
+                                </div>
+                            )}
+                            {friendlyError?.technicalDetail && (
+                                <details className="rounded-md border border-border/60 bg-muted/20 px-3 py-2 text-[11px] text-muted-foreground">
+                                    <summary className="cursor-pointer select-none font-medium text-muted-foreground hover:text-foreground">
+                                        Technical details (for support)
+                                    </summary>
+                                    <div className="mt-2 space-y-2">
+                                        <pre className="max-h-32 overflow-y-auto whitespace-pre-wrap break-words rounded bg-muted/60 p-2 font-mono text-[10.5px] text-foreground/80">
+                                            {friendlyError.technicalDetail}
+                                        </pre>
+                                        <Button
+                                            type="button"
+                                            variant="outline"
+                                            size="sm"
+                                            className="h-6 px-2 text-[11px] cursor-pointer"
+                                            onClick={() => {
+                                                navigator.clipboard?.writeText(friendlyError.technicalDetail || "");
+                                                setCopiedError(true);
+                                                setTimeout(() => setCopiedError(false), 2000);
+                                            }}
+                                        >
+                                            {copiedError ? (
+                                                <>
+                                                    <Check className="mr-1 h-3 w-3 text-green-600" />
+                                                    Copied
+                                                </>
+                                            ) : (
+                                                <>
+                                                    <Copy className="mr-1 h-3 w-3" />
+                                                    Copy details
+                                                </>
+                                            )}
+                                        </Button>
+                                    </div>
+                                </details>
+                            )}
+                            <AlertDialogFooter>
+                                <AlertDialogAction
+                                    onClick={() => {
+                                        setErrorDialogOpen(false);
+                                        setCopiedError(false);
+                                    }}
+                                    className="text-xs h-8 cursor-pointer"
+                                >
+                                    OK
+                                </AlertDialogAction>
+                            </AlertDialogFooter>
+                        </AlertDialogContent>
+                    </AlertDialog>
+                );
+            })()}
 
             <AlertDialog open={showCloseConfirm} onOpenChange={setShowCloseConfirm}>
                 <AlertDialogContent>

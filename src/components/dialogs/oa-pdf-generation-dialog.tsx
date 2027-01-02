@@ -24,6 +24,7 @@ import {
   type PaperbookNote,
 } from "./paperbook-generator-view";
 import { SectionTunePopover } from "@/components/custom/section-tune-popover";
+import { formatFriendlyPdfError, type FriendlyPdfError } from "@/lib/pdf-error-message";
 
 /**
  * Pre-flight + upload slots for the CAT Original Application paper-book.
@@ -43,6 +44,7 @@ export function OaPdfGenerationDialog({
   const [progress, setProgress] = useState(0);
   const [progressLabel, setProgressLabel] = useState("");
   const [isProcessingOcr, setIsProcessingOcr] = useState(false);
+  const [pdfError, setPdfError] = useState<FriendlyPdfError | null>(null);
   const cancelledRef = useRef(false);
   const abortControllerRef = useRef<AbortController | null>(null);
   const { openManageSubscription } = useEntitlement();
@@ -512,6 +514,7 @@ export function OaPdfGenerationDialog({
   });
 
   const handleGo = async () => {
+    setPdfError(null);
     setIsGenerating(true);
     setProgressLabel("Starting…");
     cancelledRef.current = false;
@@ -528,11 +531,7 @@ export function OaPdfGenerationDialog({
       if (cancelledRef.current || signal.aborted) return;
 
       if (!result.success || !result.pdfBase64) {
-        toast({
-          variant: "destructive",
-          title: "PDF Failed",
-          description: result.error || "Could not assemble the PDF.",
-        });
+        setPdfError(formatFriendlyPdfError(result.error || "Could not assemble the PDF."));
         return;
       }
 
@@ -616,11 +615,7 @@ export function OaPdfGenerationDialog({
       setOpen(false);
     } catch (err: any) {
       if (cancelledRef.current || err?.name === "AbortError") return;
-      toast({
-        variant: "destructive",
-        title: "PDF Generation Failed",
-        description: err?.message || String(err),
-      });
+      setPdfError(formatFriendlyPdfError(err));
     } finally {
       setIsGenerating(false);
       setIsProcessingOcr(false);
@@ -691,6 +686,8 @@ export function OaPdfGenerationDialog({
       onBack={handleBack}
       onGo={handleGo}
       missingMandatoryLabels={missingMandatoryLabels}
+      pdfError={pdfError}
+      onClearError={() => setPdfError(null)}
     >
       {children}
     </PaperbookGeneratorView>

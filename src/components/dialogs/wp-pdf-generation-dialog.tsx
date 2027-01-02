@@ -31,6 +31,7 @@ import { incrementGenerationCount } from "@/lib/firebase/usage-service";
 import { vakalatnamaIndexTitle } from "@/lib/vakalatnama";
 import { VakalatnamaExtrasControl } from "./vakalatnama-extras-control";
 import { SectionTunePopover } from "@/components/custom/section-tune-popover";
+import { formatFriendlyPdfError, type FriendlyPdfError } from "@/lib/pdf-error-message";
 import { FIND_REVEAL_EVENT, setPendingReveal } from "@/lib/find-reveal";
 import {
   PaperbookGeneratorView,
@@ -231,6 +232,7 @@ export function WpPdfGenerationDialog({
   const [progress, setProgress] = useState(0);
   const [progressLabel, setProgressLabel] = useState("");
   const [isProcessingOcr, setIsProcessingOcr] = useState(false);
+  const [pdfError, setPdfError] = useState<FriendlyPdfError | null>(null);
   const cancelledRef = useRef(false);
   const abortControllerRef = useRef<AbortController | null>(null);
 
@@ -937,6 +939,7 @@ export function WpPdfGenerationDialog({
   ) : undefined;
 
   const handleGo = async () => {
+    setPdfError(null);
     setIsGenerating(true);
     setProgressLabel("Starting…");
     cancelledRef.current = false;
@@ -953,11 +956,7 @@ export function WpPdfGenerationDialog({
       if (cancelledRef.current || signal.aborted) return;
 
       if (!result.success || !result.pdfBase64) {
-        toast({
-          variant: "destructive",
-          title: "PDF Failed",
-          description: result.error || "Could not assemble the PDF.",
-        });
+        setPdfError(formatFriendlyPdfError(result.error || "Could not assemble the PDF."));
         return;
       }
 
@@ -1041,11 +1040,7 @@ export function WpPdfGenerationDialog({
       setOpen(false);
     } catch (err: any) {
       if (cancelledRef.current || err?.name === "AbortError") return;
-      toast({
-        variant: "destructive",
-        title: "PDF Generation Failed",
-        description: err?.message || String(err),
-      });
+      setPdfError(formatFriendlyPdfError(err));
     } finally {
       setIsGenerating(false);
       setIsProcessingOcr(false);
@@ -1121,6 +1116,8 @@ export function WpPdfGenerationDialog({
         onBack={handleBack}
         onGo={handleGo}
         missingMandatoryLabels={missingMandatoryLabels}
+        pdfError={pdfError}
+        onClearError={() => setPdfError(null)}
       />
     </>
   );
